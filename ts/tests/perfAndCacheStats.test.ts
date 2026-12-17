@@ -1,13 +1,25 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import {
+  DEFAULT_MEMORY_BUDGET_MB,
+  enforceMemoryBudget,
+  resolveMemoryBudgetMb,
+} from "../src/data/cacheBudget.js";
+import {
   formatCacheSummary,
   getCacheStats,
   recordCacheClear,
   resetCacheClearHistory,
 } from "../src/data/cacheStats.js";
 import { clearCharacterCaches } from "../src/data/characters.js";
+import type { JsonStore } from "../src/data/stores.js";
 import { clearStoryCaches } from "../src/data/story.js";
-import { clearTextCaches } from "../src/data/texts.js";
+import {
+  bindTextStore,
+  clearTextCaches,
+  evictLanguageIndex,
+  evictNonDefaultLanguages,
+  resolveText,
+} from "../src/data/texts.js";
 import { clearWorldviewCaches } from "../src/data/worldview.js";
 import {
   isPerfLogEnabled,
@@ -17,6 +29,7 @@ import {
 } from "../src/tools/toolRuntime.js";
 
 const origPerfEnv = process.env.EF_PERF_LOG;
+const origBudgetEnv = process.env.EF_MEMORY_BUDGET_MB;
 const origStderrWrite = process.stderr.write.bind(process.stderr);
 
 afterEach(() => {
@@ -24,6 +37,11 @@ afterEach(() => {
     delete process.env.EF_PERF_LOG;
   } else {
     process.env.EF_PERF_LOG = origPerfEnv;
+  }
+  if (origBudgetEnv === undefined) {
+    delete process.env.EF_MEMORY_BUDGET_MB;
+  } else {
+    process.env.EF_MEMORY_BUDGET_MB = origBudgetEnv;
   }
   process.stderr.write = origStderrWrite;
   resetCacheClearHistory();
@@ -148,5 +166,77 @@ describe("cacheStats", () => {
     expect(stats.lastCleared.texts?.reason).toBe("sync_update");
     expect(stats.lastCleared.story?.reason).toBe("memory_budget");
     expect(stats.lastCleared.worldview).toBeUndefined();
+  });
+});
+
+function makeFakeI18nStore(): JsonStore {
+  const files: Record<string, unknown> = {
+    "i18n/CN.json": { "-7078064683023630592": "管理员", "100": "佩丽卡" },
+    "i18n/EN.json": { "-7078064683023630592": "Endministrator", "100": "Perlica" },
+  };
+  return {
+    exists: (p) => p in files,
+    readJson: <T>(p: string) => structuredClone(files[p]) as T,
+    readJsonInt64Safe: <T>(p: string) => structuredClone(files[p]) as T,
+    listFiles: () => Object.keys(files),
+    describe: () => "FakeI18nStore",
+  };
+}
+
+describe("cacheBudget and language eviction", () => {
+  test("resolveMemoryBudgetMb handles default, numeric, zero, and invalid values", () => {
+    delete process.env.EF_MEMORY_BUDGET_MB;
+    expect(resolveMemoryBudgetMb()).toBe(DEFAULT_MEMORY_BUDGET_MB);
+
+    process.env.EF_MEMORY_BUDGET_MB = "512";
+    expect(resolveMemoryBudgetMb()).toBe(512);
+
+    process.env.EF_MEMORY_BUDGET_MB = "0";
+    expect(resolveMemoryBudgetMb()).toBe(0);
+
+    process.env.EF_MEMORY_BUDGET_MB = "not-a-number";
+    expect(resolveMemoryBudgetMb()).toBe(DEFAULT_MEMORY_BUDGET_MB);
+  });
+
+  test("evictNonDefaultLanguages drops EN while keeping default CN resident", () => {
+    bindTextStore(makeFakeI18nStore());
+    expect(resolveText({ id: "-7078064683023630592", text: "" }, "CN")).toBe("管理员");
+    expect(resolveText({ id: "-7078064683023630592", text: "" }, "EN")).toBe(
+      "Endministrator",
+    );
+    expect(getCacheStats().texts.languagesLoaded).toEqual(["CN", "EN"]);
+
+    const evicted = evictNonDefaultLanguages();
+    expect(evicted).toEqual(["EN"]);
+    expect(getCacheStats().texts.languagesLoaded).toEqual(["CN"]);
+    expect(evictLanguageIndex("EN")).toBe(false);
+    expect(evictLanguageIndex("CN")).toBe(true);
+    expect(getCacheStats().texts.languagesLoaded).toEqual([]);
+  });
+
+  test("enforceMemoryBudget skips when under budget or disabled, evicts when over", () => {
+    bindTextStore(makeFakeI18nStore());
+    resolveText({ id: "100", text: "" }, "CN");
+    resolveText({ id: "100", text: "" }, "EN");
+
+    const disabled = enforceMemoryBudget(1024 * 1024 * 1024, 0);
+    expect(disabled.triggered).toBe(false);
+
+    const under = enforceMemoryBudget(100 * 1024 * 1024, 384);
+    expect(under.triggered).toBe(false);
+    expect(getCacheStats().texts.languagesLoaded).toEqual(["CN", "EN"]);
+
+    const lines: string[] = [];
+    process.stderr.write = ((chunk: string | Uint8Array) => {
+      lines.push(String(chunk));
+      return true;
+    }) as typeof process.stderr.write;
+
+    const over = enforceMemoryBudget(500 * 1024 * 1024, 384);
+    expect(over.triggered).toBe(true);
+    expect(over.evicted).toContain("texts:EN");
+    expect(getCacheStats().texts.languagesLoaded).toEqual(["CN"]);
+    expect(getCacheStats().lastCleared.texts?.reason).toBe("memory_budget");
+    expect(lines.some((l) => l.includes("ef.memory:"))).toBe(true);
   });
 });

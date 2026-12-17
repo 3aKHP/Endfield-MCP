@@ -111,6 +111,8 @@ EF_TRANSPORT=http PORT=3000 bun run src/server.ts
 | `PORT` | `3000` | port number | HTTP listen port (`http` transport only) |
 | `HOST` | `0.0.0.0` | hostname | HTTP listen host (`http` transport only) |
 | `GITHUB_MIRRORS` | (unset) | comma-separated URLs | ghproxy-style mirror URLs for asset downloads (no trailing slash) |
+| `EF_PERF_LOG` | (unset) | `1` \| `true` | Enable per-call latency, memory, and cache summary logging to stderr |
+| `EF_MEMORY_BUDGET_MB` | `384` | number (`0` disables) | RSS threshold (MiB) above which rebuildable caches are evicted |
 
 ### Verification
 
@@ -240,6 +242,8 @@ EF_TRANSPORT=http PORT=3000 bun run src/server.ts
 | `PORT` | `3000` | 端口号 | HTTP 监听端口（仅 `http` 模式） |
 | `HOST` | `0.0.0.0` | 主机名 | HTTP 监听地址（仅 `http` 模式） |
 | `GITHUB_MIRRORS` | （未设置） | 逗号分隔的 URL | ghproxy 风格镜像 URL（不带尾部斜杠） |
+| `EF_PERF_LOG` | （未设置） | `1` \| `true` | 开启每调用耗时、内存与缓存摘要日志（输出至 stderr） |
+| `EF_MEMORY_BUDGET_MB` | `384` | 数值（`0` 禁用） | 进程 RSS 预算上限（MiB），超出时按优先级淘汰可重建缓存 |
 
 ### 验证
 
