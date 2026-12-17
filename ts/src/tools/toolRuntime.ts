@@ -9,6 +9,7 @@
  *   cache-state summary logged to stderr.
  */
 
+import { enforceMemoryBudget } from "../data/cacheBudget.js";
 import { formatCacheSummary, getCacheStats } from "../data/cacheStats.js";
 import { createLogger } from "../utils/log.js";
 
@@ -130,5 +131,12 @@ export function withTrackedDataTool<T extends Record<string, unknown>>(
   domainHint: string,
   run: (args: T) => Promise<ToolResult>,
 ): (args: T) => Promise<ToolResult> {
-  return withPerfLog(toolName, withGracefulError(domainHint, run));
+  const safeRun = withGracefulError(domainHint, run);
+  return withPerfLog(toolName, async (args) => {
+    try {
+      return await safeRun(args);
+    } finally {
+      enforceMemoryBudget();
+    }
+  });
 }
