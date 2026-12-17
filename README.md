@@ -15,9 +15,9 @@ An MCP Server for [*Arknights: Endfield*](https://endfield.hypergryph.com/) fan 
 
 This is the sibling project of [PRTS-MCP](https://github.com/3aKHP/prts-mcp) (for the original *Arknights*). Same architecture philosophy, modernized to a single TypeScript implementation on Bun — one codebase covers both the local stdio transport (Claude Desktop) and the remote Streamable HTTP transport (shared servers).
 
-### Current Status (`0.3.1`)
+### Current Status (`0.4.0`)
 
-15 tools across three domains — 6 Wiki, 5 Character, 4 Story — all end-to-end working and verified. GameData (characters, story) is served from a self-hosted mirror with auto-sync + bundled offline fallback.
+19 tools across four domains — 6 Wiki, 5 Character, 4 Story, 4 Worldview — all end-to-end working and verified. GameData (characters, story, worldview) is served from `3aKHP/EndFieldGameData` with auto-sync + bundled offline fallback.
 
 | Tool | Description |
 |------|-------------|
@@ -36,13 +36,17 @@ This is the sibling project of [PRTS-MCP](https://github.com/3aKHP/prts-mcp) (fo
 | `ef_list_stories(chapter_id)` | Scenes within a story chapter |
 | `ef_read_story(story_key)` | Full dialogue scene text |
 | `ef_search_stories(pattern, max_results?)` | Full-text search across 9271 story scenes |
+| `ef_list_lore_categories()` | Browse in-game PRTS archive and encyclopedia category trees |
+| `ef_search_lore(pattern, max_results?)` | Regex full-text search across PRTS archive documents |
+| `ef_read_lore_document(doc_id)` | Read full body text of a PRTS archive document (with reverse wiki links) |
+| `ef_get_wiki_entry(entry_id)` | Read an in-game encyclopedia entry and its linked PRTS document ID |
 
 Wiki content is in English (the wiki's primary language). Tool descriptions are in Chinese. The calling LLM bridges the content language as needed.
 
 ### Data Sources
 
 - **Endfield Talos Wiki** (`https://endfield.wiki.gg/api.php`) — lore articles, faction info, world-building entries. Live HTTP requests with browser-style headers (the wiki's WAF blocks bare bots).
-- **Self-hosted GameData mirror** (planned for `0.2.0`, repository TBD) — text-only JSON tables (characters, items, stages, enemies) mirrored from [`Variante/endfield_research_kit`](https://github.com/Variante/endfield_research_kit) exports. Hosted on a private domain; no binary assets redistributed.
+- **Self-hosted GameData mirror** ([`3aKHP/EndFieldGameData`](https://github.com/3aKHP/EndFieldGameData)) — text-only JSON bundles (`endfield-tables.zip`, `endfield-story-CN.zip`, `endfield-worldview.zip`) derived from [`Variante/endfield_research_kit`](https://github.com/Variante/endfield_research_kit) exports; no binary assets redistributed.
 
 #### Why these sources
 
@@ -140,9 +144,9 @@ Or use the all-in-one audit:
 
 本项目是 [PRTS-MCP](https://github.com/3aKHP/prts-mcp)（明日方舟本体的姊妹项目）的兄弟项目。相同的架构哲学，但简化为基于 Bun 的单 TypeScript 实现——一套代码同时覆盖本地 stdio 传输（Claude Desktop）和远程 Streamable HTTP 传输（共享服务器）。
 
-### 当前状态（`0.3.1`）
+### 当前状态（`0.4.0`）
 
-15 个工具覆盖三个域——6 个 Wiki、5 个角色、4 个剧情——全部端到端跑通并验证。GameData（角色 / 剧情）由自建镜像提供，支持自动同步 + bundled 离线兜底。
+19 个工具覆盖四个域——6 个 Wiki、5 个角色、4 个剧情、4 个世界观——全部端到端跑通并验证。GameData（角色 / 剧情 / 世界观）由 [`3aKHP/EndFieldGameData`](https://github.com/3aKHP/EndFieldGameData) 镜像提供，支持自动同步 + bundled 离线兜底。
 
 | 工具 | 说明 |
 |------|------|
@@ -161,13 +165,17 @@ Or use the all-in-one audit:
 | `ef_list_stories(chapter_id)` | 章节内的剧情场景列表 |
 | `ef_read_story(story_key)` | 完整剧情对话场景文本 |
 | `ef_search_stories(pattern, max_results?)` | 跨 9271 个剧情场景全文检索 |
+| `ef_list_lore_categories()` | 浏览游戏内 PRTS 档案与百科分类结构 |
+| `ef_search_lore(pattern, max_results?)` | 跨全部 PRTS 档案文档正文正则检索 |
+| `ef_read_lore_document(doc_id)` | 读取单个 PRTS 档案文档全文（附关联百科条目） |
+| `ef_get_wiki_entry(entry_id)` | 读取游戏内百科条目及关联 PRTS 文档 ID |
 
 Wiki 内容以英文为主（站点的主语言），工具描述使用中文。内容由调用方 LLM 负责桥接语言。
 
 ### 数据源
 
 - **Endfield Talos Wiki**（`https://endfield.wiki.gg/api.php`）—— 世界观词条、阵营设定、剧情线索。实时 HTTP 请求，需带浏览器风格请求头（站点 WAF 会拦截裸 bot）。
-- **自建 GameData 镜像**（计划 `0.2.0`，仓库 TBD）—— 纯文本 JSON 表格（角色、物品、关卡、敌人），参照 [`Variante/endfield_research_kit`](https://github.com/Variante/endfield_research_kit) 的导出契约镜像，托管在私有域名，不发布二进制资产。
+- **自建 GameData 镜像**（[`3aKHP/EndFieldGameData`](https://github.com/3aKHP/EndFieldGameData)）—— 纯文本 JSON 打包资产（`endfield-tables.zip`、`endfield-story-CN.zip`、`endfield-worldview.zip`），参照 [`Variante/endfield_research_kit`](https://github.com/Variante/endfield_research_kit) 的导出契约生成，不发布二进制资产。
 
 #### 为什么选这些源
 
@@ -257,9 +265,12 @@ bun run scripts/smoke-live.ts              # 实测 WAF 绕过（真实访问 Wi
 
 ### 开发文档
 
-- [`AGENTS.md`](AGENTS.md) —— AI 协作者启动手册（运行时环境、启动准则、已知陷阱）
-- [`docs/dev/WORKFLOW.md`](docs/dev/WORKFLOW.md) —— 开发工作流（分支模型、迭代循环、独立 CR、版本同步）
+- [`CLAUDE.md`](CLAUDE.md) —— AI 协作者总纲与核心边界
+- [`AGENTS.md`](AGENTS.md) —— Agent 运行环境、验证命令与已知陷阱
+- [`docs/dev/WORKFLOW.md`](docs/dev/WORKFLOW.md) —— 变更分级、双轨 CR 与开发工作流
 - [`docs/dev/STYLE.md`](docs/dev/STYLE.md) —— 代码规范与架构硬原则
+- [`docs/dev/DOCUMENTING.md`](docs/dev/DOCUMENTING.md) —— 公开文档职责与写作规范
+- [`docs/dev/adr/README.md`](docs/dev/adr/README.md) —— 架构决策记录（ADR）
 - [`STATUS.md`](STATUS.md) —— 项目现状与工具清单
 - [`ROADMAP.md`](ROADMAP.md) —— 路线图与版本规划
 

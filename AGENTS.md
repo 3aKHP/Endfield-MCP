@@ -1,62 +1,46 @@
-# Codex Instructions for Endfield-MCP
+# Endfield-MCP Agent 运行环境与验证说明
 
-This file is intentionally repo-local so a fresh Codex / Claude session starts with the known-good runtime on this Windows workstation.
+## 1. 项目定位与当前状态
 
-## 项目性质
+Endfield-MCP 是面向《明日方舟：终末地》同人创作的 MCP Server，**单一 TypeScript / Bun 实现**（位于 `ts/` 目录），一套代码同时覆盖 stdio（默认）与 Streamable HTTP stateless（`Bun.serve`）。
 
-Endfield-MCP 是面向《明日方舟：终末地》同人创作的 MCP Server，**单 TypeScript 实现**（基于 Bun）。这是与 PRTS-MCP（明日方舟本体的姊妹项目）的关键区别——PRTS-MCP 因 Python asyncio 在 Streamable HTTP 上的历史包袱而维护双实现，本项目一套 TS 同时覆盖 stdio + HTTP，不需要双实现。
+| 维度 | 现状（`v0.4.0`） |
+| --- | --- |
+| 语言 / 运行时 | TypeScript on Bun `>= 1.2`（CI 矩阵锁定 `1.3`） |
+| 传输层 | stdio（默认）+ Streamable HTTP stateless（`EF_TRANSPORT=http`） |
+| Wiki 源 | `endfield.wiki.gg`（MediaWiki 经典 `api.php`，注意 Cloudflare 质询风险） |
+| GameData 源 | `3aKHP/EndFieldGameData`（`endfield-tables.zip`、`endfield-story-CN.zip`、`endfield-worldview.zip`，自动同步 + bundled 兜底） |
+| 工具数 | 19 个（6 Wiki + 5 Character + 4 Story + 4 Worldview，`ef_*` 前缀） |
+| 分支模型 | `main`（稳定发布）+ `dev`（开发集成），禁止直推 |
 
-| 维度 | 现状（v0.3.1） |
-|------|--------------|
-| 语言 / 运行时 | TypeScript on Bun ≥ 1.2 |
-| Transports | stdio（默认）+ Streamable HTTP stateless（`Bun.serve`） |
-| Wiki 源 | endfield.wiki.gg（MediaWiki 1.43.6，需 WAF 绕过头） |
-| GameData 源 | 自建镜像 `3aKHP/EndFieldGameData`（tables + story，自动同步 + bundled 兜底） |
-| 工具数 | 15 个（6 Wiki + 5 Character + 4 Story，`ef_*` 前缀） |
-| 数据同步 | 实装（GitHub Release sync + 级联 fallback + 重试退避） |
+## 2. 启动必读
 
-## 启动必读
+- 常规本机维护任务若检测到根目录存在被 `.gitignore` 忽略的 `CLAUDE.local.md`，请按 [`CLAUDE.md`](CLAUDE.md#1-必读文档导航) 的约定优先加载（Clean-context CR 或纯公开契约核查任务跳过）。
+- 协作总纲、核心边界与双轨 CR：[`CLAUDE.md`](CLAUDE.md) · [`docs/dev/WORKFLOW.md`](docs/dev/WORKFLOW.md)
+- 代码架构与 TypeScript 规范：[`docs/dev/STYLE.md`](docs/dev/STYLE.md)
+- 公开文档规范与 AI 撰稿分工：[`docs/dev/DOCUMENTING.md`](docs/dev/DOCUMENTING.md)
+- 架构决策记录（ADR）：[`docs/dev/adr/README.md`](docs/dev/adr/README.md)
+- 当前版本状态与路线图：[`STATUS.md`](STATUS.md) · [`ROADMAP.md`](ROADMAP.md)
 
-每次新会话开始时，按顺序读：
+*(注：本地工作笔记与一次性沙箱存放在被 `.gitignore` 忽略的根目录 `./dev/` 下；严禁在公开文档中引用 `./dev/`。)*
 
-1. 本文件（AGENTS.md）——运行时环境、启动准则、已知陷阱
-2. [`docs/dev/WORKFLOW.md`](docs/dev/WORKFLOW.md)——迭代循环、独立 CR、版本同步（git 工作流契约）
-3. [`docs/dev/STYLE.md`](docs/dev/STYLE.md)——代码架构硬原则、反模式、陷阱（动手前必读）
-4. [`STATUS.md`](STATUS.md)——当前项目形态、工具清单、验收状态
-5. [`ROADMAP.md`](ROADMAP.md)——规划未来版本时读
+## 3. 运行时环境与验证
 
-## 启动准则（三条硬规则）
+- **WSL2 / Linux（主开发环境）**：保持仓库在 WSL2 原生 Linux 文件系统内（不要放在 `/mnt/c/`），在 POSIX `bash` 中使用原生 `bun`（要求 `>= 1.2`）。
+- **Windows 兼容**：保留 `scripts/check-runtime.ps1`（PowerShell 7+ UTF-8 输出）；改动跨平台检查脚本时须同步维护 `.sh` 与 `.ps1`。
+- **工具链边界**：本项目日常开发、测试与构建统一使用 `bun install`、`bun run <script>`、`bun test`（锁文件为 `ts/bun.lock`，不要生成或提交 `package-lock.json`）。Node 24 仅在 CD 流水线执行 `npm publish --provenance`（OIDC Trusted Publishing 要求 `npm >= 11.5.1`）时使用；Python 不参与本项目。
 
-这三条**在 git 仓库初始化后立即生效**，在此之前按精神执行：
+快速审计与完整验证：
 
-- **需明确指令才 Commit**。对话里讨论到"要提交"不算指令，必须出现"请提交 / 请 commit / 请开 PR"这类明确祈使句。
-- **不在 main 直接工作（hotfix 除外）**。所有 feat / refactor / perf / 非紧急 fix / docs / chore 都 PR 到 `dev`；hotfix 从 `main` 拉分支 PR 回 `main`。
-- **不主动 push**。即使刚 commit 完，也等用户说"请推"。
+```bash
+# 快速运行时检查
+./scripts/check-runtime.sh
 
-详细的迭代循环（路径 A 普通改动 / 路径 B hotfix / 路径 C 发布）、独立 CR 规范、版本同步清单见 [`docs/dev/WORKFLOW.md`](docs/dev/WORKFLOW.md)。
-
-## 运行时环境（本 Windows 主机）
-
-- **Shell**：优先 `C:\Program Files\PowerShell\7\pwsh.exe`，文本输出按 UTF-8 处理。
-- **Bun**：使用 PATH 上的全局 Bun（当前 1.3.11，位于 `C:\Users\asus\.bun\bin\bun.exe`）。项目要求 Bun ≥ 1.2。
-- **这是 Bun 项目，不是 Node 项目**。禁用 ambient `node` / `npm` / `npx`：用 `bun install`、`bun run <script>`、`bun test`。PRTS-MCP 的 CLAUDE.md 里关于 Volta / `npm.cmd` 的注意事项**不适用**于本项目。
-- **Python 不参与本项目**。PRTS-MCP 的 conda / `python311` 路径配置与本仓库无关。
-
-## 快速验证
-
-会话开始或命令行为可疑时，先跑环境审计：
-
-```powershell
-.\scripts\check-runtime.ps1
+# 完整验证（typecheck + bun test + tsc build）
+./scripts/check-runtime.sh --full
 ```
 
-合并运行时敏感改动前，跑完整验证集：
-
-```powershell
-.\scripts\check-runtime.ps1 -Full
-```
-
-等价的手动命令（跨平台）：
+等价手动命令（跨平台）：
 
 ```bash
 cd ts
@@ -66,44 +50,37 @@ bun test
 bun run build
 ```
 
-## Live Smoke Test（唯一允许打真实 wiki 的入口）
+## 4. Live 冒烟测试（唯一允许访问真实外部网络的入口）
 
 ```bash
 cd ts
-bun run scripts/smoke-live.ts
+bun run scripts/smoke-live.ts   # 探测 endfield.wiki.gg API
+bun run scripts/smoke-sync.ts   # 探测 3aKHP/EndFieldGameData 镜像同步
 ```
 
-这个脚本会**真实访问 endfield.wiki.gg**，验证 WAF 绕过头是否仍然有效。**不进 `bun test`**（CI 不打网络）。任何需要"试一下 wiki 通不通"的验证都走这个脚本，**禁止**在测试代码或工具函数里打真实 API。
+以上脚本会发起真实网络请求，**不进 `bun test`**（CI 单元测试保持零网络依赖）。禁止在单元测试或普通导入路径里访问外部 API。
 
-## 已知陷阱
+## 5. 已知陷阱（运行时与协作层面）
 
-避免重复踩，按主题记录。代码层面的陷阱（MediaWiki 行为、数据格式等）见 [`docs/dev/STYLE.md`](docs/dev/STYLE.md) 的"已知陷阱"章节；这里只记运行时 / 协作层面的。
+代码层面的陷阱见 [`docs/dev/STYLE.md`](docs/dev/STYLE.md)；以下仅记录运行时与外部环境约束：
 
 ### Bun / TypeScript 运行时
 
-- 直接 `bun run` 运行 `.ts` 脚本时，模块可能被加载多次（不同解析路径产生不同实例），导致 module-local 状态（如 `endfieldWiki.ts` 的 `bound` 配置）失效。需要跨模块共享状态的脚本应在脚本入口显式初始化（参考 `ts/scripts/smoke-live.ts` 调 `bindWikiConfig`）。
-- Windows cmd.exe 默认 codepage 是 GBK，会把 UTF-8 字符串显示成乱码。实际 JSON 字节是正确的，只是终端显示问题。验证内容时用 Windows Terminal 或重定向到文件用 UTF-8 查看，不要被乱码误导去"修"实际上正确的字符串。
-- `bun test` 默认输出不含堆栈，调试失败用 `bun test --loglevel=debug`。
+- 直接 `bun run` 运行 `.ts` 脚本时，若同一模块通过不同解析路径被加载多次，模块级单例状态（如 `endfieldWiki.ts` 的 `bound` 配置）可能失效。需要跨模块共享状态的独立脚本应在入口显式绑定配置（参考 `ts/scripts/smoke-live.ts` 调用 `bindWikiConfig`）。
+- `bun test` 默认输出不含堆栈，排查失败时使用 `bun test --loglevel=debug`。
+- Windows `cmd.exe` 默认代码页为 GBK，容易把 UTF-8 中文显示成乱码；验证内容请使用 UTF-8 终端或重定向到文件查看。
 
-### endfield.wiki.gg WAF
+### `endfield.wiki.gg` API 与 WAF
 
-- WAF 会拦截裸 bot / curl 风格的 User-Agent。所有请求必须带浏览器风格 UA + `Referer: https://endfield.wiki.gg/` + `Accept: application/json`。这套头集中在 `api/endfieldWiki.ts` 的 `defaultHeaders()`，**不要**在新的调用点重复构造——一律走 `wikiGet()`。
-- wiki.gg 的 `rest.php` 走的是另一条 WAF 规则，即使带了浏览器 UA 也可能被封。我们只用 `api.php`（MediaWiki 经典 API），不用 REST API。
-- Wiki 内容以英文为主。返回给用户时不翻译，由调用方 LLM 桥接。工具描述用中文。
+- `endfield.wiki.gg` 位于 Cloudflare 后方，裸 bot / curl User-Agent 会被拦截，且部分出口或策略收紧时可能返回 `403`（`cf-mitigated: challenge`）。所有请求一律经由 `ts/src/api/endfieldWiki.ts` 的 `wikiGet()`，不要在调用点重复构造请求头。
+- 仅使用经典 `api.php`，不使用 `rest.php`。
+- Wiki 内容以英文为主，工具原样返回，由调用方 LLM 桥接语言；工具描述与错误提示使用中文。
 
-### Stateless HTTP transport
+### Stateless HTTP Transport
 
-- Stateless 模式下每个请求创建新的 `McpServer` 实例。工具注册是廉价的（纯 schema 附加，无 I/O），所以这没问题，但**不要**在工具注册时加任何 per-request 启动副作用。
-- `/mcp` 只支持 POST。GET（SSE）需要 session 状态，stateless 模式不维护，所以返回 405。这是设计内的。
+- Stateless 模式下每个请求创建新的 `McpServer` 实例。工具注册必须保持纯内存、无 I/O 副作用。
+- `/mcp` 仅支持 `POST`；`GET`（SSE）因无 session 状态返回 `405`，属于预期设计。
 
 ### 跨平台脚本
 
-- `scripts/check-runtime.ps1` 是 Windows 用；`scripts/check-runtime.sh` 是 Unix 用。两份必须保持功能对等——改了一边要同步改另一边，否则 CI 矩阵里一边的行为会漂移。
-- PowerShell 里跑 Bun 没有问题（bare `bun` 走 PATH 正常解析），不像 Volta 管理的 Node 那样需要 `.cmd` shim。
-
-## 仓库当前状态
-
-- **Git 仓库已初始化**，双分支模型（`main` + `dev`）已建立并正常运作。
-- 已发布版本：v0.1.0（骨架）→ v0.2.0（GameData）→ v0.3.0（创作工具）→ v0.3.1（技术债清理）。CHANGELOG 维护完整发布条目。
-- 双分支模型、CR 流程、版本同步清单（见 WORKFLOW.md）均已正式生效。
-- 最新发布状态详见 [STATUS.md](STATUS.md)。
+- `scripts/check-runtime.sh`（Unix）与 `scripts/check-runtime.ps1`（Windows）必须保持功能对等，修改一边时同步更新另一边。
