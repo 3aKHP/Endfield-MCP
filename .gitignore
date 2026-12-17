@@ -14,6 +14,7 @@ ts/data/endfield/tables/
 ts/data/endfield/i18n/
 ts/data/endfield/archives/
 ts/data/endfield/story/
+ts/data/endfield/worldview/
 
 # Runtime synced data (user data dir, never in repo)
 /data/endfield/
@@ -35,7 +36,8 @@ tmp/
 .DS_Store
 Thumbs.db
 
-# Env files (keep examples)
+# Local maintainer overrides & env files (keep examples)
+CLAUDE.local.md
 .env
 .env.local
 .mcp.json
