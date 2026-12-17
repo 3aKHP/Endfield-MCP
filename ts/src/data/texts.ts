@@ -85,6 +85,23 @@ export function clearTextCaches(): void {
   _indices.clear();
 }
 
+/** Read-only snapshot of loaded i18n language caches (never triggers a load). */
+export function textCacheStats(): {
+  languagesLoaded: LanguageCode[];
+  totalEntries: number;
+  byLanguage: Record<string, number>;
+} {
+  const languagesLoaded: LanguageCode[] = [];
+  const byLanguage: Record<string, number> = {};
+  let totalEntries = 0;
+  for (const [lang, map] of _indices) {
+    languagesLoaded.push(lang);
+    byLanguage[lang] = map.size;
+    totalEntries += map.size;
+  }
+  return { languagesLoaded, totalEntries, byLanguage };
+}
+
 function store(): JsonStore {
   if (_store === null) {
     throw new Error(

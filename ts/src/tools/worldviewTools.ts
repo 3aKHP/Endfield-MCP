@@ -23,7 +23,7 @@ import {
   searchWorldview as _searchWorldview,
   wikiEntriesForPrts as _wikiEntriesForPrts,
 } from "../data/worldview.js";
-import { withGracefulError } from "./toolRuntime.js";
+import { withTrackedDataTool } from "./toolRuntime.js";
 
 function worldviewNotAvailable(): {
   content: Array<{ type: "text"; text: string }>;
@@ -47,7 +47,7 @@ export function registerWorldviewTools(server: McpServer): void {
       "适用场景：想系统浏览世界观素材范围、了解 PRTS 档案有哪些类目、或确认某个主题大致归属哪类时使用。这是探索世界观的第一步。若已知关键词要直接找文档，用 ef_search_lore 更快。",
     ].join(" "),
     {},
-    withGracefulError("worldview bundle", async () => {
+    withTrackedDataTool("ef_list_lore_categories", "worldview bundle", async () => {
       if (!hasWorldviewData()) return worldviewNotAvailable();
       const cats = _listLoreCategories();
       const wikiCats = _listWikiCategories();
@@ -108,7 +108,7 @@ export function registerWorldviewTools(server: McpServer): void {
         .default(30)
         .describe("返回结果数量上限，默认 30。"),
     },
-    withGracefulError("worldview bundle", async ({ pattern, max_results }) => {
+    withTrackedDataTool("ef_search_lore", "worldview bundle", async ({ pattern, max_results }) => {
       if (!hasWorldviewData()) return worldviewNotAvailable();
       const results = _searchWorldview(pattern, max_results);
       if (results.length === 0) {
@@ -141,7 +141,7 @@ export function registerWorldviewTools(server: McpServer): void {
           "文档 ID（PRTS 条目 id），如「nar_document_v0d8_10_1」「nar_record_map02_1_1」。从 ef_search_lore 获取。",
         ),
     },
-    withGracefulError("worldview bundle", async ({ doc_id }) => {
+    withTrackedDataTool("ef_read_lore_document", "worldview bundle", async ({ doc_id }) => {
       if (!hasWorldviewData()) return worldviewNotAvailable();
       const doc = _readLoreDocument(doc_id);
       if (doc === null) {
@@ -193,7 +193,7 @@ export function registerWorldviewTools(server: McpServer): void {
           "百科条目 ID，如「wiki_eny_0018_lbtough」。形如 wiki_eny_/wiki_item_/wiki_equip_ 等。",
         ),
     },
-    withGracefulError("worldview bundle", async ({ entry_id }) => {
+    withTrackedDataTool("ef_get_wiki_entry", "worldview bundle", async ({ entry_id }) => {
       if (!hasWorldviewData()) return worldviewNotAvailable();
       const entry = _readWikiEntry(entry_id);
       if (entry === null) {

@@ -75,6 +75,17 @@ export function clearCharacterCaches(): void {
   _characterTable = null;
 }
 
+/** Read-only snapshot of the character table cache (never triggers a load). */
+export function characterCacheStats(): {
+  loaded: boolean;
+  entryCount: number;
+} {
+  return {
+    loaded: _characterTable !== null,
+    entryCount: _characterTable !== null ? Object.keys(_characterTable).length : 0,
+  };
+}
+
 let _store: JsonStore | null = null;
 
 export function bindCharacterStore(store: JsonStore): void {

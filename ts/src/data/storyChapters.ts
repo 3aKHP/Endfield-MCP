@@ -28,6 +28,17 @@ export function clearChapterCache(): void {
   _chapterCache = null;
 }
 
+/** Read-only snapshot of the story chapter cache (never triggers a load). */
+export function storyChapterCacheStats(): {
+  loaded: boolean;
+  chapterCount: number;
+} {
+  return {
+    loaded: _chapterCache !== null,
+    chapterCount: _chapterCache?.size ?? 0,
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Chapter derivation
 // ---------------------------------------------------------------------------
