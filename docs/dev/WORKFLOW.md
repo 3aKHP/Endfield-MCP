@@ -58,7 +58,7 @@ fix/*（hotfix）─────────────────────
 
 触及以下任一领域的改动，**最低按 Standard PR（双轨 CR）执行**：
 
-1. **同步与数据集层**（`ts/src/data/sync.ts`、`datasets.ts`、`stores.ts`、`startupSync.ts` — Release 匹配、下载重试、int64 精度解析、原子解压与缓存失效）；
+1. **同步与数据集层**（`ts/src/data/sync.ts`、`ts/src/data/datasets.ts`、`ts/src/data/stores.ts`、`ts/src/startupSync.ts` — Release 匹配、下载重试、int64 精度解析、原子解压与缓存失效）；
 2. **MCP 工具契约面**（`ts/src/tools/*` — 工具名、zod 参数 Schema、错误降级与输出格式）；
 3. **传输与入口层**（`ts/src/server.ts`、`ts/src/transports/*`、`ts/src/config.ts` — stdio / stateless HTTP、环境变量优先级与版本号）；
 4. **外部 Wiki 客户端**（`ts/src/api/*` — `wikiGet()` 速率限制、请求头与解析边界）；

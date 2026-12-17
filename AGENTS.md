@@ -1,4 +1,4 @@
-# Codex Instructions for Endfield-MCP
+# Endfield-MCP Agent 运行环境与验证说明
 
 ## 1. 项目定位与当前状态
 
@@ -15,20 +15,14 @@ Endfield-MCP 是面向《明日方舟：终末地》同人创作的 MCP Server�
 
 ## 2. 启动必读
 
-> **本地私有配置（`CLAUDE.local.md`）**：在维护者本机的常规维护任务中，若仓库根目录存在被 `.gitignore` 忽略的 `CLAUDE.local.md`，请优先阅读它（Claude Code 会自动合并 `CLAUDE.md` 与 `CLAUDE.local.md`，但通过 `AGENTS.md` 启动的工具未必自动加载）。洁净上下文独立评审（Clean-context CR）或限定核查公开契约的任务应跳过它；本地约定不得覆盖公开防泄密或只读权限边界。
+- 常规本机维护任务若检测到根目录存在被 `.gitignore` 忽略的 `CLAUDE.local.md`，请按 [`CLAUDE.md`](CLAUDE.md#1-必读文档导航) 的约定优先加载（Clean-context CR 或纯公开契约核查任务跳过）。
+- 协作总纲、核心边界与双轨 CR：[`CLAUDE.md`](CLAUDE.md) · [`docs/dev/WORKFLOW.md`](docs/dev/WORKFLOW.md)
+- 代码架构与 TypeScript 规范：[`docs/dev/STYLE.md`](docs/dev/STYLE.md)
+- 公开文档规范与 AI 撰稿分工：[`docs/dev/DOCUMENTING.md`](docs/dev/DOCUMENTING.md)
+- 架构决策记录（ADR）：[`docs/dev/adr/README.md`](docs/dev/adr/README.md)
+- 当前版本状态与路线图：[`STATUS.md`](STATUS.md) · [`ROADMAP.md`](ROADMAP.md)
 
-动手修改前，按需查阅权威文档：
-
-- [`CLAUDE.md`](CLAUDE.md) — 协作总纲、核心边界、双轨 CR 契约与文档导航
-- [`docs/dev/WORKFLOW.md`](docs/dev/WORKFLOW.md) — 变更分级、高风险域、双轨 CR 与迭代路径
-- [`docs/dev/STYLE.md`](docs/dev/STYLE.md) — 代码架构硬原则、TypeScript 规范与反模式
-- [`docs/dev/DOCUMENTING.md`](docs/dev/DOCUMENTING.md) — 公开文档职责、写作分工与文风规范
-- [`docs/dev/adr/README.md`](docs/dev/adr/README.md) — 架构决策记录（ADR）编号、状态与模板
-- [`STATUS.md`](STATUS.md) 与 [`ROADMAP.md`](ROADMAP.md) — 当前版本状态、工具清单与 1.0 规划
-
-**文档任务分工**：GPT 系模型聚焦事实核对、技术审查与保留原有文风的局部事实修正；新文档主体撰写、整篇重写与文风精修交由人类维护者或维护者指定的非 GPT 模型。本规则同时适用于主 Agent 与子代理，遵循 [`docs/dev/DOCUMENTING.md`](docs/dev/DOCUMENTING.md)，明确的任务级授权优先。
-
-*(注：本地工作笔记、排查记录与一次性沙箱存放在被 `.gitignore` 忽略的根目录 `./dev/` 下；严禁在公开文档中引用 `./dev/`。)*
+*(注：本地工作笔记与一次性沙箱存放在被 `.gitignore` 忽略的根目录 `./dev/` 下；严禁在公开文档中引用 `./dev/`。)*
 
 ## 3. 运行时环境与验证
 
