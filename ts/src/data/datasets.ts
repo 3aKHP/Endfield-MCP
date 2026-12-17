@@ -60,15 +60,14 @@ import {
 // ---------------------------------------------------------------------------
 
 /**
- * GitHub coordinates of the self-hosted Endfield data mirror.
+ * GitHub coordinates of the automated Endfield data pipeline.
  *
- * The mirror is live (3aKHP/EndFieldGameData) with two published Releases:
- * v0.2.0 (endfield-tables.zip) and v0.3.0 (endfield-story-CN.zip). These
- * coordinates feed the sync layer's download URL construction; changing
- * them here re-points all dataset fetches.
+ * `3aKHP/endfield-data-pipeline` (`efdp`) automatically extracts, validates,
+ * and publishes unified Releases containing `endfield-tables.zip`,
+ * `endfield-worldview.zip`, `endfield-story-CN.zip`, and `manifest.json`.
  */
 export const MIRROR_OWNER = "3aKHP";
-export const MIRROR_REPO = "EndFieldGameData";
+export const MIRROR_REPO = "endfield-data-pipeline";
 
 // ---------------------------------------------------------------------------
 // Required-file lists
