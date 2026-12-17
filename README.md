@@ -15,7 +15,7 @@ An MCP Server for [*Arknights: Endfield*](https://endfield.hypergryph.com/) fan 
 
 This is the sibling project of [PRTS-MCP](https://github.com/3aKHP/prts-mcp) (for the original *Arknights*). Same architecture philosophy, modernized to a single TypeScript implementation on Bun — one codebase covers both the local stdio transport (Claude Desktop) and the remote Streamable HTTP transport (shared servers).
 
-### Current Status (`0.4.0`)
+### Current Status (`0.4.1`)
 
 19 tools across four domains — 6 Wiki, 5 Character, 4 Story, 4 Worldview — all end-to-end working and verified. GameData (characters, story, worldview) is served from `3aKHP/EndFieldGameData` with auto-sync + bundled offline fallback.
 
@@ -146,7 +146,7 @@ Or use the all-in-one audit:
 
 本项目是 [PRTS-MCP](https://github.com/3aKHP/prts-mcp)（明日方舟本体的姊妹项目）的兄弟项目。相同的架构哲学，但简化为基于 Bun 的单 TypeScript 实现——一套代码同时覆盖本地 stdio 传输（Claude Desktop）和远程 Streamable HTTP 传输（共享服务器）。
 
-### 当前状态（`0.4.0`）
+### 当前状态（`0.4.1`）
 
 19 个工具覆盖四个域——6 个 Wiki、5 个角色、4 个剧情、4 个世界观——全部端到端跑通并验证。GameData（角色 / 剧情 / 世界观）由 [`3aKHP/EndFieldGameData`](https://github.com/3aKHP/EndFieldGameData) 镜像提供，支持自动同步 + bundled 离线兜底。
 

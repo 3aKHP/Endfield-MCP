@@ -5,7 +5,7 @@ branch: "dev"
 
 # CLAUDE.md — AI 协作者说明
 
-Endfield-MCP 是面向《明日方舟：终末地》同人创作的 MCP Server，采用单一 TypeScript / Bun 实现（位于 `ts/` 目录），一套代码同时覆盖 stdio 与 Streamable HTTP（stateless）两种传输。当前公开稳定版为 `0.4.0`（pre-1.0，19 个 `ef_*` 工具），日常开发在 `dev` 分支集成。
+Endfield-MCP 是面向《明日方舟：终末地》同人创作的 MCP Server，采用单一 TypeScript / Bun 实现（位于 `ts/` 目录），一套代码同时覆盖 stdio 与 Streamable HTTP（stateless）两种传输。当前公开稳定版为 `0.4.1`（pre-1.0，19 个 `ef_*` 工具），日常开发在 `dev` 分支集成。
 
 ## 1. 必读文档导航
 

@@ -6,7 +6,7 @@ _Last updated: 2026-12-17_
 
 | 实现 | 版本 | 状态 |
 |------|------|------|
-| TypeScript（Bun） | 0.4.0 | 最新发布（v0.4 Worldbuilding——游戏内 PRTS 档案系统 + 百科，4 个新世界观工具；含 sync 多资产 hotfix），184 单测全绿 |
+| TypeScript（Bun） | 0.4.1 | 最新发布（依赖升级、i18n 内存削峰、分级缓存预算 `EF_MEMORY_BUDGET_MB` 与治理体系对齐），194 单测全绿 |
 
 - 当前工具：19 个（6 Wiki + 5 Character + 4 Story + 4 Worldview）
 - 单实现：仅 TypeScript / Bun（不搞双实现——TS 一套覆盖 stdio + HTTP）
@@ -14,8 +14,8 @@ _Last updated: 2026-12-17_
 
 ## 当前分支
 
-- `main` — v0.4.0（含 v0.1 骨架 + v0.2 GameData + v0.3 创作工具 + v0.3.1 技术债清理 + v0.3.2 代码债/描述优化 + v0.3.3 版本号 hotfix + v0.3.4 sync 多资产 hotfix + v0.4.0 Worldbuilding 世界观域，tag `v0.4.0`，已发布 npm）
-- `dev` — 与 main 同步（v0.4.0 发布后），向前推进下一版本
+- `main` — v0.4.1（在 v0.4.0 世界观域基础上完成依赖升级、i18n 内存削峰与 `EF_MEMORY_BUDGET_MB` 分级淘汰、每调用内存埋点与治理规范对齐，tag `v0.4.1`，已发布 npm）
+- `dev` — 与 main 同步（v0.4.1 发布后），向前推进下一版本
 
 ## 数据源
 
@@ -130,13 +130,13 @@ Endfield-MCP/
 └── README.md                    # 面向用户的说明
 ```
 
-## 验收状态（`v0.4.0`，最新发布）
+## 验收状态（`v0.4.1`，最新发布）
 
 | 检查项 | 结果 |
 |--------|------|
 | `bun install` | ✅ |
 | `bun run typecheck` | ✅ 零错误 |
-| `bun test` | ✅ **184/184 通过**（Bun 1.3.14） |
+| `bun test` | ✅ **194/194 通过**（Bun 1.3.14） |
 | `bun run build`（tsc emit） | ✅ dist 完整 |
 | stdio transport | ✅ 19 工具全部注册 |
 | HTTP transport | ✅ `/health`、`/mcp POST`（SSE）、`GET`（405） |
@@ -147,7 +147,7 @@ Endfield-MCP/
 | **live 镜像同步** | ✅ tables + story + worldview 三资产自动同步与多 Release 匹配 |
 | int64 精度处理 | ✅ `-7078064683023630592` → "管理员" 正确解析 |
 | 多语言切换 | ✅ 同一角色 CN/EN/JP/TC/KR 五语言名全部正确 |
-| **生产部署** | ✅ `endfield-mcp@0.4.0` 已发布 npm 并在线稳定运行 |
+| **生产部署** | ✅ `endfield-mcp@0.4.1` 已发布 npm 并在线稳定运行 |
 
 ## 已知遗留
 

@@ -1,17 +1,16 @@
 # Endfield-MCP Roadmap
 
-_Last updated: 2026-06-29_
+_Last updated: 2026-12-17_
 
 Endfield-MCP is pre-1.0. This document tracks **what comes next**. For
 shipped features, see the TypeScript CHANGELOG (`ts/CHANGELOG.md`).
 
 ## Current Release
 
-- TypeScript: `0.4.0` — Worldbuilding: in-game PRTS archive system (documents/records/multimedia/investigations) + in-game encyclopedia (wiki entries cross-linked to lore). Four new `ef_*` worldview tools (count 15 → 19). Backed by a new `endfield-worldview.zip` mirror Release. Dev tracks toward the next minor.
+- TypeScript: `0.4.1` — Maintenance & memory governance release on top of v0.4.0 Worldbuilding: upgrades `@modelcontextprotocol/sdk` (`1.32.2`) & `adm-zip` (`0.6.1`), cuts steady i18n heap by 86.6%, adds `EF_PERF_LOG=1` observability, `EF_MEMORY_BUDGET_MB` cache eviction (#23), and aligns repo governance with PRTS-MCP.
 - 19 public MCP tools (6 Wiki + 5 Character + 4 Story + 4 Worldview)
-- 184 unit tests passing
+- 194 unit tests passing
 - Single implementation: TypeScript / Bun
-- Production deployment: `mcp.4sljq.top/endfield/mcp` (走 mihomo 代理)
 - See `STATUS.md` for the verification matrix
 
 ## 1.0 Compatibility Contract
