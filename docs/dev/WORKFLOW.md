@@ -1,171 +1,126 @@
-# 开发工作流 — Endfield-MCP
+# 变更分级、评审与开发工作流 — Endfield-MCP
 
-本文件记录 git 工作流契约：分支模型、迭代循环、独立 CR 规范、版本同步清单。**这是流程文档，不是代码规范**——代码层面的硬原则见 [`STYLE.md`](STYLE.md)；运行时环境见 [`../../AGENTS.md`](../../AGENTS.md)。
+本文件定义 Endfield-MCP 的 Git 分支模型、变更分级、高风险域、双轨 Code Review 机制与迭代发布流程。架构分层与代码规范见 [`STYLE.md`](STYLE.md)；文档规范见 [`DOCUMENTING.md`](DOCUMENTING.md)；运行时环境见 [`../../AGENTS.md`](../../AGENTS.md)。
 
-本文档在 git 仓库初始化后正式生效。在此之前按精神执行。
+---
 
-## 相关文档导航
+## 1. 核心硬规则
 
-| 想看 | 去哪里 |
-|------|--------|
-| 运行时环境、启动准则、已知陷阱 | [`../../AGENTS.md`](../../AGENTS.md) |
-| 代码架构硬原则、反模式 | [`STYLE.md`](STYLE.md) |
-| 项目现状、版本、工具清单 | [`../../STATUS.md`](../../STATUS.md) |
-| 路线图、版本规划 | [`../../ROADMAP.md`](../../ROADMAP.md) |
+- **一切改动原则上经由 PR**：禁止直接向 `main` 或 `dev` 推送提交；所有改动一律在 `<type>/v<version>-<topic>` 短分支上完成并通过 PR 合并，最终由人类维护者执行合并。
+- **需明确指令才 Commit / Push**：讨论中提到“要提交”不算授权，须出现明确祈使句（如“请提交 / 请开 PR”）；明确授权“完成修改并开 PR”时，包含该分支所需的 commit 与 push 授权。
+- **单一意图原则**：每个分支或 PR 只承载一个主要意图；跨模块的大型改动须先拆分为多个独立 PR。
+- **文档同改原则**：改动影响工具契约、配置项、同步行为或用户可见说明时，必须在同一 PR 中同步更新拥有该事实的文档（`README.md`、`STATUS.md`、`ts/CHANGELOG.md` 等）。
+- **存疑向上分级**：难以判断变更等级时，一律向上分级。
+- **如实披露验证边界**：未运行的 live 冒烟或受环境限制跳过的验证项，必须在 PR 描述中明确标注为“未验证”，严禁冒充已通过。
 
-## 分支模型
+---
+
+## 2. 分支模型与命名
 
 两条长期分支：
 
-| 分支 | 用途 | 版本号后缀 |
-|------|------|-----------|
-| `main` | 生产代码。每次发布 = `main` 的当前 HEAD | （无，已发布版本如 `0.2.0`） |
-| `dev` | 开发集成。所有非紧急改动 PR 到这里 | `-dev.0`（下个目标版本如 `0.3.0-dev.0`） |
+| 分支 | 用途 | 版本号规则 |
+| --- | --- | --- |
+| `main` | 生产稳定版，每次发布对应 `main` 的当前 HEAD | 正式 SemVer（如 `0.4.0`），在合并提交上打裸 `vX.Y.Z` tag |
+| `dev` | 日常开发集成，所有非紧急改动 PR 至此 | 开发期带 `-dev.0` 后缀（如 `0.5.0-dev.0`） |
 
 合并方向：
 
-```
-feat/fix/refactor/perf/docs/* ──→ dev ──→ main（发布时）
-fix/*（hotfix）────────────────→ main ──→ dev（forward merge）
-```
-
-不允许反向合并（`dev → feature`、`main → dev` 以外的方向）。`dev` 上的改动累积到下一 minor/patch 发布时一次性合入 `main`。
-
-## 启动准则（三条硬规则）
-
-这三条每次会话都要记住：
-
-- **需明确指令才 Commit**。对话里讨论到"要提交"不算指令，必须出现"请提交 / 请 commit / 请开 PR"这类明确祈使句。
-- **不在 main 直接工作（hotfix 除外）**。所有 feat / refactor / perf / 非紧急 fix / docs / chore 都 PR 到 `dev`。紧急修复（hotfix）从 `main` 拉分支，PR 回 `main`，然后 forward merge `main → dev`。
-- **不主动 push**。即使刚 commit 完，也等用户说"请推"。
-
-## 分支命名
-
-`<type>/v<version>-<topic>`，type 用 Conventional Commits 的类型。
-
-- PR 到 `dev`：version = 下个目标版本。例：`feat/v0.2.0-character-tools`、`refactor/v0.2.0-clean-stores`
-- PR 到 `main`（hotfix）：version = 即将发布的 patch。例：`fix/v0.2.1-critical-bug`
-
-## 单次迭代循环
-
-### 路径 A：普通改动（→ dev）
-
-用于 feat / refactor / perf / 非紧急 fix / docs / chore。
-
-1. **对齐计划**：动手前用 1-2 段话描述打算做什么、拆成几个 commit、可能的风险。等用户点头。
-2. **拉分支**：从 `dev` 拉，按上面的命名约定。
-3. **动手**：按 commit 主题分批提交，每个中间 commit 都能独立编译（bisect-friendly）。
-4. **本地验证**：
-   - 一键验证：`.\scripts\check-runtime.ps1 -Full`（Windows）或 `./scripts/check-runtime.sh --full`（Unix）
-   - 手动：`cd ts && bun install && bun run typecheck && bun test && bun run build`
-5. **推分支 + 开 PR**：PR 目标为 `dev`，PR body 包含 Summary / Test plan / 未尽事宜三段。
-6. **独立 CR**：spawn 子代理做独立 review（见下文）。
-7. **应对 CR**：blocking 和 should-fix 处理掉，推到同分支；nits 酌情。
-8. **人类 merge**：AI 协作者不做 merge，等用户确认合并到 `dev`。
-9. **本地清扫**：`git checkout dev && git pull && git branch -d <branch> && git remote prune origin`。
-
-### 路径 B：紧急修复（→ main，hotfix）
-
-1. **从 `main` 拉分支**：`fix/vX.Y.Z-<topic>`。
-2. **动手 + commit + 本地验证**（同路径 A）。
-3. **推分支 + 开 PR**：PR 目标为 `main`。
-4. **独立 CR** → **应对 CR** → **人类 merge** 到 `main`。
-5. **打 tag**：`git tag vX.Y.Z && git push origin --tags`。
-6. **forward merge**：`git checkout dev && git merge main`（把 fix 同步回 dev）。
-7. **本地清扫**：`git checkout dev && git pull && git branch -d <branch> && git remote prune origin`。
-
-### 路径 C：dev 发布（dev → main）
-
-dev 上改动累积到发布时机时：
-
-1. 确认 dev 上 `[Unreleased]` 段内容齐全。
-2. 去掉版本号 `-dev` 后缀（`ts/package.json`）。
-3. CHANGELOG：`[Unreleased]` → `[X.Y.Z] - YYYY-MM-DD`，上方插入新的空 `[Unreleased]`。
-4. PR：`dev` → `main`（纯合并 PR）。
-5. **独立 CR** → **应对 CR** → **人类 merge**。
-6. 打 tag：`git tag vX.Y.Z && git push origin --tags`。
-7. `git checkout dev && git merge main`。
-8. 在 dev 上 bump 版本到下一目标 + 加回 `-dev` 后缀，commit。
-9. `git push origin dev main --tags`。
-10. **本地清扫**：`git checkout dev && git pull`。
-
-## Commit 规范
-
-严格遵守 [Conventional Commits](https://www.conventionalcommits.org/)。格式：`<type>(<scope>): <subject>`。
-
-- **type**：`feat` / `fix` / `refactor` / `docs` / `chore` / `test` / `style` / `perf` / `ci`
-- **scope** 常用：`wiki` / `gamedata` / `transport` / `config` / `stores` / `ci` / `docs`
-- **subject**：小写、祈使、≤72 字符、无句号。
-
-多行 body 用 HEREDOC：
-
-```bash
-git commit -m "$(cat <<'EOF'
-feat(wiki): add ef_get_wiki_images tool
-
-Pull image list via action=parse prop=images. Filtered to ns=0 to
-avoid template-level asset noise.
-EOF
-)"
+```text
+feat/fix/refactor/perf/docs/chore/* ──→ dev ──→ main（发布时）
+fix/*（hotfix）────────────────────────→ main ──→ dev（forward-merge）
 ```
 
-不使用 `--amend`（除非用户明确要求）；pre-commit hook 失败时不加 `--no-verify`。
+分支命名：`<type>/v<version>-<topic>`，`<type>` 采用 Conventional Commits 类型（`feat` / `fix` / `refactor` / `perf` / `docs` / `chore` / `test` / `ci`）。
 
-## 独立 CR 规范
+---
 
-**每个 PR 都应被一个独立子代理审阅一次**——子代理看不到我们的讨论过程，从 code-only 视角会发现我们共同忽略的东西。
+## 3. 变更分级与高风险域
 
-**调用方式**：spawn 一个 `general-purpose` 子代理（或对应工具的等价物），prompt 要点：
+### 变更分级表
 
-- 明确说明审阅者视角独立、要 critical。
-- 提供 PR URL、分支名、基于的主线。
-- 列出 PR 自述（代理不看 PR 描述会默认相信提交信息）。
-- 给具体的审查清单（见下方）。
-- 要求结构化输出：**Blocking / Should-fix / Nits / Verified claims**。
+| 等级 | 适用范围 | 评审要求 | 合并条件 |
+| --- | --- | --- | --- |
+| **Quick PR** | 小/中型、低风险、未触及高风险域（如纯文档或单测补充） | 维护者审查；Bot 反馈可用时参考 | 必需 CI 通过、已核实实质问题闭环后，由维护者人工合并 |
+| **Standard PR** | 中型改动，或触及任一高风险域 | 远端 KHPilot Bot + 本地独立 CR **并行**（“双轨 CR”） | 必需 CI 通过、全部 Blocking / Should-fix 项闭环后，由维护者人工合并 |
+| **Huge PR** | 大型、跨模块、架构级高风险改动（如新数据域 + 多工具落地、缓存重构、1.0 契约冻结） | 事前专题计划 + 拆分为多个 Standard PR + 整体审查 | 全部拆分 PR 与整体审查结论闭环后，由维护者人工合并 |
+| **Hot-Fix** | 已发布稳定版的阻断性回归或需立即发布的安全修复 | 非平凡变更至少完成本地独立 CR | 合并至 `main` 打补丁 tag 后，forward-merge 回 `dev` |
+| **Release** | 公开发布（Patch / Minor / 预发布） | 至少按 Standard PR 执行；重大里程碑按 Huge 执行 | 完成版本同步、CHANGELOG 核对与评审后合并打 tag |
 
-**审查清单**：
+评审意见统一按四级分类处置：
 
-- **架构合规**：是否符合 `STYLE.md` 的分层纪律？有没有上帝文件 / 上帝函数？跨层调用？
-- **数据流**：新增数据源是否经过 store 抽象层？sync 路径是否正确？WAF 头是否走 `wikiGet()`？
-- **错误处理**：缺失数据 / 网络失败时是否有优雅降级？工具是否把错误作为中文 text content 返回而非抛异常？
-- **测试覆盖**：新功能是否有对应测试？测试是否零网络依赖（live 验证走 smoke-live.ts）？
-- **版本一致性**：`ts/package.json` / `ts/CHANGELOG.md` / `STATUS.md` / `ROADMAP.md` 是否同步更新？
-- **公共 API**：工具参数是否向后兼容（1.0 后的硬约束；1.0 前的预防性约束）？
-- **单实现一致性**：虽然没有双实现，但要检查工具名 / 参数 / 输出格式是否与 README 文档描述一致。
+- **Blocking**：合并前必须修复；
+- **Should-fix**：原则上在当前 PR 修复；确需延后须在 PR 中写明理由与后续跟踪 Issue；
+- **Nits**：细节打磨建议，酌情处理；
+- **Verified claims**：已核实通过的结论，可记录于 PR 或合并说明中。
 
-**CR 返回后的处理**：
+### 高风险域清单
 
-- Blocking 必修；Should-fix 原则上都做，除非有充分理由推迟。
-- 修完推到同分支，给评论者明确回复。
-- 涉及架构决策的分歧先同步用户再动。
+触及以下任一领域的改动，**最低按 Standard PR（双轨 CR）执行**：
 
-## 版本同步清单
+1. **同步与数据集层**（`ts/src/data/sync.ts`、`datasets.ts`、`stores.ts`、`startupSync.ts` — Release 匹配、下载重试、int64 精度解析、原子解压与缓存失效）；
+2. **MCP 工具契约面**（`ts/src/tools/*` — 工具名、zod 参数 Schema、错误降级与输出格式）；
+3. **传输与入口层**（`ts/src/server.ts`、`ts/src/transports/*`、`ts/src/config.ts` — stdio / stateless HTTP、环境变量优先级与版本号）；
+4. **外部 Wiki 客户端**（`ts/src/api/*` — `wikiGet()` 速率限制、请求头与解析边界）；
+5. **CI/CD 与发布流水线**（`.github/workflows/*`、`ts/scripts/fetch-bundled-data.ts`、`ts/package.json` 发布元数据）。
 
-每次版本号变更时，需同步更新以下文件：
+---
 
-| 文件 | 内容 |
-|------|------|
-| `ts/package.json` | `version` 字段（dev 分支带 `-dev.0` 后缀） |
-| `ts/CHANGELOG.md` | 新版本条目 |
-| `STATUS.md` | 当前版本号 |
-| `ROADMAP.md` | 当前版本号 |
+## 4. 双轨 Code Review 与 KHPilot 协同机制
 
-涉及用户可见行为变化时，顺手更新 `README.md`。
+### KHPilot Bot 定位（非阻塞辅助）
 
-**打 tag 时使用裸 `v` 前缀**（单实现，不需要 `ts/` 等实现级前缀）。Tag 必须打在 `main` 分支的 merge commit 上（不在 `dev` 打 tag）：
+KHPilot 是仓库配置的自动代码评审 GitHub App，仅作为辅助审查来源。**Bot 结果不是任何级别 PR 的合并前置条件**：缺失、超时、中断、覆盖不完整或 `action_required` 状态均不阻塞开发、推送或合并，也不需要额外豁免。必需 CI 与本地独立评审要求保持不变；Bot 提出的实质问题经核实后须按严重程度闭环。
 
-```bash
-git tag v0.2.0
-git push origin v0.2.0
-```
+运行特征：
+1. **仅在 PR 打开时自动触发一次**：推送新提交会中断在途评审且不会自动复审。因此 Standard PR 应**先开 PR 触发 Bot，再立即并行启动本地独立 CR**。
+2. **按需手动复审**：仅当修复了重大问题且维护者合并决策确需 Bot 复核时，才在 PR 评论中通过 `@khpilot` 请求复审。
 
-- `v*` → npm + Docker 发布（CD workflow 待 v0.2 建立）。
-- 不要打实现级前缀 tag（`ts/v*` 等）——本项目单实现，前缀分发层没有意义。
+### 本地独立 CR（Clean-context Reviewer）要求
 
-## 版本号约定
+- 由未参与当前实现会话的只读子代理执行，不直接修改代码；
+- 将 PR 描述视为待核实的声明（claims），对照 diff 与源码逐项核验：
+  - **架构合规**：是否遵守 `STYLE.md` 的分层与依赖方向，无上帝文件/跨层调用；
+  - **数据流与缓存**：是否经由 `JsonStore` / `wikiGet()`，缓存是否在 sync 刷新时正确清理；
+  - **错误处理与安全**：缺失数据/网络失败是否返回中文优雅提示，正则输入是否有 ReDoS 边界防护；
+  - **测试覆盖**：新增逻辑是否有零网络依赖的单测覆盖；
+  - **文档与版本一致性**：`README.md` / `STATUS.md` / `ts/CHANGELOG.md` / `ts/package.json` 是否一致；
+- 按 **Blocking / Should-fix / Nits / Verified claims** 四类输出，每条实质问题附带依据与 `file:line`，并给出明确“可合并 / 不可合并”结论。
 
-遵循 [SemVer](https://semver.org/)。
+---
 
-- **0.x 阶段**（当前）：minor 和 patch 都可以引入新工具 / 破坏性变更。工具名 / 参数可变，但应尽量保持稳定以减少迁移成本。
-- **1.0 之后**：工具名、必填参数、输出格式在 1.x 期间不得破坏性变更；新参数必须有安全默认值。
-- **预发布后缀**：`-alpha.N` / `-beta.N` / `-rc.N` / `-dev.N`。`dev` 分支始终带 `-dev.0` 后缀，发布时去掉。
+## 5. 标准迭代路径（A–C）
+
+### 路径 A：常规改动（→ `dev`）
+
+1. **对齐计划**：动手前用 1–2 段说明改动目标、commit 拆分与主要风险，等维护者确认。
+2. **拉分支**：从 `dev` 创建 `<type>/v<version>-<topic>`。
+3. **实现与自测**：按主题分批 commit（bisect-friendly），执行 `./scripts/check-runtime.sh --full`（或 `cd ts && bun install && bun run typecheck && bun test && bun run build`）。
+4. **推分支 + 开 PR**：目标为 `dev`，PR 正文包含 Summary / Test plan / 未尽事宜（以及 `Closes #N` / `Refs #N`）。
+5. **按级别评审**：Quick PR 由维护者审查；Standard PR 立即并行启动本地独立 CR，闭环所有 Blocking 与 Should-fix 后复核增量。
+6. **人工合并与清理**：维护者合并后执行 `git checkout dev && git pull && git branch -d <branch> && git remote prune origin`。
+
+### 路径 B：紧急修复（→ `main`，Hot-Fix）
+
+1. 从 `main` 拉取 `fix/vX.Y.Z-<topic>`，完成最小化修复、回归测试与 `ts/CHANGELOG.md` 更新。
+2. 推送并开 PR 至 `main`，完成独立 CR 与闭环，由维护者合并。
+3. 在 `main` 合并提交上打 tag（`git tag vX.Y.Z && git push origin vX.Y.Z`）触发 CD。
+4. 将 `main` forward-merge 回 `dev`（`git checkout dev && git merge main`）。
+
+### 路径 C：发布（`dev` → `main`）
+
+1. 核对 `dev` 上 `ts/CHANGELOG.md` 的 `[Unreleased]` 段落齐全。
+2. 去掉 `ts/package.json` 版本号的 `-dev` 后缀，同步更新 `ts/CHANGELOG.md`、`STATUS.md`、`ROADMAP.md`（如有用户可见变化同步更新 `README.md`）。
+3. 开 PR `dev` → `main`，按 Standard PR 完成双轨 CR，由维护者合并。
+4. 在 `main` 合并提交上打裸 `v` 前缀 tag（`git tag vX.Y.Z && git push origin vX.Y.Z`）触发 `.github/workflows/cd.yml`（verify → npm OIDC publish → GitHub Release）。
+5. `git checkout dev && git merge main`，将 `dev` 版本号推进至下一目标版本 `-dev.0`。
+
+---
+
+## 6. Commit 与版本号约定
+
+- **Commit 格式**：严格遵守 [Conventional Commits](https://www.conventionalcommits.org/)：`<type>(<scope>): <subject>`（小写祈使、≤72 字符、无句号）。常用 scope：`wiki` / `gamedata` / `story` / `worldview` / `sync` / `stores` / `transport` / `config` / `ci` / `docs` / `repo`。
+- 不随意 `--amend`（除非维护者明确要求）；不加 `--no-verify` 绕过钩子。
+- **版本同步清单**（每次发版必核对）：`ts/package.json`、`ts/CHANGELOG.md`、`STATUS.md`、`ROADMAP.md`（以及涉及公开行为变化时的 `README.md`）。
+- **Tag 约定**：单实现使用裸 `v` 前缀（`vX.Y.Z`），仅打在 `main` 的发布合并提交上。
+- **SemVer**：`0.x` 阶段允许调整工具形态但尽量平滑；`1.0` 冻结后遵循 [`ROADMAP.md`](../../ROADMAP.md) 的兼容契约。
