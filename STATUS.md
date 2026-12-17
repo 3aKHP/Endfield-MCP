@@ -6,7 +6,7 @@ _Last updated: 2026-12-17_
 
 | 实现 | 版本 | 状态 |
 |------|------|------|
-| TypeScript（Bun） | 0.4.1 | 最新发布（依赖升级、i18n 内存削峰、分级缓存预算 `EF_MEMORY_BUDGET_MB` 与治理体系对齐），194 单测全绿 |
+| TypeScript（Bun） | 0.4.2 | 最新发布（全部 3 套数据集上游切至全自动脱手管线 `3aKHP/endfield-data-pipeline` / `efdp`），194 单测全绿 |
 
 - 当前工具：19 个（6 Wiki + 5 Character + 4 Story + 4 Worldview）
 - 单实现：仅 TypeScript / Bun（不搞双实现——TS 一套覆盖 stdio + HTTP）
@@ -14,17 +14,17 @@ _Last updated: 2026-12-17_
 
 ## 当前分支
 
-- `main` — v0.4.1（在 v0.4.0 世界观域基础上完成依赖升级、i18n 内存削峰与 `EF_MEMORY_BUDGET_MB` 分级淘汰、每调用内存埋点与治理规范对齐，tag `v0.4.1`，已发布 npm）
-- `dev` — 与 main 同步（v0.4.1 发布后），向前推进下一版本
+- `main` — v0.4.2（将 Tables / Worldview / Story CN 三套数据集上游统一切换至全自动脱手数据管线 `3aKHP/endfield-data-pipeline`，tag `v0.4.2`，已发布 npm）
+- `dev` — 与 main 同步（v0.4.2 发布后），向前推进下一版本
 
 ## 数据源
 
 | 数据源 | 用途 | 接入方式 | 状态 |
 |--------|------|----------|------|
 | [endfield.wiki.gg](https://endfield.wiki.gg/api.php) | 世界观词条、阵营设定 | 实时 HTTP（浏览器 UA + Referer 绕 WAF） | ✅ v0.1 |
-| [3aKHP/EndFieldGameData](https://github.com/3aKHP/EndFieldGameData) `endfield-tables.zip` | 角色数值/敌人/装备/物品表格 + 5 语言本地化 | GitHub Release zip（自动同步 + 镜像级联 + bundled 兜底） | ✅ v0.2.0 |
-| [3aKHP/EndFieldGameData](https://github.com/3aKHP/EndFieldGameData) `endfield-story-CN.zip` | 剧情对话场景（9271 个场景，CN 全文本） | GitHub Release zip（自动同步，按需读 conv 文件） | ✅ v0.3.0 |
-| [3aKHP/EndFieldGameData](https://github.com/3aKHP/EndFieldGameData) `endfield-worldview.zip` | 游戏内 PRTS 档案 + 百科（11 Prts + 4 Wiki 表 + RichContentTable） | GitHub Release zip（自动同步 + bundled 兜底） | ✅ v0.4.0 |
+| [3aKHP/endfield-data-pipeline](https://github.com/3aKHP/endfield-data-pipeline) `endfield-tables.zip` | 角色数值/敌人/装备/物品表格 + 5 语言本地化 | GitHub Release zip（自动同步 + 镜像级联 + bundled 兜底） | ✅ v0.4.2 |
+| [3aKHP/endfield-data-pipeline](https://github.com/3aKHP/endfield-data-pipeline) `endfield-story-CN.zip` | 剧情对话场景（全自动提取，CN 全文本） | GitHub Release zip（自动同步，按需读 conv 文件） | ✅ v0.4.2 |
+| [3aKHP/endfield-data-pipeline](https://github.com/3aKHP/endfield-data-pipeline) `endfield-worldview.zip` | 游戏内 PRTS 档案 + 百科（11 Prts + 4 Wiki 表 + RichContentTable） | GitHub Release zip（自动同步 + bundled 兜底） | ✅ v0.4.2 |
 
 Wiki 内容以英文为主；调用方 LLM 负责桥接到用户语言。GameData 支持中文/英文/日文/繁中/韩文五种语言，工具描述与项目文档使用中文。
 
