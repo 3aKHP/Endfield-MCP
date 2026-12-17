@@ -1,6 +1,6 @@
 # Endfield-MCP 项目状态
 
-_Last updated: 2026-06-29_
+_Last updated: 2026-12-17_
 
 ## 当前版本
 
@@ -28,7 +28,7 @@ _Last updated: 2026-06-29_
 
 Wiki 内容以英文为主；调用方 LLM 负责桥接到用户语言。GameData 支持中文/英文/日文/繁中/韩文五种语言，工具描述与项目文档使用中文。
 
-## 工具清单 (15, current branch)
+## 工具清单（19 个，`v0.4.0`）
 
 | # | 工具 | 数据源 | 版本 |
 |---|------|--------|------|
@@ -47,6 +47,10 @@ Wiki 内容以英文为主；调用方 LLM 负责桥接到用户语言。GameDat
 | 13 | `ef_list_stories` | EndFieldGameData story | 0.3.0 |
 | 14 | `ef_read_story` | EndFieldGameData story | 0.3.0 |
 | 15 | `ef_search_stories` | EndFieldGameData story | 0.3.0 |
+| 16 | `ef_list_lore_categories` | EndFieldGameData worldview | 0.4.0 |
+| 17 | `ef_search_lore` | EndFieldGameData worldview | 0.4.0 |
+| 18 | `ef_read_lore_document` | EndFieldGameData worldview | 0.4.0 |
+| 19 | `ef_get_wiki_entry` | EndFieldGameData worldview | 0.4.0 |
 
 ## 仓库结构
 
@@ -74,11 +78,18 @@ Endfield-MCP/
 │   │   │   ├── storyScenes.ts   # 单场景按需读取 + 行归一化
 │   │   │   ├── storySearch.ts   # 全文检索（search.json 索引）
 │   │   │   ├── story.ts         # 剧情 barrel facade + 生命周期编排
-│   │   │   └── storyTypes.ts    # 剧情 public 类型
+│   │   │   ├── storyTypes.ts    # 剧情 public 类型
+│   │   │   ├── worldviewCore.ts # 世界观 store 绑定 + RichContent 桥
+│   │   │   ├── worldviewCategories.ts # PRTS / 百科分类与分组
+│   │   │   ├── worldviewDocuments.ts # PRTS 文档与百科条目读取
+│   │   │   ├── worldviewSearch.ts # 世界观全文正则搜索
+│   │   │   ├── worldview.ts     # 世界观 barrel facade + 缓存失效
+│   │   │   └── worldviewTypes.ts # 世界观 public 类型
 │   │   ├── tools/
 │   │   │   ├── wikiTools.ts     # 6 个 ef_ Wiki 工具注册
 │   │   │   ├── gamedataTools.ts # 5 个 ef_ GameData 工具注册（角色档案/语音/数值/list/search）
 │   │   │   ├── storyTools.ts    # 4 个 ef_ Story 工具注册
+│   │   │   ├── worldviewTools.ts # 4 个 ef_ Worldview 工具注册
 │   │   │   └── toolRuntime.ts   # 共享错误处理（withGracefulError）
 │   │   ├── transports/
 │   │   │   ├── stdio.ts         # StdioServerTransport 封装
@@ -101,38 +112,42 @@ Endfield-MCP/
 ├── docs/
 │   ├── dev/
 │   │   ├── STYLE.md             # 代码规范与架构硬原则
-│   │   └── WORKFLOW.md          # 开发工作流（分支/CR/版本同步）
+│   │   ├── WORKFLOW.md          # 变更分级、双轨 CR 与开发工作流
+│   │   ├── DOCUMENTING.md       # 公开文档职责、协作分工与文风准则
+│   │   └── adr/                 # 架构决策记录（ADR）
 │   └── admin/
-│       └── mirror-release-workflow.md # 镜像仓库 CI 设计草稿
+│       └── mirror-release-workflow.md # 镜像仓库消费侧契约与 CI 设计
 ├── scripts/
 │   ├── check-runtime.ps1        # Windows 环境审计
 │   └── check-runtime.sh         # Unix 环境审计
 ├── .github/workflows/
 │   ├── ci.yml                   # Bun test + typecheck + build（Linux + Windows 矩阵）
-│   └── cd.yml                   # tag 触发：fetch bundled + npm publish
-├── AGENTS.md                    # AI 协作说明（运行时/环境）
+│   └── cd.yml                   # tag 触发：verify + npm OIDC publish + GitHub Release
+├── CLAUDE.md                    # AI 协作者总纲与双轨 CR 契约
+├── AGENTS.md                    # 运行时环境、验证命令与已知陷阱
 ├── STATUS.md                    # 本文件
 ├── ROADMAP.md                   # 路线图
 └── README.md                    # 面向用户的说明
 ```
 
-## 验收状态（v0.3.3，最新发布）
+## 验收状态（`v0.4.0`，最新发布）
 
 | 检查项 | 结果 |
 |--------|------|
 | `bun install` | ✅ |
 | `bun run typecheck` | ✅ 零错误 |
-| `bun test` | ✅ **184/184 通过** |
+| `bun test` | ✅ **184/184 通过**（Bun 1.3.14） |
 | `bun run build`（tsc emit） | ✅ dist 完整 |
-| stdio transport | ✅ 15 工具全部注册 |
+| stdio transport | ✅ 19 工具全部注册 |
 | HTTP transport | ✅ `/health`、`/mcp POST`（SSE）、`GET`（405） |
-| live WAF 绕过（Wiki） | ✅ `ef_search_wiki("Endfield")` 真实结果 |
+| live Wiki 探测（`smoke-live.ts`） | ⚠️ 2026-12-17 实测返回 HTTP 403（`cf-mitigated: challenge`），待结合出口环境与数据源策略评估 |
 | live GameData reader | ✅ 角色档案/语音/数值正确解析（CN/EN 名 + 四语言 CV） |
 | live Story reader | ✅ 9271 场景目录加载，conv 按需读取 |
-| **live 镜像同步** | ✅ tables + story 双 Release 自动同步 |
+| live Worldview reader | ✅ PRTS 档案 + 游戏内百科 + RichContent 桥接 + 交叉链接 |
+| **live 镜像同步** | ✅ tables + story + worldview 三资产自动同步与多 Release 匹配 |
 | int64 精度处理 | ✅ `-7078064683023630592` → "管理员" 正确解析 |
 | 多语言切换 | ✅ 同一角色 CN/EN/JP/TC/KR 五语言名全部正确 |
-| **生产部署** | ✅ `mcp.4sljq.top/endfield/mcp`（5111，走 mihomo 代理） |
+| **生产部署** | ✅ `endfield-mcp@0.4.0` 已发布 npm 并在线稳定运行 |
 
 ## 已知遗留
 
