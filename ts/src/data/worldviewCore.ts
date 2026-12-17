@@ -118,6 +118,29 @@ export function clearWorldviewCatalogCaches(): void {
   _wikiGroups = null;
 }
 
+/** Read-only snapshot of worldview catalog caches (never triggers a load). */
+export function worldviewCoreCacheStats(): {
+  richContentLoaded: boolean;
+  richContentEntries: number;
+  prtsCategoriesLoaded: boolean;
+  firstLvGroupsLoaded: boolean;
+  allItemsLoaded: boolean;
+  allItemCount: number;
+  wikiCategoriesLoaded: boolean;
+  wikiGroupsLoaded: boolean;
+} {
+  return {
+    richContentLoaded: _richContent !== null,
+    richContentEntries: _richContent?.size ?? 0,
+    prtsCategoriesLoaded: _prtsCategories !== null,
+    firstLvGroupsLoaded: _firstLvGroups !== null,
+    allItemsLoaded: _allItems !== null,
+    allItemCount: _allItems?.size ?? 0,
+    wikiCategoriesLoaded: _wikiCategories !== null,
+    wikiGroupsLoaded: _wikiGroups !== null,
+  };
+}
+
 /** Whether the worldview bundle is present in the bound store. */
 export function hasWorldviewData(): boolean {
   try {

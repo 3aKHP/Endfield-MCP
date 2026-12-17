@@ -21,7 +21,7 @@ import {
   readStory as _readStory,
   searchStories as _searchStories,
 } from "../data/story.js";
-import { withGracefulError } from "./toolRuntime.js";
+import { withTrackedDataTool } from "./toolRuntime.js";
 
 function storyNotAvailable(): {
   content: Array<{ type: "text"; text: string }>;
@@ -45,7 +45,7 @@ export function registerStoryTools(server: McpServer): void {
       "适用场景：想系统阅读某段剧情、浏览全部章节范围，或定位某个故事属于哪条线时使用。这是探索剧情的第一步。若已知关键词要直接找片段，用 ef_search_stories 更快。",
     ].join(" "),
     {},
-    withGracefulError("story bundle", async () => {
+    withTrackedDataTool("ef_list_story_chapters", "story bundle", async () => {
       if (!hasStoryData()) return storyNotAvailable();
       const chapters = _listStoryChapters();
       if (chapters.length === 0) {
@@ -76,7 +76,7 @@ export function registerStoryTools(server: McpServer): void {
           "章节 ID，如「e1」（主线第一章）、「sm1」（支线）、「c6」（6 号角色的故事）。从 ef_list_story_chapters 获取。",
         ),
     },
-    withGracefulError("story bundle", async ({ chapter_id }) => {
+    withTrackedDataTool("ef_list_stories", "story bundle", async ({ chapter_id }) => {
       if (!hasStoryData()) return storyNotAvailable();
       const stories = _listStories(chapter_id);
       if (stories.length === 0) {
@@ -118,7 +118,7 @@ export function registerStoryTools(server: McpServer): void {
         .default(true)
         .describe("是否包含旁白和场景描述，默认 true。设为 false 只保留对话台词。"),
     },
-    withGracefulError("story bundle", async ({ conv_key, include_narration }) => {
+    withTrackedDataTool("ef_read_story", "story bundle", async ({ conv_key, include_narration }) => {
       if (!hasStoryData()) return storyNotAvailable();
       const scene = _readStory(conv_key);
       if (scene === null) {
@@ -173,7 +173,7 @@ export function registerStoryTools(server: McpServer): void {
         .default(30)
         .describe("返回结果数量上限，默认 30。"),
     },
-    withGracefulError("story bundle", async ({ pattern, max_results }) => {
+    withTrackedDataTool("ef_search_stories", "story bundle", async ({ pattern, max_results }) => {
       if (!hasStoryData()) return storyNotAvailable();
       const results = _searchStories(pattern, max_results);
       if (results.length === 0) {

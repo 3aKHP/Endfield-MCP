@@ -31,6 +31,7 @@ import { clearCharacterCaches } from "./data/characters.js";
 import { clearTextCaches } from "./data/texts.js";
 import { clearStoryCaches } from "./data/story.js";
 import { clearWorldviewCaches } from "./data/worldview.js";
+import { recordCacheClear } from "./data/cacheStats.js";
 import { createLogger } from "./utils/log.js";
 import {
   type SyncResult,
@@ -167,6 +168,8 @@ function makeTablesSyncRunner(
       // string maps) and the character table projection.
       clearTextCaches();
       clearCharacterCaches();
+      recordCacheClear("texts", "sync_update");
+      recordCacheClear("characters", "sync_update");
       // Future readers (item/enemy/stage) call their clearXxxCaches() here
       // as they land.
     }
@@ -193,6 +196,7 @@ function makeStorySyncRunner(
     logSyncResult("Story CN", r);
     if (r.status === "updated") {
       clearStoryCaches();
+      recordCacheClear("story", "sync_update");
     }
     return shouldRetrySync(r.status);
   };
@@ -217,6 +221,7 @@ function makeWorldviewSyncRunner(
     logSyncResult("Worldview", r);
     if (r.status === "updated") {
       clearWorldviewCaches();
+      recordCacheClear("worldview", "sync_update");
     }
     return shouldRetrySync(r.status);
   };

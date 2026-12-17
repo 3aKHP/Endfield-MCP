@@ -73,6 +73,21 @@ export function clearStoryCatalogCaches(): void {
   _missionNames = null;
 }
 
+/** Read-only snapshot of story catalog caches (never triggers a load). */
+export function storyCoreCacheStats(): {
+  entriesLoaded: boolean;
+  entryCount: number;
+  missionsLoaded: boolean;
+  missionCount: number;
+} {
+  return {
+    entriesLoaded: _entries !== null,
+    entryCount: _entries?.length ?? 0,
+    missionsLoaded: _missionNames !== null,
+    missionCount: _missionNames !== null ? Object.keys(_missionNames).length : 0,
+  };
+}
+
 export function hasStoryData(): boolean {
   try {
     return store().exists("index.json");

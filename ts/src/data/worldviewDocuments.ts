@@ -100,6 +100,19 @@ export function clearDocumentCaches(): void {
   _wikiEntryData = null;
 }
 
+/** Read-only snapshot of worldview document caches (never triggers a load). */
+export function worldviewDocumentCacheStats(): {
+  firstLvCategoryLoaded: boolean;
+  wikiEntryDataLoaded: boolean;
+  wikiEntryCount: number;
+} {
+  return {
+    firstLvCategoryLoaded: _firstLvCategory !== null,
+    wikiEntryDataLoaded: _wikiEntryData !== null,
+    wikiEntryCount: _wikiEntryData?.size ?? 0,
+  };
+}
+
 function toView(item: PrtsItem): LoreDocumentView {
   return {
     itemId: item.id,

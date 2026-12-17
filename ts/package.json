@@ -1,6 +1,6 @@
 {
   "name": "endfield-mcp",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "MCP Server for Arknights: Endfield (TypeScript / stdio + Streamable HTTP)",
   "type": "module",
   "main": "dist/server.js",
@@ -43,12 +43,12 @@
     "bun"
   ],
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.29.0",
-    "adm-zip": "^0.5.16",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "adm-zip": "^0.6.1",
     "zod": "^3.25.0"
   },
   "devDependencies": {
-    "@types/adm-zip": "^0.5.7",
+    "@types/adm-zip": "^0.6.0",
     "@types/bun": "^1.2.0",
     "typescript": "^5.8.0"
   }

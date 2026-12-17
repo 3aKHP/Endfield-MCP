@@ -20,6 +20,7 @@ import {
   getLinks,
   getTemplateData,
 } from "../api/endfieldWiki.js";
+import { withPerfLog } from "./toolRuntime.js";
 
 export function registerWikiTools(server: McpServer): void {
   server.tool(
@@ -51,7 +52,7 @@ export function registerWikiTools(server: McpServer): void {
         .default(true)
         .describe("是否过滤 Template/Module/Widget 等技术命名空间页面，默认 true。"),
     },
-    async ({ query, limit, search_mode, filter_technical }) => {
+    withPerfLog("ef_search_wiki", async ({ query, limit, search_mode, filter_technical }) => {
       let result;
       try {
         result = await searchWiki(
@@ -77,7 +78,7 @@ export function registerWikiTools(server: McpServer): void {
         .map((r) => `**${r.title}**\n${r.snippet}`)
         .join("\n\n---\n\n");
       return { content: [{ type: "text", text: header + body }] };
-    },
+    }),
   );
 
   server.tool(
@@ -101,10 +102,10 @@ export function registerWikiTools(server: McpServer): void {
           "可选章节编号（从 ef_list_wiki_sections 获取）。不填则返回整页内容；填入编号如 1 则仅返回该节。",
         ),
     },
-    async ({ page_title, section_index }) => {
+    withPerfLog("ef_read_wiki_page", async ({ page_title, section_index }) => {
       const text = await readPage(page_title, section_index);
       return { content: [{ type: "text", text }] };
-    },
+    }),
   );
 
   server.tool(
@@ -119,7 +120,7 @@ export function registerWikiTools(server: McpServer): void {
         .string()
         .describe("词条标题，需与 Wiki 页面标题完全一致，如「Endfield」。"),
     },
-    async ({ page_title }) => {
+    withPerfLog("ef_list_wiki_sections", async ({ page_title }) => {
       try {
         const sections = await listSections(page_title);
         if (sections.length === 0) {
@@ -140,7 +141,7 @@ export function registerWikiTools(server: McpServer): void {
           ],
         };
       }
-    },
+    }),
   );
 
   server.tool(
@@ -155,7 +156,7 @@ export function registerWikiTools(server: McpServer): void {
         .string()
         .describe("词条标题，如「Endfield」、角色英文名等。"),
     },
-    async ({ page_title }) => {
+    withPerfLog("ef_get_wiki_categories", async ({ page_title }) => {
       try {
         const cats = await getCategories(page_title);
         if (cats.length === 0) {
@@ -177,7 +178,7 @@ export function registerWikiTools(server: McpServer): void {
           ],
         };
       }
-    },
+    }),
   );
 
   server.tool(
@@ -203,7 +204,7 @@ export function registerWikiTools(server: McpServer): void {
         .default(30)
         .describe("返回链接数量上限，默认 30。"),
     },
-    async ({ page_title, direction, limit }) => {
+    withPerfLog("ef_get_wiki_links", async ({ page_title, direction, limit }) => {
       try {
         const result = await getLinks(page_title, direction, limit);
         if (result.links.length === 0) {
@@ -226,7 +227,7 @@ export function registerWikiTools(server: McpServer): void {
           ],
         };
       }
-    },
+    }),
   );
 
   server.tool(
@@ -241,7 +242,7 @@ export function registerWikiTools(server: McpServer): void {
         .string()
         .describe("词条标题，如角色英文名。建议先用 ef_search_wiki 确认标题。"),
     },
-    async ({ page_title }) => {
+    withPerfLog("ef_get_wiki_template", async ({ page_title }) => {
       try {
         const templates = await getTemplateData(page_title);
         const names = Object.keys(templates);
@@ -271,6 +272,6 @@ export function registerWikiTools(server: McpServer): void {
           ],
         };
       }
-    },
+    }),
   );
 }

@@ -37,6 +37,17 @@ export function clearWorldviewSearchCache(): void {
   _corpus = null;
 }
 
+/** Read-only snapshot of the worldview search corpus (never triggers a load). */
+export function worldviewSearchCacheStats(): {
+  corpusLoaded: boolean;
+  corpusDocs: number;
+} {
+  return {
+    corpusLoaded: _corpus !== null,
+    corpusDocs: _corpus?.length ?? 0,
+  };
+}
+
 function corpus(): SearchDoc[] {
   if (_corpus !== null) return _corpus;
   const docs: SearchDoc[] = [];

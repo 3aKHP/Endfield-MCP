@@ -8,6 +8,21 @@ versioning follows [Semantic Versioning](https://semver.org/).
 
 No changes yet.
 
+## [0.4.1] — 2026-12-17 — Dependency updates, memory budget & governance alignment
+
+### Added
+
+- **Per-call memory & latency logging (`EF_PERF_LOG=1`).** Opt-in wrapper (`withPerfLog` / `withTrackedDataTool` in `ts/src/tools/toolRuntime.ts`) across all 19 `ef_*` tools; logs tool name, privacy-redacted argument summary (`pattern`/`query` reduced to character length), duration, `rss`/`heapUsed`/`external`/`arrayBuffers` deltas, and cache summary to `stderr` only.
+- **Read-only cache observability (`ts/src/data/cacheStats.ts`).** Aggregates loaded state, entry counts, and invalidation reasons (`sync_update`, `memory_budget`, `manual`) across `texts`, `characters`, `story`, and `worldview` without triggering lazy loads.
+- **Memory budget enforcement (`EF_MEMORY_BUDGET_MB`, default `384`, `0` disables).** `ts/src/data/cacheBudget.ts` evicts rebuildable caches in empirical savings order (non-default i18n languages → `storySearch` → `story` catalog/chapters → `worldview` derived caches) while keeping the default language and `CharacterTable` resident (Closes #23).
+- **Memory benchmark script (`ts/scripts/bench-memory.ts`).** Measures `i18n/CN.json` `readJsonInt64Safe` vs plain `readJson`, cold/warm queries, and 8-way concurrent bursts with `--threshold-mb` regression gating.
+
+### Changed
+
+- **Eliminated redundant i18n parsing and Map duplication in `texts.ts`.** Switched `i18n/<LANG>.json` loading from `readJsonInt64Safe` + `Object.entries` + `Map` to plain `readJson` cached directly as a null-prototype object. In the 8-way concurrent cold-burst benchmark (`--sync-tmp`), steady `heapUsed` dropped from **312.5 MiB → 42.0 MiB (-86.6%)**, peak RSS from **763.9 MiB → 510.6 MiB (-253.3 MiB)**, and latency from **1,674.8 ms → 509.8 ms (-69.6%)**.
+- **Upgraded core dependencies:** `@modelcontextprotocol/sdk` `^1.29.0` → `^1.32.2`, `adm-zip` `^0.5.16` → `^0.6.1`, `@types/adm-zip` `^0.5.7` → `^0.6.0` (kept `zod ^3.25.0` and `typescript 5.9.x`).
+- **Governance & docs alignment:** Added `CLAUDE.md`, `docs/dev/DOCUMENTING.md`, and `docs/dev/adr/README.md`; upgraded `AGENTS.md`, `docs/dev/WORKFLOW.md`, `STATUS.md`, and `README.md` (19 tools across 4 domains).
+
 ## [0.4.0] — 2026-06-29 — Worldbuilding (PRTS archive & in-game wiki)
 
 ### Added

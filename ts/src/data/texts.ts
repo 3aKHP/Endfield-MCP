@@ -51,8 +51,9 @@ export type LanguageCode = (typeof SUPPORTED_LANGUAGES)[number];
 let _store: JsonStore | null = null;
 let _defaultLang: LanguageCode = DEFAULT_LANGUAGE as LanguageCode;
 
-/** Per-language index: hash string → localized string. */
-const _indices = new Map<LanguageCode, Map<string, string>>();
+/** Per-language index: hash string → localized string (null-prototype dict). */
+const _indices = new Map<LanguageCode, Record<string, string>>();
+const _indexSizes = new Map<LanguageCode, number>();
 
 export function bindTextStore(store: JsonStore): void {
   _store = store;
@@ -83,6 +84,47 @@ export function getDefaultLanguage(): LanguageCode {
 /** Drop all loaded language indices. Called by startupSync after refresh. */
 export function clearTextCaches(): void {
   _indices.clear();
+  _indexSizes.clear();
+}
+
+/** Drop a single language index if loaded. Returns true when an entry was evicted. */
+export function evictLanguageIndex(lang: LanguageCode): boolean {
+  _indexSizes.delete(lang);
+  return _indices.delete(lang);
+}
+
+/**
+ * Drop all loaded language indices except the current default language.
+ * Returns the list of evicted language codes.
+ */
+export function evictNonDefaultLanguages(): LanguageCode[] {
+  const evicted: LanguageCode[] = [];
+  for (const lang of [..._indices.keys()]) {
+    if (lang !== _defaultLang) {
+      _indices.delete(lang);
+      _indexSizes.delete(lang);
+      evicted.push(lang);
+    }
+  }
+  return evicted;
+}
+
+/** Read-only snapshot of loaded i18n language caches (never triggers a load). */
+export function textCacheStats(): {
+  languagesLoaded: LanguageCode[];
+  totalEntries: number;
+  byLanguage: Record<string, number>;
+} {
+  const languagesLoaded: LanguageCode[] = [];
+  const byLanguage: Record<string, number> = {};
+  let totalEntries = 0;
+  for (const lang of _indices.keys()) {
+    const count = _indexSizes.get(lang) ?? 0;
+    languagesLoaded.push(lang);
+    byLanguage[lang] = count;
+    totalEntries += count;
+  }
+  return { languagesLoaded, totalEntries, byLanguage };
 }
 
 function store(): JsonStore {
@@ -101,34 +143,27 @@ function store(): JsonStore {
 /**
  * Load (and cache) one language's i18n index.
  *
- * The i18n file is a flat object: `{ "-7078064683023630592": "管理员", ... }`.
- * Keys are int64 hash values stored as strings (because JS number can't
- * represent int64 exactly — see notes on CharacterTable id handling).
- * Values are the localized strings.
- *
- * We build an in-memory `Map<string, string>` eagerly on first access.
- * With ~50k entries per language this takes a few hundred ms — acceptable
- * because it happens once per language per process lifetime.
+ * The i18n file is a flat JSON object: `{ "-7078064683023630592": "管理员", ... }`.
+ * JSON object keys are always quoted strings by specification, so plain
+ * `readJson()` preserves every int64 hash key verbatim without the ~12 MB
+ * character-by-character string copy of `readJsonInt64Safe()`. Caching the
+ * parsed object directly (with a null prototype) avoids duplicating ~116k
+ * entries into an intermediate `Object.entries()` array and `Map`.
  */
-export function loadLanguageIndex(lang: LanguageCode): Map<string, string> {
+export function loadLanguageIndex(
+  lang: LanguageCode,
+): Readonly<Record<string, string>> {
   const cached = _indices.get(lang);
   if (cached !== undefined) return cached;
 
-  // Mirror layout shortens I18nTextTable_CN.json → i18n/CN.json.
-  // readJsonInt64Safe is defense-in-depth: the current mirror ships i18n
-  // keys as JSON strings, but if upstream ever ships them as bare numeric
-  // literals (as it does for {id,text} ids in other tables), plain
-  // readJson would truncate the keys and silently break every lookup.
   const path = `i18n/${lang}.json`;
-  const raw = store().readJsonInt64Safe<Record<string, string>>(path);
-  const index = new Map<string, string>();
-  for (const [k, v] of Object.entries(raw)) {
-    if (typeof v === "string") {
-      index.set(k, v);
-    }
-  }
-  _indices.set(lang, index);
-  return index;
+  const raw = store().readJson<Record<string, string>>(path);
+  Object.setPrototypeOf(raw, null);
+  let count = 0;
+  for (const _ in raw) count++;
+  _indices.set(lang, raw);
+  _indexSizes.set(lang, count);
+  return raw;
 }
 
 // ---------------------------------------------------------------------------
@@ -162,8 +197,8 @@ export function resolveText(
   const effectiveLang = lang ?? _defaultLang;
   try {
     const index = loadLanguageIndex(effectiveLang);
-    const hit = index.get(String(loc.id));
-    if (hit !== undefined) return hit;
+    const hit = index[String(loc.id)];
+    if (typeof hit === "string") return hit;
   } catch {
     // Index load failed (missing file, corrupt JSON) — fall through.
   }
@@ -183,7 +218,8 @@ export function tryResolveText(
   if (loc.text && loc.text.length > 0) return loc.text;
   try {
     const index = loadLanguageIndex(lang);
-    return index.get(String(loc.id)) ?? null;
+    const hit = index[String(loc.id)];
+    return typeof hit === "string" ? hit : null;
   } catch {
     return null;
   }
