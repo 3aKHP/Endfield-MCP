@@ -38,6 +38,21 @@ export function clearSearchCache(): void {
   _entryMap = null;
 }
 
+/** Read-only snapshot of story search caches (never triggers a load). */
+export function storySearchCacheStats(): {
+  searchIndexLoaded: boolean;
+  searchIndexEntries: number;
+  entryMapLoaded: boolean;
+  entryMapSize: number;
+} {
+  return {
+    searchIndexLoaded: _searchIndex !== null,
+    searchIndexEntries: _searchIndex?.length ?? 0,
+    entryMapLoaded: _entryMap !== null,
+    entryMapSize: _entryMap?.size ?? 0,
+  };
+}
+
 function searchIndex(): RawSearchEntry[] {
   if (_searchIndex !== null) return _searchIndex;
   try {

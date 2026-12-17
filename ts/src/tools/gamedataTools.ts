@@ -26,7 +26,7 @@ import {
   searchCharacters,
 } from "../data/characters.js";
 import { SUPPORTED_LANGUAGES } from "../data/datasets.js";
-import { withGracefulError } from "./toolRuntime.js";
+import { withTrackedDataTool } from "./toolRuntime.js";
 
 const langSchema = z
   .enum(SUPPORTED_LANGUAGES as unknown as [string, ...string[]])
@@ -48,7 +48,7 @@ export function registerGamedataTools(server: McpServer): void {
         .describe("角色 ID（如 chr_0002_endminm）或准确角色名（如「管理员」「Endministrator」）。"),
       lang: langSchema.describe("返回内容使用的语言，默认 CN（简体中文）。"),
     },
-    withGracefulError("GameData", async ({ id_or_name, lang }) => {
+    withTrackedDataTool("ef_get_character_archives", "GameData", async ({ id_or_name, lang }) => {
       const archives = getCharacterArchives(
         id_or_name,
         lang as Parameters<typeof getCharacterArchives>[1],
@@ -88,7 +88,7 @@ export function registerGamedataTools(server: McpServer): void {
         .describe("角色 ID（如 chr_0005_chen）或准确角色名（如「陈千语」「Chen Qianyu」）。"),
       lang: langSchema.describe("返回内容使用的语言，默认 CN。"),
     },
-    withGracefulError("GameData", async ({ id_or_name, lang }) => {
+    withTrackedDataTool("ef_get_character_voices", "GameData", async ({ id_or_name, lang }) => {
       const voices = getCharacterVoices(
         id_or_name,
         lang as Parameters<typeof getCharacterVoices>[1],
@@ -130,7 +130,7 @@ export function registerGamedataTools(server: McpServer): void {
         .describe("角色 ID（如 chr_0002_endminm）或准确角色名。"),
       lang: langSchema.describe("名称字段使用的语言，默认 CN。声优字段始终返回全部四种语言。"),
     },
-    withGracefulError("GameData", async ({ id_or_name, lang }) => {
+    withTrackedDataTool("ef_get_character_basic_info", "GameData", async ({ id_or_name, lang }) => {
       const info = getCharacterInfo(
         id_or_name,
         lang as Parameters<typeof getCharacterInfo>[1],
@@ -180,7 +180,7 @@ export function registerGamedataTools(server: McpServer): void {
     {
       lang: langSchema.describe("返回内容使用的语言，默认 CN（简体中文）。"),
     },
-    withGracefulError("GameData", async ({ lang }) => {
+    withTrackedDataTool("ef_list_characters", "GameData", async ({ lang }) => {
       const list = listCharacters(lang as Parameters<typeof listCharacters>[0]);
       if (list.length === 0) {
         return {
@@ -221,7 +221,7 @@ export function registerGamedataTools(server: McpServer): void {
         .describe("返回结果数量上限，默认 30。"),
       lang: langSchema.describe("名称字段使用的语言，默认 CN。"),
     },
-    withGracefulError("GameData", async ({ pattern, max_results, lang }) => {
+    withTrackedDataTool("ef_search_characters", "GameData", async ({ pattern, max_results, lang }) => {
       const results = searchCharacters(
         pattern,
         max_results,
