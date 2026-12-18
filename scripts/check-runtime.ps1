@@ -58,10 +58,10 @@ if (-not $Full) {
 }
 
 # --- install -------------------------------------------------------------
-Section "bun install"
+Section "bun install (frozen lockfile, same as CI)"
 Push-Location $tsDir
 try {
-  & bun install
+  & bun install --frozen-lockfile
   if ($LASTEXITCODE -ne 0) { $exitCode = $LASTEXITCODE }
 } finally {
   Pop-Location
