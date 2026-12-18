@@ -13,9 +13,13 @@
  *   bun run accept:reading -- <package-directory> [options]
  *
  * Options:
- *   --baseline <path>   baseline to compare (default tests/reading/baseline.json)
+ *   --baseline <path>   baseline to compare (default tests/reading/baseline.json);
+ *                       the default invocation always compares, and a missing,
+ *                       unreadable or malformed baseline fails the gate
  *   --write-baseline    write the baseline from this run instead of comparing;
  *                       a deliberate act, and refused when a check failed
+ *   --no-baseline       skip the comparison on request; the only way to run
+ *                       without a baseline
  *   --fixture           gate the synthetic package built from the shared
  *                       fixture instead of a real snapshot (baseline default
  *                       tests/reading/baseline-fixture.json)
@@ -219,6 +223,64 @@ export function compareBaseline(base: Baseline, now: Baseline): Comparison {
   return { failures, notes };
 }
 
+export type BaselineLoad =
+  | { ok: true; baseline: Baseline }
+  | { ok: false; reason: string };
+
+/** The top-level sections a baseline must carry for the comparison to run. */
+const BASELINE_SECTIONS = [
+  "package",
+  "catalog",
+  "missions",
+  "questions",
+  "search",
+  "timeline",
+  "character",
+  "document",
+] as const;
+
+/**
+ * Read a baseline file. A missing, unreadable or malformed baseline is
+ * reported instead of silently skipping the comparison: the caller decides
+ * whether that is fatal (compare mode) or not (--no-baseline, --write-baseline).
+ */
+export function loadBaseline(path: string): BaselineLoad {
+  let raw: string;
+  try {
+    raw = readFileSync(path, "utf8");
+  } catch (err) {
+    return {
+      ok: false,
+      reason: `baseline ${path} cannot be read: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (err) {
+    return {
+      ok: false,
+      reason: `baseline ${path} is not valid JSON: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+  const base = parsed as Baseline;
+  if (
+    !base ||
+    typeof base !== "object" ||
+    Array.isArray(base) ||
+    !Array.isArray(base.tools) ||
+    BASELINE_SECTIONS.some(
+      (s) => typeof base[s] !== "object" || base[s] === null,
+    )
+  ) {
+    return {
+      ok: false,
+      reason: `baseline ${path} is not a baseline (expected sections: ${BASELINE_SECTIONS.join(", ")}, tools)`,
+    };
+  }
+  return { ok: true, baseline: base };
+}
+
 // --- harness ----------------------------------------------------------------
 
 interface CallResult {
@@ -363,12 +425,14 @@ async function main(): Promise<void> {
   let packageArg: string | null = null;
   let baselinePath: string | null = null;
   let writeBaseline = false;
+  let noBaseline = false;
   let fixtureMode = false;
   const argv = process.argv.slice(2);
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
     if (arg === "--baseline") baselinePath = argv[++i] ?? null;
     else if (arg === "--write-baseline") writeBaseline = true;
+    else if (arg === "--no-baseline") noBaseline = true;
     else if (arg === "--fixture") fixtureMode = true;
     else if (arg.startsWith("-")) {
       console.error(`reading-accept: unknown option ${arg}`);
@@ -381,7 +445,13 @@ async function main(): Promise<void> {
   }
   if (!fixtureMode && !packageArg) {
     console.error(
-      "usage: bun run accept:reading -- <package-directory> [--baseline <path>] [--write-baseline] [--fixture]",
+      "usage: bun run accept:reading -- <package-directory> [--baseline <path>] [--write-baseline] [--no-baseline] [--fixture]",
+    );
+    process.exit(2);
+  }
+  if (noBaseline && (baselinePath !== null || writeBaseline)) {
+    console.error(
+      "reading-accept: --no-baseline cannot be combined with --baseline or --write-baseline",
     );
     process.exit(2);
   }
@@ -404,6 +474,32 @@ async function main(): Promise<void> {
   const entryLabel = entry ?? "bun src/server.ts";
   const progress = (...parts: unknown[]): void =>
     console.error("reading-accept:", ...parts);
+
+  // The comparison belongs to the gate: without an explicit --no-baseline a
+  // missing or unusable baseline fails before anything is installed, so a
+  // regression can never pass acceptance un-compared.
+  let base: Baseline | null = null;
+  if (!noBaseline && !writeBaseline) {
+    const loaded = loadBaseline(baselinePath);
+    if (!loaded.ok) {
+      console.error(`reading-accept: ${loaded.reason}`);
+      console.log(
+        JSON.stringify(
+          {
+            ok: false,
+            mode: fixtureMode ? "fixture" : "real",
+            entry: entryLabel,
+            problems: [loaded.reason],
+          },
+          null,
+          2,
+        ),
+      );
+      process.exitCode = 1;
+      return;
+    }
+    base = loaded.baseline;
+  }
 
   const work = mkdtempSync(join(tmpdir(), "ef-accept-"));
   const home = join(work, "home");
@@ -935,12 +1031,11 @@ async function main(): Promise<void> {
         wrote = baselinePath!;
         progress(`baseline written to ${basename(baselinePath!)}`);
       }
-    } else if (existsSync(baselinePath!)) {
-      compared = baselinePath!;
-      const base = JSON.parse(readFileSync(baselinePath!, "utf8")) as Baseline;
-      comparison = compareBaseline(base, observed);
+    } else if (noBaseline) {
+      comparison.notes.push("comparison skipped on request (--no-baseline)");
     } else {
-      comparison.notes.push("no baseline to compare against");
+      compared = baselinePath!;
+      comparison = compareBaseline(base!, observed);
     }
 
     const failures = [...problems, ...comparison.failures];
