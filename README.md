@@ -36,9 +36,9 @@ MCP 客户端配置（全局安装后直接用命令名；`bun` 须在 `PATH` �
 
 ## 首次运行
 
-游戏文本不随包分发。首次启动时本地还没有任何快照，服务会**自动进行首次安装**：安装任务在后台执行，启动只等待数秒；若安装未在等待期内完成（或安装失败），服务会以「不可用」状态照常启动——本地工具返回中文原因和 `endfield-mcp story install` 指引（Wiki 工具不受影响），装好的快照在**下次启动**时生效。
+游戏文本不随包分发。首次启动时本地还没有任何快照，服务会**自动进行首次安装**：安装任务在后台执行，启动至多等待 8 秒；若安装未在等待期内完成（或安装失败），服务会以「不可用」状态照常启动——本地工具返回中文原因和 `endfield-mcp story install` 指引（Wiki 工具不受影响），装好的快照在**下次启动**时生效。
 
-- **规模与耗时**：快照发布于 [`3aKHP/endfield-data-pipeline`](https://github.com/3aKHP/endfield-data-pipeline) 的 GitHub Releases，解包后的查询库约 350 MB。安装与校验（摘要、结构、抽样查询）实测约 10 秒；下载时间取决于网络。每次启动会对所选代际做一次完整性检查（当前规模约 0.6 秒），损坏的代际会被跳过并回退到上一可用代际。
+- **规模与耗时**：快照发布于 [`3aKHP/endfield-data-pipeline`](https://github.com/3aKHP/endfield-data-pipeline) 的 GitHub Releases，解包后的查询库约 350 MB。安装与校验（摘要、结构、抽样查询）实测约 10 秒；下载时间取决于网络。每次启动会对所选代际做一次 SQLite 结构完整性检查（`quick_check`，当前规模约 0.6 秒），结构损坏的代际会被跳过并回退到上一可用代际。该检查不覆盖每一个字节，逐字节的 SHA-256 校验在下载与安装时进行（边界见 [`STATUS.md`](STATUS.md) 已知遗留）。
 - **首份快照从哪来**：全新安装的第一份快照不参与自动发现，它由内置的首发锚点固定（发布 tag 与清单 SHA-256，写死在代码里）；后续更新按发布标签里的数字只向前选择。机制细节见[文本快照工作流](docs/admin/text-snapshot-workflow.md)。
 - **显式预取**（推荐：先装好再启动客户端）：
 
@@ -94,8 +94,8 @@ EF_TRANSPORT=http PORT=3000 HOST=0.0.0.0 endfield-mcp
 | `EF_STORY_DB` | （未设置） | 直接只读打开指定的快照数据库，不安装、不更新；设置后 `story update`/`story import` 会拒绝执行 |
 | `EF_STORY_HOME` | 平台数据目录下的 `endfield-mcp/reading` | 代际 store 目录 |
 | `EF_STORY_AUTO_INSTALL` | 开启 | 设为 `0` 关闭自动首装 |
-| `EF_STORY_UPDATE_HOURS` | `24` | 后台检查快照更新的间隔（小时）；`0` 关闭 |
-| `EF_STORY_PIN` | （未设置） | 锁定的发布标签（`reading-<资源版本>-r<修订>` 形式）：首次安装装它，后台更新停在它、不改写下一次启动的绑定，导入其他标签被拒绝；格式不对启动即报错 |
+| `EF_STORY_UPDATE_HOURS` | `24` | 后台检查快照更新的间隔（小时）；`0` 关闭，最大 `596` |
+| `EF_STORY_PIN` | （未设置） | 锁定的发布标签（`reading-<资源版本>-r<修订>` 形式）：首次安装装它，定时后台检查整体停用，代际变更只经 `story install`/`story update`，导入其他标签被拒绝；格式不对启动即报错 |
 | `GITHUB_TOKEN` | （未设置） | 仅用于提高发布发现 API 的速率上限，绝不随快照下载发送 |
 | `EF_STRUCTURED` | （未设置） | 设为 `1` 时每个工具在文本之外再返回 `structuredContent` |
 | `EF_PERF_LOG` | （未设置） | `1` 或 `true` 时在 stderr 输出每次调用的耗时与内存摘要 |
