@@ -226,6 +226,32 @@ describe("text snapshot runtime", () => {
     expect(output).toMatch(/已改用/);
   });
 
+  test("with every generation unusable startup reports the reasons and true hints", async () => {
+    const store = new GenerationStore(home);
+    const only = await store.install(
+      localPackage(copyFixture(join(root, "a"))),
+    );
+    // Damage past the identity fields: the store has a generation, and it
+    // is not usable. Startup must say so instead of trying to install.
+    const bytes = readFileSync(only.info.databasePath);
+    for (let i = 0; i < 32; i++) bytes[8192 + i] ^= 0xff;
+    writeFileSync(only.info.databasePath, bytes);
+
+    let runtime!: Awaited<ReturnType<typeof startReading>>;
+    const output = await captureStderr(async () => {
+      runtime = await startReading(loadStoryConfig(), { background: false });
+    });
+    expect(runtime.state).toBe("unavailable");
+    expect(runtime.reason).toMatch(/没有可用的文本快照代际/);
+    // The anchor is unfilled, so the hint names verify first, then import.
+    expect(runtime.retry).toMatch(/story verify/);
+    expect(runtime.retry).toMatch(/story import/);
+    expect(output).toMatch(/跳过代际/);
+    // Nothing was installed over the damaged generation; it stays in place.
+    expect(await store.list()).toHaveLength(1);
+    expect(await store.pointers()).toMatchObject({ current: only.info.snapshot });
+  });
+
   test("the background check installs a newer generation without switching this process", async () => {
     const store = new GenerationStore(home);
     const bound = await store.install(

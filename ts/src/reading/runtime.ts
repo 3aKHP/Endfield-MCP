@@ -23,7 +23,7 @@ import type { StoryConfig } from "../config.js";
 import { FIRST_RELEASE, anchorReady } from "./anchor.js";
 import type { ReadingManifest } from "./contract.js";
 import { parseReadingTag } from "./discovery.js";
-import { inspectDatabase } from "./generation.js";
+import { inspectDatabase, type GenerationInfo } from "./generation.js";
 import { GenerationStore, type Resolution } from "./store.js";
 import { installFirst, update, type UpdaterOptions } from "./updater.js";
 
@@ -163,8 +163,8 @@ export async function firstInstall(
   store: GenerationStore,
   config: StoryConfig,
   options: RuntimeOptions,
-): Promise<void> {
-  await installFirst(store, {
+): Promise<GenerationInfo> {
+  return installFirst(store, {
     ...updaterOptions(config),
     anchor: FIRST_RELEASE,
     pin: config.pin ? parseReadingTag(config.pin) : null,
@@ -244,7 +244,7 @@ function schedule(
 }
 
 type FirstInstallResult =
-  | { outcome: "installed" }
+  | { outcome: "installed"; snapshot: string }
   | { outcome: "background" }
   | { outcome: "failed"; reason: string };
 
@@ -264,8 +264,7 @@ async function waitFirstInstall(
   if (budget === undefined) {
     // One-shot commands exist to wait, so they keep waiting for the install.
     try {
-      await install;
-      return { outcome: "installed" };
+      return { outcome: "installed", snapshot: (await install).snapshot };
     } catch (err) {
       return { outcome: "failed", reason: describe(err) };
     }
@@ -280,7 +279,10 @@ async function waitFirstInstall(
     ),
     Bun.sleep(budget).then(() => false),
   ]);
-  if (settled) return { outcome: "installed" };
+  // Settled resolved: the install is done and its generation was fully
+  // verified by this process, so the bind below can trust it.
+  if (settled)
+    return { outcome: "installed", snapshot: (await install).snapshot };
   // Whatever the background run ends up doing must stay logged — and its
   // rejection must stay handled — after this function has returned.
   void install.then(
@@ -307,17 +309,17 @@ const accessible = (path: string): Promise<boolean> =>
  */
 async function bindGeneration(
   store: GenerationStore,
+  verifiedSnapshot?: string,
 ): Promise<Resolution | null> {
   for (let attempt = 0; attempt < 3; attempt++) {
-    const found = await store.resolve();
-    const info = found.info;
-    if (!info) return null;
-    const release = await store.lease(info).catch((err: unknown) => {
+    const found = await store.resolve({ verifiedSnapshot });
+    if (!found.info) return found;
+    const release = await store.lease(found.info).catch((err: unknown) => {
       // A lease is advisory; a store that cannot record one is still readable.
       log("WARN", `无法登记代际占用：${describe(err)}`);
       return null;
     });
-    if (await accessible(info.databasePath)) return found;
+    if (await accessible(found.info.databasePath)) return found;
     await release?.().catch(() => undefined);
   }
   return null;
@@ -352,7 +354,26 @@ async function fromStore(
   });
   await store.open();
   let found = await bindGeneration(store);
-  if (!found) {
+  if (
+    found &&
+    !found.info &&
+    Object.keys(found.rejected).length > 0 &&
+    (await store.list()).length > 0
+  ) {
+    // Generations are installed but none of them is usable (damaged past
+    // its identity, say). Installing cannot fix that silently; report what
+    // was rejected so the operator can verify or reinstall.
+    for (const [snapshot, reason] of Object.entries(found.rejected)) {
+      log("WARN", `跳过代际 ${snapshot.slice(0, 12)}：${reason}`);
+    }
+    return unavailable(
+      "store",
+      `没有可用的文本快照代际（${Object.values(found.rejected).join("；")}）`,
+      `先运行 endfield-mcp story verify 查看详情，再用 ${retryHint()} 重新安装`,
+      store,
+    );
+  }
+  if (!found || !found.info) {
     const autoInstall = options.autoInstall ?? config.autoInstall;
     if (!autoInstall) {
       return unavailable(
@@ -380,7 +401,7 @@ async function fromStore(
       );
     }
     await pruneAfterInstall(store, config.pin);
-    found = await bindGeneration(store);
+    found = await bindGeneration(store, result.snapshot);
   }
   const info = found?.info;
   if (!found || !info)

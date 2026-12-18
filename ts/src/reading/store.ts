@@ -13,6 +13,7 @@
 
 import { access } from "node:fs/promises";
 import { join } from "node:path";
+import { Database } from "bun:sqlite";
 import { READING_FILES } from "./contract.js";
 import {
   acquireLease,
@@ -58,6 +59,25 @@ const PACKAGE_FILES = [
   READING_FILES.coverage,
   READING_FILES.gzip,
 ] as const;
+
+/**
+ * The cheap damage check of contract §9: a library can pass the identity
+ * reads (`user_version`, the `snapshot` row) while a page header deeper in
+ * the file is corrupt, so a candidate is only bound after `quick_check`
+ * passes. Full structural verification still runs on installs.
+ */
+function quickCheck(path: string): void {
+  const db = new Database(path, { readonly: true });
+  try {
+    const check = db
+      .query<{ quick_check: string }, []>("pragma quick_check")
+      .get();
+    if (check?.quick_check !== "ok")
+      throw Error("数据库完整性检查（quick_check）未通过");
+  } finally {
+    db.close();
+  }
+}
 
 /** Install the package of a local directory the operator vouches for. */
 export function localPackage(folder: string): PreparePackage {
@@ -110,10 +130,15 @@ export class GenerationStore {
   }
 
   /**
-   * The generation to start from: `current` if its database still carries
-   * its identity, otherwise `previous`, otherwise the newest other one.
+   * The generation to start from: `current` if its database is still intact,
+   * otherwise `previous`, otherwise the newest other one. A candidate is used
+   * only after its identity and a `quick_check` pass; an install that this
+   * process just verified passes `verifiedSnapshot` so its generation is not
+   * checked a second time.
    */
-  async resolve(): Promise<Resolution> {
+  async resolve(
+    options: { verifiedSnapshot?: string } = {},
+  ): Promise<Resolution> {
     const current = await readPointer(this.paths, "current");
     const previous = await readPointer(this.paths, "previous");
     const order = [
@@ -130,6 +155,9 @@ export class GenerationStore {
       }
       try {
         checkDatabaseIdentity(info.databasePath, info.snapshot);
+        if (info.snapshot !== options.verifiedSnapshot) {
+          quickCheck(info.databasePath);
+        }
       } catch (err) {
         rejected[snapshot] = err instanceof Error ? err.message : String(err);
         continue;

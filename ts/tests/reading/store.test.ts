@@ -16,6 +16,7 @@ import {
   tempDir,
 } from "./helpers.js";
 import { LockBusyError } from "../../src/reading/lock.js";
+import { checkDatabaseIdentity } from "../../src/reading/generation.js";
 import {
   GenerationStore,
   localPackage,
@@ -114,6 +115,26 @@ describe("generation store", () => {
     expect(resolution.info?.tag).toBe(FIXTURE_TAG);
     expect(resolution.fellBackFrom).toBe(newer.info.snapshot);
     expect(resolution.rejected[newer.info.snapshot]).toBeTruthy();
+  });
+
+  test("damage past the identity fields fails the integrity check at bind", async () => {
+    const { dir, store } = sandbox();
+    await store.install(localPackage(copyFixture(join(dir, "a"))));
+    buildPackage(join(dir, "b"), { selected: selectedVariant(2) });
+    const newer = await store.install(localPackage(join(dir, "b")));
+    // Flip a page header well inside the library: `user_version` and the
+    // snapshot row still read fine, so only the integrity check catches it.
+    const bytes = readFileSync(newer.info.databasePath);
+    for (let i = 0; i < 32; i++) bytes[8192 + i] ^= 0xff;
+    writeFileSync(newer.info.databasePath, bytes);
+    expect(() => checkDatabaseIdentity(newer.info.databasePath)).not.toThrow();
+
+    const resolution = await store.resolve();
+    expect(resolution.info?.tag).toBe(FIXTURE_TAG);
+    expect(resolution.fellBackFrom).toBe(newer.info.snapshot);
+    expect(resolution.rejected[newer.info.snapshot]).toMatch(
+      /malformed|quick_check/,
+    );
   });
 
   test("a held lock blocks a second writer and a stale lock is taken over", async () => {
