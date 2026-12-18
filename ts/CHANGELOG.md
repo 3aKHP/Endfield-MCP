@@ -4,30 +4,139 @@ All notable changes to Endfield-MCP (TypeScript implementation) are recorded
 here. Format follows [Keep a Changelog](https://keepachangelog.com/),
 versioning follows [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.5.0] — 2026-12-19 — Text snapshots and the eight-tool surface
+
+### Breaking changes
+
+- **The 19 `ef_*` tools are replaced by 8 task-oriented tools:** `ef_search`,
+  `ef_catalog`, `ef_story`, `ef_timeline`, `ef_character`, `ef_document`,
+  `ef_wiki_search`, `ef_wiki_page`. Old tool names, parameters, return shapes
+  and cursors are not kept as aliases. The per-tool mapping is listed in the
+  migration table in `README.md`; the tool-surface rationale and the recorded
+  `tools/list` size (10,565 bytes) are in
+  `docs/dev/adr/ADR-0004-tool-surface.md`.
+- **Game text now comes from an installed text snapshot, not synced bundles.**
+  The mirror-synced zip assets (`endfield-tables.zip`, `endfield-story-CN.zip`,
+  `endfield-worldview.zip`), their GitHub sync with the `GITHUB_MIRRORS`
+  cascade, and the npm bundled fallback are removed. Text is read from a
+  verified, read-only SQLite snapshot (`efdp-reading/v1`) installed from the
+  `reading-<resource version>-r<N>` releases of `3aKHP/endfield-data-pipeline`,
+  or imported from a trusted three-file package with
+  `endfield-mcp story import <dir>`. The consumer workflow — release
+  discovery, trust boundary, installation checks, generation switching — is
+  described in `docs/admin/text-snapshot-workflow.md`.
+- **The npm package no longer bundles game data.** Local tools answer offline
+  once a snapshot is installed; with none installed the server starts as
+  `unavailable` until `endfield-mcp story install` or `story import` succeeds.
 
 ### Added
 
-- **Text snapshot store.** Game text now arrives as verified, read-only SQLite
-  snapshots published by the data pipeline. Each installed snapshot is a
-  generation kept beside the previous one; the generation to start from is
-  switched by an atomic pointer move, so a failed or interrupted install never
-  touches the one in use and a damaged one falls back to the previous one.
+- **Text snapshot store.** Each installed snapshot is a generation kept beside
+  the previous one; the switch is an atomic pointer move, so a failed or
+  interrupted install never touches the generation in use. The generation a
+  process starts on is integrity-checked (`quick_check`, ~0.6 s on the current
+  365 MB snapshot) and a damaged one is skipped in favor of the previous one.
+  Writes are serialized by a single-writer lock with stale-lock takeover, and
+  retired generations are pruned automatically after an install or update,
+  keeping the current, the previous usable, the pinned and the in-use
+  generations.
 - **`endfield-mcp story` commands.** `status`, `install`, `update`,
-  `import <dir>` and `verify` install, inspect and re-verify text snapshots
-  explicitly and print a JSON report.
+  `import <dir>` and `verify` install, inspect and re-verify snapshots; each
+  prints one JSON report to stdout, diagnostics go to stderr, and the server
+  is never started by them.
 - **Verified installation.** Before a snapshot becomes visible its manifest,
   coverage statistics, archive and database are checked against the
   `efdp-reading/v1` contract: sizes and SHA-256 digests, structure, identity,
-  row counts, languages, required resources and representative queries.
-- **Release discovery.** Updates are selected from the `reading-<resource
-  version>-r<N>` series of the pinned release repository by resource version
-  and numeric revision only — never by publish time or the Latest flag. A
-  pinned generation (`EF_STORY_PIN`) stops automatic updates.
-- **New settings.** `EF_STORY_DB` reads one database read-only and is never
-  installed into; `EF_STORY_HOME` relocates the store; `EF_STORY_AUTO_INSTALL=0`
-  disables the bounded first install; `EF_STORY_UPDATE_HOURS` sets the period
-  of the background check (`0` switches it off).
+  row counts, languages, required resources and representative queries. A
+  package with any counted table at 0 rows, or without the contract's indexes,
+  is refused. Any failure leaves the installed generation untouched and cleans
+  the staging area.
+- **Release discovery.** Updates are selected from the pinned repository's
+  `reading-<resource version>-r<N>` series by resource version and numeric
+  revision only — never by publish time or the Latest flag, and only forward.
+  `EF_STORY_PIN` stays on one generation: imports of any other tag are
+  refused, updates stop at the pinned tag, background updates never change
+  what the next start binds, and pruning never drops the pinned generation.
+- **New settings.** `EF_STORY_DB` (read one database as-is; never installed
+  into), `EF_STORY_HOME` (relocate the store), `EF_STORY_AUTO_INSTALL=0`
+  (disable the bounded first install), `EF_STORY_UPDATE_HOURS` (period of the
+  background check, `0` switches it off), `EF_STORY_PIN` (release tag to
+  stay on).
+- **Offline acceptance gate** (`cd ts && bun run accept:reading -- <package
+  dir>`): installs a candidate through the real installer into a temporary
+  store, walks every mission to its last page, runs two real reading questions
+  and per-domain representative queries, then compares counts, identifiers and
+  digests against the committed baseline (`ts/tests/reading/baseline.json`).
+  Zero network; exit codes 0 (pass) / 1 (check or comparison failure) / 2
+  (usage).
+
+### Changed
+
+- **Extraction rules 2.** The consumer now supports snapshot packages built
+  with `rules=2`; `rules=1` packages no longer install.
+- **Wiki User-Agent.** endfield.wiki.gg's WAF now answers browser-style
+  User-Agents with an HTTP 403 JS challenge on every `api.php` action
+  (verified 2026-12). The default is now the descriptive bot UA
+  `endfield-mcp/<version> (+<project URL>)` (version from `package.json`),
+  overridable with `EF_WIKI_UA`; the Referer is still sent but makes no
+  measurable difference.
+- **`/health` returns 503 while no usable snapshot is bound** (200 once one
+  is). HTTP deployments that monitor `/health` should expect this during
+  first setup.
+- **The release pipeline publishes exactly the checked tarball.**
+  `scripts/pack-check.ts` rebuilds `dist/` from empty, `npm pack`s once,
+  asserts the content list, exec bit and shebang, installs the tarball into a
+  clean prefix and exercises the installed binary (fixture import, stdio
+  handshake with all eight tools, smoke-http). CI runs that check on every
+  push and pull request (new Linux `package` job); on `v*` tag pushes CD runs
+  it behind a tag/version gate (`scripts/release-refs.ts`: strict SemVer, tag
+  must equal `ts/package.json` verbatim) and then publishes that one file via
+  OIDC Trusted Publishing and attaches it to the GitHub Release. Manual
+  `workflow_dispatch` publishing and the bundled-data build steps are gone;
+  `prepublishOnly` now refuses `npm publish` from the package directory.
+
+### Removed
+
+- **Settings:** `EF_DATA_PATH`, `GITHUB_MIRRORS` and `EF_MEMORY_BUDGET_MB` are
+  no longer read; startup warns about any of them still set. `EF_PERF_LOG`
+  still works but no longer emits cache summaries — the cache-budget system
+  they belonged to was part of the removed data layer.
+- **The sync/bundled data layer:** the startup sync orchestration, dataset
+  specs, zip/JSON stores and bundled-fallback wiring, plus the mirror
+  packaging scripts (`build-mirror-zip.ts`, `build-story-zip.ts`,
+  `fetch-bundled-data.ts`) and the memory-budget tooling (`cacheStats.ts`,
+  `cacheBudget.ts`, `bench-memory.ts`).
+
+### Fixed
+
+- **Wiki access after the WAF change.** The previous default User-Agent
+  (browser-style) started receiving HTTP 403 challenges on every `api.php`
+  action (observed against 0.4.x in 2026-12); the descriptive bot UA restores
+  access — verified live with `ef_wiki_search` (3,679 hits) and all five
+  `ef_wiki_page` actions.
+- **Hardening found by a fault-injection rehearsal** (10 injected scenarios
+  during 0.5.0 development, both fixed before release): a corrupted installed
+  generation is no longer served as healthy (startup `quick_check`, fallback
+  to the previous generation), and an ownerless stale lock no longer blocks
+  every install for the full 30-minute stale window (short-grace takeover).
+
+### Known issues
+
+- The first-release anchor (`ts/src/reading/anchor.ts`) ships empty: no
+  upstream `reading-` release exists yet, so automatic first install stays off
+  by design — import a trusted package with
+  `endfield-mcp story import <package dir>`.
+- The scheduled background update has never run against a real upstream
+  release (discovery → download → install is covered by offline tests only),
+  and the CD chain (real tag push → npm → GitHub Release) can only be
+  verified by the first actual tag.
+- Windows is exercised by CI (typecheck / test / build on `windows-latest`)
+  but has not been verified on a real Windows machine.
+- Reading-level limits carried over from the experiment: dialog graphs without
+  any edge cannot be entered (3 of 3,241 graph rows on the accepted
+  candidate), chat reading skips the option and end nodes' own text, and
+  unresolved targets return structured candidates instead of errors. The full
+  list is in `STATUS.md`.
 
 ## [0.4.1] — 2026-12-17 — Dependency updates, memory budget & governance alignment
 
