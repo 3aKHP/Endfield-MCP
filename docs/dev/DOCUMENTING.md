@@ -14,7 +14,7 @@
 
 | 文档位置 | 目标读者 | 核心职责（单一事实源） |
 | --- | --- | --- |
-| `README.md` | 所有访客与用户 | 项目定位、安装与传输配置、19 个 `ef_*` 工具速查表与文档导航 |
+| `README.md` | 所有访客与用户 | 项目定位、安装与传输配置、8 个 `ef_*` 工具速查表、旧工具迁移表与文档导航 |
 | `STATUS.md` | 用户与协作者 | 当前版本状态、数据源接入、工具清单、目录结构与验收状态 |
 | `ROADMAP.md` | 用户与协作者 | `1.0` 兼容契约、决策原则、后续数据域版本规划与非目标 |
 | `ts/CHANGELOG.md` | 所有用户 | 按版本记录用户可感知的新增、变更、修复与关键决策（Keep a Changelog） |
@@ -23,7 +23,7 @@
 | `docs/dev/WORKFLOW.md` | 代码贡献者与维护者 | 分支模型、变更分级、高风险域、双轨 CR 与发布路径 |
 | `docs/dev/DOCUMENTING.md` | 文档撰稿与评审者 | 公开文档职责边界、写作分工与文风准则（本文件） |
 | `docs/dev/adr/` | 代码贡献者与维护者 | 架构决策记录（ADR）：逐条编号、带状态、在决策当时写成 |
-| `docs/admin/mirror-release-workflow.md` | 数据镜像维护者 | `3aKHP/EndFieldGameData` 消费侧 zip 结构契约、版本号策略与自动化设计 |
+| `docs/admin/text-snapshot-workflow.md` | 快照发版维护者 | 文本快照消费侧工作流：发布发现与选择、信任边界、安装校验、代际切换与发版门禁 |
 
 ### AI 协作者的文档分工
 
@@ -64,6 +64,7 @@ Endfield-MCP 当前处于 `0.x` 阶段，面向用户的说明、工具描述与
 | --- | --- |
 | **实现与运行时** | 单一 TypeScript 实现（`ts/`），开发/测试/运行基于 Bun `>= 1.2`；不维护 Python 实现。 |
 | **传输与默认端口** | `EF_TRANSPORT` 默认为 `stdio`；设为 `http` 时启动 Stateless Streamable HTTP，默认监听 `PORT=3000`、`HOST=0.0.0.0`，仅 `POST /mcp`（`GET /mcp` 返回 `405`）与 `GET /health`。 |
-| **工具面与前缀** | 当前（`0.4.0`）共 **19 个**工具，全部带 `ef_` 前缀：6 Wiki + 5 Character + 4 Story + 4 Worldview。 |
-| **数据源与兜底** | GameData 来自 `3aKHP/EndFieldGameData`（`endfield-tables.zip`、`endfield-story-CN.zip`、`endfield-worldview.zip`），支持自动同步 + `GITHUB_MIRRORS` 级联 + npm 内置只读 bundled 兜底；Wiki 来自 `endfield.wiki.gg/api.php`（英文原文返回，由调用方 LLM 桥接语言）。 |
-| **版本与兼容性** | 当前处于 `0.x`（pre-1.0），工具名与必填参数在 `1.0` 冻结前允许调整；发布 tag 使用裸 `vX.Y.Z`（无实现前缀）。 |
+| **工具面与前缀** | 当前（`0.5.0`）共 **8 个**工具，全部带 `ef_` 前缀：6 快照（`ef_search`、`ef_catalog`、`ef_story`、`ef_timeline`、`ef_character`、`ef_document`）+ 2 Wiki（`ef_wiki_search`、`ef_wiki_page`）；`0.5.0` 起 19 个旧工具不保留别名。 |
+| **游戏文本源与快照** | 本地文本快照（`efdp-reading/v1` 三件套，当前口径 `rules=2`、地区 `CN`），安装自 `3aKHP/endfield-data-pipeline` 的 `reading-<资源版本>-r<N>` 系列 Release，或经 `endfield-mcp story import` 导入受信任包；npm 包内不再捆绑任何游戏数据。消费侧流程见 `docs/admin/text-snapshot-workflow.md`。 |
+| **Wiki 源** | `endfield.wiki.gg/api.php`（英文原文返回，由调用方 LLM 桥接语言）。2026-12 实测：浏览器风格 UA 在所有 action 上收到 403 JS 质询，默认 UA 已换成描述性 bot UA（`endfield-mcp/<版本>`，`EF_WIKI_UA` 可覆盖）。 |
+| **版本与兼容性** | 当前处于 `0.x`（pre-1.0），工具名与必填参数在 `1.0` 冻结前允许调整；发布 tag 使用裸 `vX.Y.Z`（无实现前缀），且必须与 `ts/package.json` 逐字相等。 |

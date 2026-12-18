@@ -58,11 +58,13 @@ fix/*（hotfix）─────────────────────
 
 触及以下任一领域的改动，**最低按 Standard PR（双轨 CR）执行**：
 
-1. **同步与数据集层**（`ts/src/data/sync.ts`、`ts/src/data/datasets.ts`、`ts/src/data/stores.ts`、`ts/src/startupSync.ts` — Release 匹配、下载重试、int64 精度解析、原子解压与缓存失效）；
-2. **MCP 工具契约面**（`ts/src/tools/*` — 工具名、zod 参数 Schema、错误降级与输出格式）；
-3. **传输与入口层**（`ts/src/server.ts`、`ts/src/transports/*`、`ts/src/config.ts` — stdio / stateless HTTP、环境变量优先级与版本号）；
-4. **外部 Wiki 客户端**（`ts/src/api/*` — `wikiGet()` 速率限制、请求头与解析边界）；
-5. **CI/CD 与发布流水线**（`.github/workflows/*`、`ts/scripts/fetch-bundled-data.ts`、`ts/package.json` 发布元数据）。
+1. **快照存储与安装器**（`ts/src/reading/` 的 `store.ts`、`storeWriter.ts`、`lock.ts`、`install.ts`、`verifyDatabase.ts`、`coverage.ts`、`generation.ts` 与 `ts/src/data/snapshotStore.ts` — 代际指针、单写者锁与残锁接管、清单/覆盖统计/双摘要/库结构校验、启动完整性检查与损坏回退）；
+2. **发布发现与下载客户端**（`ts/src/reading/discovery.ts`、`ts/src/reading/updater.ts`、`ts/src/api/readingRelease.ts` — 发布排序与只向前选择、有界 HTTPS 下载、`GITHUB_TOKEN` 只随 API 元数据发送的信任边界）；
+3. **MCP 工具契约面**（`ts/src/tools/*` — 工具名、zod 参数 Schema、错误降级与输出格式）；
+4. **传输与入口层**（`ts/src/server.ts`、`ts/src/transports/*`、`ts/src/config.ts` — stdio / stateless HTTP、环境变量优先级与版本号）；
+5. **外部 Wiki 客户端**（`ts/src/api/endfieldWiki.ts` — `wikiGet()` 速率限制、请求头与解析边界）；
+6. **CI/CD 与发布流水线**（`.github/workflows/*`、`ts/scripts/pack-check.ts`、`ts/scripts/release-refs.ts`、`ts/scripts/publish-npm.ts`、`ts/package.json` 发布元数据 — 打包检查闸门、tag/版本闸门与“只发被检查过的 tarball”语义）；
+7. **快照验收门禁**（`ts/scripts/reading-accept.ts`、`ts/tests/reading/baseline.json` 与 `baseline-fixture.json` — 随仓基线的比较语义与 `--write-baseline` 再生成规则）。
 
 ---
 
@@ -95,7 +97,7 @@ KHPilot 是仓库配置的自动代码评审 GitHub App，仅作为辅助审查�
 
 1. **对齐计划**：动手前用 1–2 段说明改动目标、commit 拆分与主要风险，等维护者确认。
 2. **拉分支**：从 `dev` 创建 `<type>/v<version>-<topic>`。
-3. **实现与自测**：按主题分批 commit（bisect-friendly），执行 `./scripts/check-runtime.sh --full`（或 `cd ts && bun install && bun run typecheck && bun test && bun run build`）。
+3. **实现与自测**：按主题分批 commit（bisect-friendly），执行 `./scripts/check-runtime.sh --full`（或 `cd ts && bun install && bun run typecheck && bun test && bun run build`）。改动触及打包或发布元数据时补跑 `cd ts && bun run pack:check`；触及快照消费侧时按 [`docs/admin/text-snapshot-workflow.md`](../admin/text-snapshot-workflow.md) 跑验收门禁 `bun run accept:reading -- <三件套目录>`。live 冒烟脚本清单见 [`AGENTS.md`](../../AGENTS.md) 第 4 节。
 4. **推分支 + 开 PR**：目标为 `dev`，PR 正文包含 Summary / Test plan / 未尽事宜（以及 `Closes #N` / `Refs #N`）。
 5. **按级别评审**：Quick PR 由维护者审查；Standard PR 立即并行启动本地独立 CR，闭环所有 Blocking 与 Should-fix 后复核增量。
 6. **人工合并与清理**：维护者合并后执行 `git checkout dev && git pull && git branch -d <branch> && git remote prune origin`。
@@ -110,9 +112,9 @@ KHPilot 是仓库配置的自动代码评审 GitHub App，仅作为辅助审查�
 ### 路径 C：发布（`dev` → `main`）
 
 1. 核对 `dev` 上 `ts/CHANGELOG.md` 的 `[Unreleased]` 段落齐全。
-2. 去掉 `ts/package.json` 版本号的 `-dev` 后缀，同步更新 `ts/CHANGELOG.md`、`STATUS.md`、`ROADMAP.md`（如有用户可见变化同步更新 `README.md`）。
+2. 去掉 `ts/package.json` 版本号的 `-dev` 后缀，同步更新 `ts/CHANGELOG.md`、`STATUS.md`、`ROADMAP.md`（如有用户可见变化同步更新 `README.md`）。本版发布对象是已通过验收门禁的快照：上游发布受纳、`accept:reading` 门禁与基线再生成按 [`docs/admin/text-snapshot-workflow.md`](../admin/text-snapshot-workflow.md) 第 6 节先行完成。
 3. 开 PR `dev` → `main`，按 Standard PR 完成双轨 CR，由维护者合并。
-4. 在 `main` 合并提交上打裸 `v` 前缀 tag（`git tag vX.Y.Z && git push origin vX.Y.Z`）触发 `.github/workflows/cd.yml`（verify → npm OIDC publish → GitHub Release）。
+4. 在 `main` 合并提交上打裸 `v` 前缀 tag（`git tag vX.Y.Z && git push origin vX.Y.Z`）触发 `.github/workflows/cd.yml`：verify（`release-refs.ts` tag/版本闸门 + typecheck/test + `pack-check.ts` 打包检查）→ 发布打包检查构建并检查过的同一 tarball（npm OIDC Trusted Publishing）→ GitHub Release 附同一文件。CI 永不 publish。
 5. `git checkout dev && git merge main`，将 `dev` 版本号推进至下一目标版本 `-dev.0`。
 
 ---
