@@ -14,7 +14,7 @@ import { createHash } from "node:crypto";
 export const READING_SCHEMA = "efdp-reading/v1";
 
 /** Extraction rule revisions this server can read. */
-export const SUPPORTED_RULES: readonly number[] = [1];
+export const SUPPORTED_RULES: readonly number[] = [2];
 
 export const READING_REGION = "CN";
 
