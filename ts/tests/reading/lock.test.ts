@@ -39,10 +39,14 @@ describe("store lock", () => {
     await expect(
       withLock(home, async () => undefined, { waitMs: 300 }),
     ).rejects.toBeInstanceOf(LockBusyError);
-    // No owner is readable, so the error must not claim another process.
+    // No owner is readable, so the error must not claim another process; it
+    // says what is known and when the lock can be taken over.
     await expect(
       withLock(home, async () => undefined, { waitMs: 300 }),
     ).rejects.toThrow(/没有属主/);
+    await expect(
+      withLock(home, async () => undefined, { waitMs: 300 }),
+    ).rejects.toThrow(/约 \d+ 秒后重试/);
 
     // Past the grace an ownerless lock is debris of a killed writer.
     const old = new Date(Date.now() - 11_000);

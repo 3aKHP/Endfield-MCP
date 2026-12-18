@@ -79,8 +79,19 @@ function busyError(lock: string): LockBusyError {
       `另一个进程（pid ${owner.pid}）正在安装或更新文本快照，请稍后重试`,
     );
   }
+  // Reaching here means no readable owner and the lock is younger than the
+  // grace: either a writer in its first milliseconds or debris of a killed
+  // one. Say what is known and when the takeover happens.
+  let age = 0;
+  try {
+    age = Math.max(0, Date.now() - statSync(lock).mtimeMs);
+  } catch {
+    // gone between the stale check and here: report the young case anyway
+  }
+  const wait = Math.max(1, Math.ceil((LOCK_OWNERLESS_GRACE_MS - age) / 1000));
   return new LockBusyError(
-    "文本快照的安装锁存在但没有属主信息，可能是一次刚被中断的安装留下的，请稍后重试",
+    `文本快照的安装锁还没有属主信息（至今 ${Math.ceil(age / 1000)} 秒），` +
+      `可能是一次刚被中断的安装留下的；约 ${wait} 秒后重试即可接管`,
   );
 }
 
