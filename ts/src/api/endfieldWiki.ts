@@ -10,7 +10,9 @@
  *      a descriptive bot User-Agent passes. Every request therefore carries
  *      the configured bot UA plus Referer + Accept headers, all pulled from
  *      the loaded Config so they can be overridden per-deployment
- *      (EF_WIKI_UA / EF_WIKI_REFERER / EF_WIKI_ENDPOINT).
+ *      (EF_WIKI_UA / EF_WIKI_REFERER / EF_WIKI_ENDPOINT). A challenge that
+ *      slips through as HTTP 200 with an HTML body is reported as a Chinese
+ *      "page instead of data" error, not a JSON SyntaxError.
  *
  *   2. Content language — endfield.wiki.gg is primarily English. Snippets
  *      and page text come back in English by default; the calling LLM is
@@ -94,6 +96,13 @@ function defaultHeaders(): Record<string, string> {
   };
 }
 
+/**
+ * A WAF challenge served as HTTP 200 with an HTML body, or any other
+ * non-JSON body, reads as this error instead of a bare JSON SyntaxError.
+ */
+const PAGE_NOT_DATA =
+  "endfield.wiki.gg 返回了网页而非 API 数据（可能触发了防护页），请稍后重试。";
+
 async function wikiGet(
   params: Record<string, string | number>,
 ): Promise<unknown> {
@@ -108,7 +117,13 @@ async function wikiGet(
     signal: AbortSignal.timeout(15_000),
   });
   if (!res.ok) throw new Error(`Endfield wiki API error: HTTP ${res.status}`);
-  return res.json();
+  const type = res.headers.get("content-type") ?? "";
+  if (!type.toLowerCase().includes("json")) throw new Error(PAGE_NOT_DATA);
+  try {
+    return await res.json();
+  } catch {
+    throw new Error(PAGE_NOT_DATA);
+  }
 }
 
 // ---------------------------------------------------------------------------

@@ -80,6 +80,20 @@ function mockFetchJson(responseJson: unknown): typeof globalThis.fetch {
   ) as unknown as typeof globalThis.fetch;
 }
 
+/**
+ * Stub fetch answering `body` with `contentType`, for the pages the WAF
+ * serves instead of API data.
+ */
+function mockFetchRaw(
+  body: string,
+  contentType: string,
+): typeof globalThis.fetch {
+  return mock(
+    async (): Promise<Response> =>
+      new Response(body, { status: 200, headers: { "content-type": contentType } }),
+  ) as unknown as typeof globalThis.fetch;
+}
+
 beforeEach(() => {
   captured = [];
   originalFetch = globalThis.fetch;
@@ -144,6 +158,22 @@ describe("searchWiki parsing", () => {
     });
     const r = await searchWiki("x", 2, "text", false);
     expect(r.results.length).toBe(2);
+  });
+});
+
+describe("wiki client page-instead-of-data guard", () => {
+  it("reports an HTML challenge served as HTTP 200, not a JSON SyntaxError", async () => {
+    globalThis.fetch = mockFetchRaw(
+      "<html><body>Please complete the security check.</body></html>",
+      "text/html",
+    );
+    await expect(searchWiki("Endfield")).rejects.toThrow(/网页而非 API 数据/);
+    await expect(searchWiki("Endfield")).rejects.toThrow(/请稍后重试/);
+  });
+
+  it("reports a non-JSON body even when the content type claims JSON", async () => {
+    globalThis.fetch = mockFetchRaw("<html>challenge</html>", "application/json");
+    await expect(readPage("Endfield")).rejects.toThrow(/网页而非 API 数据/);
   });
 });
 
