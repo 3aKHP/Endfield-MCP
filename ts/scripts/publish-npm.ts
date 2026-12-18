@@ -18,8 +18,10 @@
  *
  * Publishing a packed tarball does not run lifecycle scripts from the
  * checkout, so the directory-level `prepublishOnly` guard does not fire
- * here. `--dry-run` never signs provenance (the OIDC token only exists in
- * Actions) and never touches the registry.
+ * here. `--dry-run` only downgrades the publish step itself: `npm publish
+ * --dry-run` signs no provenance (the OIDC token only exists in Actions)
+ * and publishes nothing, but the `npm view` integrity lookup above still
+ * runs against the registry and can still abort the run.
  *
  * The OIDC Trusted Publishing flow needs npm >= 11.5.1 (Node 24) on the
  * PATH, plus `id-token: write` and the `npm` environment in cd.yml — keep
