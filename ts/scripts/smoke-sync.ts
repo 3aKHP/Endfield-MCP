@@ -151,7 +151,8 @@ async function main(): Promise<void> {
       );
       for (const { tag, reason } of result.skipped)
         console.error(`  skipped ${tag}: ${reason}`);
-      process.exit(2);
+      process.exitCode = 2;
+      return;
     }
     assert(result.installed, "a chosen release must install");
     assert.equal(
