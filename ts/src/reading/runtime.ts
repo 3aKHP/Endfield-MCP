@@ -17,13 +17,14 @@
  * needed to use the new one.
  */
 
+import { access } from "node:fs/promises";
 import { createLogger } from "../utils/log.js";
 import type { StoryConfig } from "../config.js";
 import { FIRST_RELEASE } from "./anchor.js";
 import type { ReadingManifest } from "./contract.js";
 import { parseReadingTag } from "./discovery.js";
 import { inspectDatabase } from "./generation.js";
-import { GenerationStore } from "./store.js";
+import { GenerationStore, type Resolution } from "./store.js";
 import { installFirst, update, type UpdaterOptions } from "./updater.js";
 
 const log = createLogger("ef.reading");
@@ -277,6 +278,39 @@ async function waitFirstInstall(
   return { outcome: "background" };
 }
 
+const accessible = (path: string): Promise<boolean> =>
+  access(path).then(
+    () => true,
+    () => false,
+  );
+
+/**
+ * Resolve the generation this process reads and hold a lease on it.
+ *
+ * The lease is written before the last check that the directory is still
+ * complete: a prune that scanned between the resolve and the lease may have
+ * removed the generation, and the bind then resolves again instead of
+ * failing when the reader opens the database. Once the lease exists, later
+ * prunes leave the generation alone.
+ */
+async function bindGeneration(
+  store: GenerationStore,
+): Promise<Resolution | null> {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const found = await store.resolve();
+    const info = found.info;
+    if (!info) return null;
+    const release = await store.lease(info).catch((err: unknown) => {
+      // A lease is advisory; a store that cannot record one is still readable.
+      log("WARN", `无法登记代际占用：${describe(err)}`);
+      return null;
+    });
+    if (await accessible(info.databasePath)) return found;
+    await release?.().catch(() => undefined);
+  }
+  return null;
+}
+
 async function fromStore(
   config: StoryConfig,
   options: RuntimeOptions,
@@ -286,8 +320,8 @@ async function fromStore(
     lockWaitMs: options.lockWaitMs,
   });
   await store.open();
-  let found = await store.resolve();
-  if (!found.info) {
+  let found = await bindGeneration(store);
+  if (!found) {
     const autoInstall = options.autoInstall ?? config.autoInstall;
     if (!autoInstall) {
       return unavailable(
@@ -314,10 +348,10 @@ async function fromStore(
         store,
       );
     }
-    found = await store.resolve();
+    found = await bindGeneration(store);
   }
-  const info = found.info;
-  if (!info)
+  const info = found?.info;
+  if (!found || !info)
     return unavailable(
       "store",
       "没有可用的文本快照代际",
@@ -330,10 +364,6 @@ async function fromStore(
       log("WARN", `跳过代际 ${snapshot.slice(0, 12)}：${reason}`);
     }
   }
-  // A lease is advisory; a store that cannot record one is still readable.
-  await store
-    .lease(info)
-    .catch((err: unknown) => log("WARN", `无法登记代际占用：${describe(err)}`));
   log(
     "INFO",
     `文本快照就绪：${info.tag}（代际 ${info.snapshot.slice(0, 12)}，${Math.round(info.manifest.database.bytes / MIB)} MiB）`,

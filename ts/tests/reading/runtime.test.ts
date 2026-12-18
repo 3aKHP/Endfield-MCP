@@ -3,6 +3,7 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
@@ -25,7 +26,11 @@ import {
   tempDir,
 } from "./helpers.js";
 import { startReading } from "../../src/reading/runtime.js";
-import { GenerationStore, localPackage } from "../../src/reading/store.js";
+import {
+  GenerationStore,
+  localPackage,
+  type GenerationInfo,
+} from "../../src/reading/store.js";
 
 const env = envSandbox([
   "EF_STORY_DB",
@@ -281,6 +286,41 @@ describe("text snapshot runtime", () => {
     await Bun.sleep(60);
     expect((await store.current())?.tag).toBe(FIXTURE_TAG);
     expect(await store.list()).toHaveLength(1);
+  });
+
+  test("a generation removed between resolving and leasing is not fatal", async () => {
+    const first = buildPackage(join(root, "g1"), {
+      selected: selectedVariant(1),
+    });
+    buildPackage(join(root, "g2"), { selected: selectedVariant(2) });
+    const store = new GenerationStore(home);
+    await store.install(localPackage(join(root, "g1")));
+    await store.install(localPackage(join(root, "g2")));
+    // Startup would bind the current generation; a prune that scanned before
+    // the lease was written removes it right at that moment.
+    const lease = GenerationStore.prototype.lease;
+    let strikes = 1;
+    GenerationStore.prototype.lease = async function (
+      this: GenerationStore,
+      info: GenerationInfo,
+    ) {
+      if (strikes-- > 0) rmSync(info.dir, { recursive: true, force: true });
+      return lease.call(this, info);
+    };
+    try {
+      let runtime!: Awaited<ReturnType<typeof startReading>>;
+      const output = await captureStderr(async () => {
+        runtime = await startReading(loadStoryConfig(), { background: false });
+      });
+      // The bind resolved again and fell back to the older generation.
+      expect(runtime).toMatchObject({
+        state: "ready",
+        snapshot: first.snapshot,
+      });
+      expect(output).toMatch(/已改用/);
+    } finally {
+      GenerationStore.prototype.lease = lease;
+    }
   });
 
   test("a switched-off update period schedules nothing", async () => {
