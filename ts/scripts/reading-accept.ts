@@ -822,15 +822,27 @@ async function main(): Promise<void> {
       Array.isArray(regex.rows) && regex.rows.length > 0,
       "the bounded regex found nothing",
     );
+    // The catastrophic pattern must return promptly, whichever way the server
+    // answers: a bounded result, or the budget abort as an error.
     const bounded = performance.now();
-    await dataOf("search", {
+    const probe = await call("ef_search", {
       scope: "all",
       query: "(a+)+$",
       mode: "regex",
       lang: "EN",
     });
+    const probeMs = Math.round(performance.now() - bounded);
+    const probeText = probe.content[0]?.text ?? "";
+    expect(
+      !probe.isError || probeText.includes("时间预算"),
+      `the catastrophic regex neither answered nor aborted on its budget: ${probeText.slice(0, 120)}`,
+    );
+    expect(
+      probeMs < 10_000,
+      `the catastrophic regex probe took ${probeMs}ms`,
+    );
     progress(
-      `search: literal ${(literal.rows as Data[]).length}, speaker ${speakerCount}, voice ${voiceCount}, regex ${(regex.rows as Data[]).length} in ${regexMs}ms, catastrophic bounded in ${Math.round(performance.now() - bounded)}ms`,
+      `search: literal ${(literal.rows as Data[]).length}, speaker ${speakerCount}, voice ${voiceCount}, regex ${(regex.rows as Data[]).length} in ${regexMs}ms, catastrophic ${probe.isError ? "aborted by the budget" : "answered"} in ${probeMs}ms`,
     );
 
     // catalog: every scope answers; lore and wiki are browsed level by level.

@@ -196,7 +196,9 @@ try {
     assert(doc.title || doc.entryId);
   }
 
-  // Regex mode is bounded: a useful pattern answers, a catastrophic one is cut off.
+  // Regex mode is bounded: a useful pattern answers, a catastrophic one
+  // returns promptly whichever way the budget cuts it — a bounded result or
+  // the abort message as an error.
   const regex = await call("search", {
     scope: "dlg",
     query: "^.{0,40}提弗洛斯",
@@ -204,12 +206,20 @@ try {
   });
   assert(regex.rows.length > 0);
   const started = performance.now();
-  await call("search", {
-    scope: "all",
-    query: "(a+)+$",
-    mode: "regex",
-    lang: "EN",
+  const probe = await client.callTool({
+    name: "ef_search",
+    arguments: { scope: "all", query: "(a+)+$", mode: "regex", lang: "EN" },
   });
+  calls++;
+  const probeText = (probe.content as Array<{ text?: string }>)[0]?.text ?? "";
+  assert(
+    !probe.isError || probeText.includes("时间预算"),
+    `the catastrophic regex neither answered nor aborted on its budget: ${probeText.slice(0, 200)}`,
+  );
+  assert(
+    performance.now() - started < 10_000,
+    "the catastrophic regex probe did not return within the budget",
+  );
   await call(
     "search",
     { scope: "all", query: "x".repeat(300), mode: "regex" },
