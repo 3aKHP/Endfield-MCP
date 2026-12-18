@@ -198,6 +198,10 @@ describe("reading contract: install", () => {
       // Unlinking a directory always fails (EISDIR or EPERM), on every
       // platform, the way a stuck handle or a scanning antivirus can.
       await expect(discardTemporary(dir)).resolves.toBeUndefined();
+      // The expected case after a successful rename is simply gone.
+      await expect(
+        discardTemporary(join(dir, "never-created.tmp")),
+      ).resolves.toBeUndefined();
     } finally {
       rmTemp(dir);
     }

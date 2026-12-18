@@ -90,12 +90,11 @@ export async function install(
 
 /** Best-effort removal of the temporary database; never rejects. */
 export async function discardTemporary(path: string): Promise<void> {
-  await withFsRetry(() => unlink(path)).catch((err: unknown) =>
-    log(
-      "WARN",
-      `清理临时文件失败：${err instanceof Error ? err.message : String(err)}`,
-    ),
-  );
+  await withFsRetry(() => unlink(path)).catch((err: NodeJS.ErrnoException) => {
+    // Gone because the rename moved it: the expected case, stay silent.
+    if (err.code === "ENOENT") return;
+    log("WARN", `清理临时文件失败：${err.message ?? err}`);
+  });
 }
 
 const DISK_HEADROOM_BYTES = 64 * 2 ** 20;
