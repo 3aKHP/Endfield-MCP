@@ -104,18 +104,26 @@ function busyError(lock: string): LockBusyError {
   // Reaching here means no readable owner and the lock is younger than the
   // grace: either a writer in its first milliseconds or debris of a killed
   // one. Say what is known and when the takeover happens.
-  let age = 0;
-  try {
-    age = Math.max(0, Date.now() - statSync(lock).mtimeMs);
-  } catch {
-    // gone between the stale check and here: report the young case anyway
-  }
+  const age = Math.max(0, lockAge(lock) ?? 0);
   const wait = Math.max(1, Math.ceil((LOCK_OWNERLESS_GRACE_MS - age) / 1000));
   return new LockBusyError(
     `文本快照的安装锁还没有属主信息（至今 ${Math.ceil(age / 1000)} 秒），` +
       `可能是一次刚被中断的安装留下的；约 ${wait} 秒后重试即可接管`,
   );
 }
+
+/** Whether `path` is still the directory recorded after the `mkdir`. */
+const sameDirectory = (
+  path: string,
+  identity: { dev: number; ino: number },
+): boolean => {
+  try {
+    const now = statSync(path);
+    return now.dev === identity.dev && now.ino === identity.ino;
+  } catch {
+    return false; // gone: there is nothing left to remove
+  }
+};
 
 /**
  * Refresh the lock while its holder runs, so a slow but live install never
@@ -174,6 +182,9 @@ export async function withLock<T>(
     }
   }
   const token = randomUUID();
+  // The directory is the identity: cleanup may only remove what this writer
+  // created, never whatever a successor could have put in its place.
+  const identity = statSync(lock);
   try {
     writeFileSync(
       join(lock, "owner"),
@@ -182,7 +193,9 @@ export async function withLock<T>(
   } catch (err) {
     // The owner file is what keeps the lock from reading as debris; without
     // it the lock would block the next writer for the grace period.
-    rmSync(lock, { recursive: true, force: true });
+    if (sameDirectory(lock, identity)) {
+      rmSync(lock, { recursive: true, force: true });
+    }
     throw err;
   }
   const beat = startHeartbeat(lock, token, options.beatMs ?? LOCK_HEARTBEAT_MS);
