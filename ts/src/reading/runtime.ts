@@ -20,7 +20,7 @@
 import { access } from "node:fs/promises";
 import { createLogger } from "../utils/log.js";
 import type { StoryConfig } from "../config.js";
-import { FIRST_RELEASE } from "./anchor.js";
+import { FIRST_RELEASE, anchorReady } from "./anchor.js";
 import type { ReadingManifest } from "./contract.js";
 import { parseReadingTag } from "./discovery.js";
 import { inspectDatabase } from "./generation.js";
@@ -90,6 +90,17 @@ export interface RuntimeOptions {
 
 function describe(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
+}
+
+/**
+ * The command that improves the reported state. While the first-release
+ * anchor is unfilled, `story install` has nothing to download and can only
+ * repeat the failure, so the hint names the import form instead.
+ */
+function retryHint(): string {
+  return anchorReady(FIRST_RELEASE)
+    ? "endfield-mcp story install"
+    : "endfield-mcp story import <数据包目录>";
 }
 
 function unavailable(
@@ -347,7 +358,7 @@ async function fromStore(
       return unavailable(
         "store",
         "尚未安装文本快照，且已用 EF_STORY_AUTO_INSTALL=0 关闭自动安装",
-        "endfield-mcp story install",
+        retryHint(),
         store,
       );
     }
@@ -356,7 +367,7 @@ async function fromStore(
       return unavailable(
         "store",
         `自动安装文本快照失败：${result.reason}`,
-        "endfield-mcp story install",
+        retryHint(),
         store,
       );
     }
@@ -373,12 +384,7 @@ async function fromStore(
   }
   const info = found?.info;
   if (!found || !info)
-    return unavailable(
-      "store",
-      "没有可用的文本快照代际",
-      "endfield-mcp story install",
-      store,
-    );
+    return unavailable("store", "没有可用的文本快照代际", retryHint(), store);
   if (found.fellBackFrom) {
     log("WARN", `当前文本快照代际不可用，已改用 ${info.tag}`);
     for (const [snapshot, reason] of Object.entries(found.rejected)) {

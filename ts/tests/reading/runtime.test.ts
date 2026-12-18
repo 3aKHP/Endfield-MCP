@@ -86,13 +86,31 @@ describe("text snapshot runtime", () => {
 
   test("without a generation there is either a bounded install or a retry command", async () => {
     process.env.EF_STORY_AUTO_INSTALL = "0";
+    // The anchor is unfilled: the install command could only repeat the
+    // failure, so the hint names the import form instead.
     const off = await startReading(loadStoryConfig());
     expect(off).toMatchObject({
       state: "unavailable",
       mode: "store",
-      retry: "endfield-mcp story install",
+      retry: "endfield-mcp story import <数据包目录>",
     });
     expect(off.reason).toMatch(/EF_STORY_AUTO_INSTALL/);
+
+    // With an anchor the hint is the install command, which overrides the
+    // switch because a person asked.
+    const dir = copyFixture(join(root, "pkg"));
+    const saved = { ...FIRST_RELEASE };
+    FIRST_RELEASE.tag = FIXTURE_TAG;
+    FIRST_RELEASE.manifestSha256 = sha256(
+      readPackage(dir)[READING_FILES.manifest]!,
+    );
+    try {
+      const anchored = await startReading(loadStoryConfig());
+      expect(anchored.retry).toBe("endfield-mcp story install");
+      expect(anchored.reason).toMatch(/EF_STORY_AUTO_INSTALL/);
+    } finally {
+      Object.assign(FIRST_RELEASE, saved);
+    }
 
     delete process.env.EF_STORY_AUTO_INSTALL;
     const net = offlineReleases();
@@ -102,6 +120,7 @@ describe("text snapshot runtime", () => {
     });
     expect(unanchored.state).toBe("unavailable");
     expect(unanchored.reason).toMatch(/story import/);
+    expect(unanchored.retry).toBe("endfield-mcp story import <数据包目录>");
     expect(net.calls).toEqual([]);
     expect(await new GenerationStore(home).list()).toEqual([]);
   });
