@@ -35,6 +35,14 @@ import type {
   Track,
 } from "./types.js";
 
+// Cached languages of the dialogue text index, most recent last. One
+// language's index holds ~32k entries (~4.2M characters of text) and
+// measured ~15–20 MB of RSS on the shipped snapshot, so an unbounded cache
+// pinned ~210 MB once a client had read scenes in all 14 languages. The cap
+// keeps the worst case at roughly two of them (~40 MB); a scene read only
+// needs the one language it was asked for.
+const TEXT_INDEX_CACHE = 2;
+
 export class SnapshotReader implements ReaderContext {
   readonly db: Database;
   readonly snapshot: string;
@@ -143,8 +151,18 @@ export class SnapshotReader implements ReaderContext {
   }
 
   textIndex(lang: string): Map<string, OriginRow> {
-    let index = this.indexes.get(lang);
-    if (!index) this.indexes.set(lang, (index = textIndex(this.db, lang)));
+    const cached = this.indexes.get(lang);
+    if (cached) {
+      // Refresh recency: Map iteration order is insertion order.
+      this.indexes.delete(lang);
+      this.indexes.set(lang, cached);
+      return cached;
+    }
+    const index = textIndex(this.db, lang);
+    this.indexes.set(lang, index);
+    if (this.indexes.size > TEXT_INDEX_CACHE) {
+      this.indexes.delete(this.indexes.keys().next().value!);
+    }
     return index;
   }
 

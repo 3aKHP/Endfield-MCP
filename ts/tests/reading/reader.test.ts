@@ -803,6 +803,29 @@ describe("text and sources", () => {
     expect(CATASTROPHIC_BODY).toMatch(/^a{150000}$/);
   });
 
+  test("the text index cache keeps a bounded number of languages", async () => {
+    // A reader of its own, so the cache starts empty: earlier tests have
+    // already warmed the shared reader's.
+    const cacheDir = tempDir("ef-index-cache-");
+    const cached = (await openPackage(cacheDir, { mutate: synthetic })).reader;
+    try {
+      const line = "DialogTextTable/dlg_tmain1_1_1";
+      const cn = cached.textIndex("CN");
+      const en = cached.textIndex("EN");
+      expect(cached.textIndex("CN")).toBe(cn);
+      // Filling past the cap evicts the least recently used entry (EN,
+      // not the older-but-refreshed CN): an LRU, not a FIFO.
+      cached.textIndex("JP");
+      expect(cached.textIndex("CN")).toBe(cn);
+      const rebuilt = cached.textIndex("EN");
+      expect(rebuilt).not.toBe(en);
+      expect(rebuilt.get(line)).toEqual(en.get(line));
+    } finally {
+      cached.close();
+      Bun.spawnSync(["rm", "-rf", cacheDir]);
+    }
+  });
+
   test("source records of a scene keep table order and the requested language", () => {
     expect(r.records("cutscene_tmain1_9").map((x) => [x.src, x.body])).toEqual([
       ["TextTable/cutscene_tmain1_9_1", "合成过场字幕"],
