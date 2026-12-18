@@ -1,0 +1,42 @@
+{
+  "schema": "efdp-reading/v1",
+  "rules": 1,
+  "region": "CN",
+  "versions": {
+    "launcher": "0.0.0",
+    "game": "0.0",
+    "res": "fixture_1_main_1",
+    "main": "1",
+    "initial": "1"
+  },
+  "inputs": {
+    "selected": "10b985b1138c31b9261b86f8e26ecb194e1493c9311b8a0a5d59e3e177eeff84",
+    "indexes": {
+      "42A8FCA6": "bd75d03edca6ba6c201fc6bcc6caeff25c3b5a07179010cd153c3633c23db442",
+      "775A31D1": "06706a524bdb100788d5b4006256a1a63226a32d61111eed3027898e5b6496ad",
+      "D6E622F7": "57eb9f701eb7cc77066b7dc71d3df2ee6722f35d7620a1bc3c730189cdf75ae4",
+      "1CDDBF1F": "7f5aa27588688b8413d5eeb44c6200d425981f07da4b25d0162cf1a006c08d95",
+      "7064D8E2": "632b3ca29c2cee1c07cf94042a3a08f9e03c024e5dae9bb4146ef176393ac1a2",
+      "0CE8FA57": "f9d29a009f79ba6cc637773c5ac38b933c5af9206839c0958d1189baf08ef8f7"
+    }
+  },
+  "revision": 1,
+  "snapshot": "0f4b643586b09ab36ed81c4b04d72b4d639565315de2da02a4cf7d18145dc823",
+  "producer": {
+    "name": "endfield-data-pipeline",
+    "version": "fixture",
+    "commit": null
+  },
+  "database": {
+    "bytes": 90112,
+    "sha256": "4774b491b5d295a049e9f8001bf606a302bbcc577a32610f8dd07b4bf43f4305"
+  },
+  "gzip": {
+    "bytes": 3687,
+    "sha256": "9eb01cf64db89826af38678510389641b0eb9bb6c90785bf8de370ae8eb849a4"
+  },
+  "coverage": {
+    "bytes": 619,
+    "sha256": "176950c9903c4f07816841adf3bee3f039e43c67f79ad8c14f1e188309333ddf"
+  }
+}
