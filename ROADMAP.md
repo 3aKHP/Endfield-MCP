@@ -1,15 +1,23 @@
 # Endfield-MCP Roadmap
 
-_Last updated: 2026-12-17_
+_Last updated: 2026-12-19_
 
 Endfield-MCP is pre-1.0. This document tracks **what comes next**. For
 shipped features, see the TypeScript CHANGELOG (`ts/CHANGELOG.md`).
 
 ## Current Release
 
-- TypeScript: `0.4.1` — Maintenance & memory governance release on top of v0.4.0 Worldbuilding: upgrades `@modelcontextprotocol/sdk` (`1.32.2`) & `adm-zip` (`0.6.1`), cuts steady i18n heap by 86.6%, adds `EF_PERF_LOG=1` observability, `EF_MEMORY_BUDGET_MB` cache eviction (#23), and aligns repo governance with PRTS-MCP.
-- 19 public MCP tools (6 Wiki + 5 Character + 4 Story + 4 Worldview)
-- 194 unit tests passing
+- TypeScript: `0.5.0` — Text snapshot release. Game text now arrives as a
+  verified, read-only SQLite snapshot (`efdp-reading/v1`) installed from the
+  `reading-<resource version>-r<N>` releases of `3aKHP/endfield-data-pipeline`:
+  per-generation store, atomic pointer switch, installer-side verification of
+  manifest, coverage statistics, digests and database structure. The 19 `ef_*`
+  tools are replaced by 8 task-oriented tools (ADR-0004, no aliases), a new
+  `endfield-mcp story` CLI manages snapshots, an offline acceptance gate
+  (`accept:reading`) guards releases and CD publishes exactly the tarball the
+  packaging check built.
+- 8 public MCP tools (6 snapshot + 2 Wiki)
+- 175 unit tests passing (zero network; plus a real-database test leg)
 - Single implementation: TypeScript / Bun
 - See `STATUS.md` for the verification matrix
 
@@ -51,67 +59,56 @@ shipped features, see the TypeScript CHANGELOG (`ts/CHANGELOG.md`).
 
 ## Minor Release Plan
 
-每个 minor 承载一个主数据域。版本顺序按同人创作价值排序，可能根据
-self-hosted mirror 实际落地情况调整。
+每个 minor 承载一个主数据域或一次架构切换。版本顺序按同人创作价值
+排序，随数据管线（`3aKHP/endfield-data-pipeline`）的实际覆盖调整。
 
-### 0.4 — Worldbuilding（世界观素材）✅ 已发布
+### 0.5 — Text Snapshot（文本快照）✅ 0.5.0 交付
 
-游戏内 PRTS 档案系统 + 百科——Endfield 的核心世界观入口，v0.4.0 起可用。
+游戏文本的整体供给方式切换：镜像 zip 资产 + 同步 + bundled 兜底的旧
+数据系统退役，改为安装式本地文本快照。
 
-**数据源**（新独立资产 `endfield-worldview.zip`，镜像 v0.4.0 Release）：
+**数据源**：`3aKHP/endfield-data-pipeline` 的 `reading-<资源版本>-r<N>`
+系列 Release（三件套：清单、覆盖统计、gzip 压缩的只读 SQLite 查询库）。
+当前消费口径 schema `efdp-reading/v1`、提取规则 `rules=2`、地区 `CN`。
 
-- `Prts*.json`（11 表）— 游戏内 PRTS 档案系统：分类、一级条目组、文档/记录/多媒体、笔记、阅读词条、调查任务
-- `Wiki*.json`（4 表，叙事子集）— 游戏内百科：分类、组、条目表
-- `RichContentTable.json` — contentId → 多段正文富文本桥（string-key 解析）
+**架构与工具**：
 
-**工具**（4 个，已实现）：
+- 按代际存储 + 原子指针切换 + 单写者锁；安装前逐项校验（清单、覆盖
+  统计、流式双摘要、库结构与代表性查询），失败不动现役代际。
+- 19 个旧工具替换为 8 个按调用任务组织的工具（ADR-0004）：`ef_search`、
+  `ef_catalog`、`ef_story`、`ef_timeline`、`ef_character`、`ef_document`、
+  `ef_wiki_search`、`ef_wiki_page`；不保留旧名别名。
+- `endfield-mcp story status|install|update|import|verify` 显式管理快照。
+- 零网络验收门禁 `accept:reading` + 随仓基线；CD 只发布打包检查构建并
+  检查过的那个 tarball。
 
-- `ef_list_lore_categories()` — 浏览 PRTS + 百科分类结构
-- `ef_search_lore(pattern, max_results?)` — 跨全部 PRTS 文档正则搜索
-- `ef_read_lore_document(doc_id)` — 读取单个文档全文（RichContent 多段解析）
-- `ef_get_wiki_entry(entry_id)` — 读取百科条目 + Wiki↔Prts 交叉链接
+**验证记录**：见 `STATUS.md` 验收状态一节。
 
-**已知技术债**：PrtsInvestigate（调查任务）/PrtsReading（阅读词条）/PrtsNote 的类型已定义但 reader 未消费——调查/阅读浏览功能留作后续增强（v0.4.x）。
+### 0.6.0 — 候选：图片资产二期评估（Artwork）+ 工程闭环
 
-### 0.5 — Character Life（角色日常）
+**图片资产二期评估**（[ADR-0005](docs/dev/adr/ADR-0005-text-snapshots-and-artwork.md)）：
+`0.5.0` 只保留正文中的图片引用与占位，不注册占位工具。二期在 `0.6.0`
+评估图片索引、分片、缓存与按需取图的独立交付——两项产物（正文快照与
+图片资产）的独立发现、校验与回滚，图片晚到、版本错配、分片缺失、损坏、
+并发更新与磁盘不足等验证项，以及单图冷读、首次安装、增量更新和峰值磁盘
+用量测量，全部按 ADR-0005 的评估清单执行后再定分片大小与默认缓存预算。
 
-角色性格的非战斗表达，同人创作的对话素材金矿。
+**工程闭环**（不新增工具面）：
 
-**数据源**：
+- **定时快照更新实测**：后台定时检查与 `story update` 的端到端链路目前
+  只有单测覆盖；对首个真实 `reading-` 发布跑通一次并留档。
+- **Windows 实机验证**：在真实 Windows 机器上验证安装、快照 store 目录
+  与 `check-runtime.ps1`（CI 矩阵只覆盖 typecheck/test/build）。
+- **历史字幕回归自动化**：ADR-0003 的 2026-06 过场字幕 220 条样例追踪
+  （219/220 可检索并打开）目前只在验收对照中人工执行；固化为随仓自动
+  检查，并按 ADR-0003 确定阈值与执行时机。
 
-- `SNSChatTable.json` / `SNSDialogTable.json` / `SNSDialogOptionTable.json`
-  / `SNSDialogTopicTable.json` — 游戏内"社交/通讯"应用的角色的对话
-- `DialogTextTable.json` + `DialogOptionTable.json` + `EnvTalkTable.json`
-  — 独立对话文本 + 环境对话触发
-- `NpcTable.json` / `NpcInfoTable.json` — 具名 NPC
+### 未排期的数据域候选
 
-**工具**：
-
-- `ef_get_character_sns(char_id)` — 角色的 SNS 聊天记录
-- `ef_search_dialog(pattern, speaker?)` — 跨对话全文检索
-- `ef_list_npcs()` / `ef_get_npc_info(name)` — NPC 浏览/查询
-
-### 0.6 — Relationships & Factions（角色深度 + 阵营）→ 1.0 冻结
-
-角色关系网与阵营归属。此处冻结 1.0——此时工具数预计 25-30，创作向
-工具形态已收敛。
-
-**数据源**：
-
-- `SpaceshipCharRelationLevelTable.json` / `SpaceshipCharRelationNeedMap.json`
-  — 角色关系等级
-- `SpaceshipClueData*.json` — 角色线索（世界观揭示）
-- `SpaceshipSubCharGiftTable.json` / `SpaceshipCharGiftGainRatio.json` —
-  礼物偏好
-- `BlocDataTable.json` — 阵营/势力（解决 `CharacterTable.department`
-  当前是 opaque 字段的问题）
-
-**工具**：
-
-- `ef_get_character_relationships(char_id)` — 角色关系网
-- `ef_get_character_clues(char_id)` — 角色线索/档案
-- `ef_get_gift_guide(char_id)` — 礼物偏好指南
-- `ef_list_factions()` / `ef_get_faction_info(name)` — 阵营浏览
+**Character Life（角色日常）** 与 **Relationships & Factions（角色深度
++ 阵营）** 保持原有创作价值排序（SNS 对话、独立对话文本、具名 NPC；
+角色关系网、线索、礼物偏好、阵营），待上游快照覆盖对应表后再排版本号
+——`0.5` 已改承载文本快照架构，数据域不再预占版本号。
 
 ### 1.0 — Surface Freeze
 
@@ -121,14 +118,14 @@ self-hosted mirror 实际落地情况调整。
 
 ### 1.x — Game Mechanics（游戏机制域，1.0 后增量）
 
-创作向域冻结后，补充游戏机制域。这些数据价值较低但覆盖面广。
+创作向域冻结后，补充游戏机制域。这些数据价值较低但覆盖面广，随上游
+快照内容补齐后提供。
 
-- **Items / Equipment** — `ItemTable.json` + `EquipTable.json` 已在镜像
-  同步，无需重发。`ef_list_items` / `ef_get_item_info` / `ef_search_items`
-- **Stages / Dungeons** — `DungeonTable.json` 系列。`ef_list_stages` /
-  `ef_get_stage_info`
-- **Enemies** — `EnemyTable.json` 已同步。`ef_list_enemies` /
-  `ef_get_enemy_info` + stage-enemy 跨源融合
+- **Items / Equipment** — `ef_list_items` / `ef_get_item_info` /
+  `ef_search_items`
+- **Stages / Dungeons** — `ef_list_stages` / `ef_get_stage_info`
+- **Enemies** — `ef_list_enemies` / `ef_get_enemy_info` + stage-enemy
+  跨源融合
 
 ## Patch Line (0.3.x)
 
@@ -141,7 +138,15 @@ Patches 只做 bug 修复、基建、不扩展能力面。
 | **0.3.3** | hotfix | ✅ `server.ts` 版本号脱钩修复——`SERVER_VERSION` 从硬编码字面量改为动态读取 `package.json`（`import pkg from "../package.json"`）。v0.3.2 发布时漏改字面量，导致生产日志和 MCP 握手报 "0.3.1"。根因是版本号在两处独立维护，现统一到 package.json 单一源。更新生产部署时发现 |
 | **0.3.4** | hotfix | ✅ sync 多资产兼容修复——`checkLatestRelease` 从 `/releases/latest`（返回整个仓库最新 Release，假设其含所有资产）改为 `/releases` 列表按 `assetName` 匹配。根因：v0.4.0 镜像发独立 worldview 资产后，tables/story sync 去最新 Release（v0.4.0）找各自资产失败 → no_data。开发 v0.4 live smoke 时发现 |
 
-> **ReDoS 防护的现实边界**：S7 的 `.max(200)` 字符上限是对两个正则接受工具（`ef_search_characters` / `ef_search_stories`）的**输入复杂度边界**，缓解最常见的长模式注入。它**不消除** ReDoS——短病态模式（如 `^(a?){20}a{20}$` 仅 16 字符）仍可触发指数级回溯。若未来需要真正的 ReDoS 免疫，需在 data 层引入非回溯引擎或显式复杂度检查。当前方案是与现有 story 工具对齐的基线防护。
+> **ReDoS 防护的现实边界**：0.3.1 的 `.max(200)` 字符上限是旧数据系统
+> 对正则接受工具的**输入复杂度边界**，缓解最常见的长模式注入。它**不
+> 消除** ReDoS。`0.5.0` 起正则检索在 worker 内执行（预算 1500 ms、
+> 并发 ≤2、模式长 ≤120 字符）：JSC 对经典灾难回溯自带上限，但长正文
+> 被简单模式逐位重扫的线性串绕不受限（探针实测 20 万字符正文配 `a+b`
+> 需 19.7 s），超预算扫描由预算截断；证据见 `ts/tests/reading/regex.test.ts`。
+
+> 0.3.x 各项的完整记录见 `ts/CHANGELOG.md` 对应版本段落；其中 bundled
+> 数据与镜像同步相关项已随 `0.5.0` 数据系统切换退役。
 
 ## 2.0 Boundary（not before 1.x matures）
 
@@ -162,11 +167,12 @@ Patches 只做 bug 修复、基建、不扩展能力面。
 
 ## Non-Goals
 
-- **不做**全表覆盖——从 ~500 个导出表里挑选对同人创作有用的子集。
-- **不做**在 npm 包内嵌入大体量 fallback 数据（除 tables 兜底外；
-  story bundled data 是有意为之的例外）。
+- **不做**全表覆盖——从导出表里挑选对同人创作有用的子集（快照提取
+  规则同理，按叙事价值取舍）。
+- **不做**在 npm 包内嵌入游戏数据——`0.5.0` 起包内零游戏文本，文本
+  快照经安装器落在包外（见 `docs/admin/text-snapshot-workflow.md`）。
 - **不做**多语言 wiki 支持（endfield.wiki.gg 是英文；靠调用方 LLM
   桥接语言）。
-- **不做**在进程内重新实现 endfield_research_kit 导出器。我们消费
-  其输出，不运行它。
+- **不做**在进程内重新实现导出器（`endfield_research_kit` / 数据管线）。
+  我们消费其产出的文本快照，不运行它们。
 - **不做**Python + TypeScript 双实现。单 TS 决策对本项目是终局。
