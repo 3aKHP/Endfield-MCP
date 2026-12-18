@@ -17,7 +17,7 @@ shipped features, see the TypeScript CHANGELOG (`ts/CHANGELOG.md`).
   (`accept:reading`) guards releases and CD publishes exactly the tarball the
   packaging check built.
 - 8 public MCP tools (6 snapshot + 2 Wiki)
-- 175 unit tests passing (zero network; plus a real-database test leg)
+- 208 unit tests passing (zero network; plus a real-database test leg)
 - Single implementation: TypeScript / Bun
 - See `STATUS.md` for the verification matrix
 
