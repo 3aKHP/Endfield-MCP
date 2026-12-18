@@ -84,6 +84,11 @@ function counts(value: unknown): Record<CountedTable, number> {
     if (typeof n !== "number" || !Number.isSafeInteger(n) || n < 0) {
       throw Error(`覆盖统计的 counts.${table} 无效`);
     }
+    // Contract §9: a zero count means the whole content class is missing,
+    // and the consumer abandons the package instead of installing it.
+    if (n === 0) {
+      throw Error(`覆盖统计的 counts.${table} 为 0，该类内容整体缺失`);
+    }
     out[table] = n;
   }
   return out;

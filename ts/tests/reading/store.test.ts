@@ -206,6 +206,23 @@ describe("generation store", () => {
     expect((await store.resolve()).info?.snapshot).toBe(a.snapshot);
   });
 
+  test("a package with an empty counted table is refused and the store keeps", async () => {
+    const { dir, home, store } = sandbox();
+    await store.install(localPackage(copyFixture(join(dir, "a"))));
+    const before = await store.pointers();
+    // Digests, identity and row counts all agree — only one counted table
+    // is empty, which contract §9 makes a package the consumer refuses.
+    buildPackage(join(dir, "empty"), {
+      mutate: (db) => db.run("delete from sns"),
+    });
+    await expect(
+      store.install(localPackage(join(dir, "empty"))),
+    ).rejects.toThrow(/counts\.sns/);
+    expect(await store.pointers()).toEqual(before);
+    expect(listing(join(home, "staging"))).toEqual([]);
+    expect((await store.resolve()).info?.tag).toBe(FIXTURE_TAG);
+  });
+
   test("insufficient disk space stops the install before anything is written", async () => {
     const { dir, home } = sandbox();
     copyFixture(join(dir, "a"));

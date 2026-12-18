@@ -93,6 +93,11 @@ function checkTables(db: Database, coverage: ReadingCoverage): void {
     if (!present.has(table)) throw Error(`缺少数据表 ${table}`);
   }
   for (const table of COUNTED_TABLES) {
+    // Contract §9: an empty counted table means the whole content class is
+    // missing, even when coverage and the library agree about it.
+    if (coverage.counts[table] === 0) {
+      throw Error(`数据表 ${table} 为空，该类内容整体缺失`);
+    }
     const row = db
       .query<{ n: number }, []>(`select count(*) n from ${table}`)
       .get();
