@@ -16,8 +16,6 @@ import { pipeline } from "node:stream/promises";
 import { createGunzip } from "node:zlib";
 import { digestMeter } from "../utils/meter.js";
 import { createLogger } from "../utils/log.js";
-
-const log = createLogger("ef.reading");
 import {
   READING_FILES,
   verifyManifest,
@@ -28,6 +26,8 @@ import { withFsRetry } from "./fsRetry.js";
 import { verifyDatabase } from "./verifyDatabase.js";
 
 export { verifyManifest };
+
+const log = createLogger("ef.reading");
 
 const MANIFEST_MAX_BYTES = 2 ** 20;
 
