@@ -4,25 +4,19 @@
  * Owns the single source of truth for the parsed `CharacterTable.json`:
  * the store reference, the lazy parse cache, and the multi-key resolver
  * (id / CN name / EN name / engName). The operations module
- * (`./characters.js`) and the profiles module (`./characterProfiles.js`)
- * both resolve entries through `resolveCharacterEntry` so lookup
- * precedence stays consistent across the character domain.
+ * (`./characters.js`) resolves entries through `resolveCharacterEntry` so
+ * lookup precedence stays consistent across the character domain.
  *
  * ## Table shape
  *
  * CharacterTable.json: `{ [characterId: string]: CharacterEntry }`.
  * The characterId format is `chr_NNNN_slug` (e.g. `chr_0002_endminm`).
- * There are ~29 entries (as of the first export, 2026-06).
  *
  * Name / CV fields come through the i18n resolver (`./texts.ts`) so
  * callers get actual strings, not int64 hashes.
  */
 
-import {
-  resolveText,
-  type LanguageCode,
-  type LocalizedText,
-} from "./texts.js";
+import { resolveText, type LanguageCode, type LocalizedText } from "./texts.js";
 import type { JsonStore } from "./stores.js";
 
 // ---------------------------------------------------------------------------
@@ -73,17 +67,6 @@ let _characterTable: Record<string, CharacterEntry> | null = null;
 
 export function clearCharacterCaches(): void {
   _characterTable = null;
-}
-
-/** Read-only snapshot of the character table cache (never triggers a load). */
-export function characterCacheStats(): {
-  loaded: boolean;
-  entryCount: number;
-} {
-  return {
-    loaded: _characterTable !== null,
-    entryCount: _characterTable !== null ? Object.keys(_characterTable).length : 0,
-  };
 }
 
 let _store: JsonStore | null = null;
@@ -143,7 +126,9 @@ export function resolveCharacterEntry(
 ): { id: string; entry: CharacterEntry } | null {
   const t = table();
   // Try exact id first.
-  let entry: CharacterEntry | undefined = t[idOrName];
+  let entry: CharacterEntry | undefined = Object.hasOwn(t, idOrName)
+    ? t[idOrName]
+    : undefined;
   let resolvedId = idOrName;
 
   // Fall back to matching on resolved name (CN/EN) or engName.

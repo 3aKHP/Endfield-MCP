@@ -1,15 +1,25 @@
 /**
  * Config layer tests.
  *
- * Verifies env-var overrides and transport selection. All cases stub
- * process.env in an isolated record so they don't leak between tests.
+ * Verifies env-var overrides and transport selection. Cases restore
+ * process.env after each test, so nothing leaks between them. Text snapshot
+ * settings are covered in tests/reading/storyConfig.test.ts.
  */
 
 import { describe, it, expect, beforeEach, afterEach } from "bun:test";
-import { loadConfig, resolveTransport } from "../src/config.js";
+import {
+  loadConfig,
+  resolveTransport,
+  retiredSettingsInUse,
+} from "../src/config.js";
 
 const ENV_KEYS = [
   "EF_DATA_PATH",
+  "EF_STORY_DB",
+  "EF_STORY_HOME",
+  "EF_STORY_AUTO_INSTALL",
+  "EF_STORY_UPDATE_HOURS",
+  "EF_STORY_PIN",
   "EF_WIKI_ENDPOINT",
   "EF_WIKI_UA",
   "EF_WIKI_REFERER",
@@ -17,6 +27,7 @@ const ENV_KEYS = [
   "PORT",
   "HOST",
   "GITHUB_MIRRORS",
+  "GITHUB_TOKEN",
   "EF_MCP_ROOT",
 ];
 
@@ -57,26 +68,9 @@ describe("loadConfig defaults", () => {
     const cfg = loadConfig();
     expect(cfg.transport).toBe("stdio");
   });
-
-  it("isCustomDataPath is false when EF_DATA_PATH is unset", () => {
-    const cfg = loadConfig();
-    expect(cfg.isCustomDataPath).toBe(false);
-  });
-
-  it("parses empty GITHUB_MIRRORS to an empty array", () => {
-    const cfg = loadConfig();
-    expect(cfg.githubMirrors).toEqual([]);
-  });
 });
 
 describe("loadConfig env overrides", () => {
-  it("honors EF_DATA_PATH and marks it custom", () => {
-    process.env["EF_DATA_PATH"] = "/custom/data";
-    const cfg = loadConfig();
-    expect(cfg.dataPath).toBe("/custom/data");
-    expect(cfg.isCustomDataPath).toBe(true);
-  });
-
   it("honors EF_WIKI_ENDPOINT", () => {
     process.env["EF_WIKI_ENDPOINT"] = "https://mirror.example/api.php";
     const cfg = loadConfig();
@@ -95,16 +89,6 @@ describe("loadConfig env overrides", () => {
     const cfg = loadConfig();
     expect(cfg.httpPort).toBe(8080);
     expect(cfg.httpHost).toBe("127.0.0.1");
-  });
-
-  it("parses GITHUB_MIRRORS comma list, strips trailing slashes", () => {
-    process.env["GITHUB_MIRRORS"] =
-      "https://ghproxy.net/, https://mirror.example.com/";
-    const cfg = loadConfig();
-    expect(cfg.githubMirrors).toEqual([
-      "https://ghproxy.net",
-      "https://mirror.example.com",
-    ]);
   });
 });
 
@@ -131,5 +115,18 @@ describe("resolveTransport", () => {
   it("falls back to stdio on unknown value", () => {
     process.env["EF_TRANSPORT"] = "weird";
     expect(resolveTransport()).toBe("stdio");
+  });
+});
+
+describe("retired settings", () => {
+  it("names the settings of the previous data system that are still set", () => {
+    expect(retiredSettingsInUse({})).toEqual([]);
+    expect(
+      retiredSettingsInUse({
+        EF_DATA_PATH: "/x",
+        GITHUB_MIRRORS: " ",
+        EF_MEMORY_BUDGET_MB: "",
+      }),
+    ).toEqual(["EF_DATA_PATH"]);
   });
 });

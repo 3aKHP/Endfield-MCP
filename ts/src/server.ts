@@ -2,76 +2,94 @@
 /**
  * Endfield-MCP server entry point.
  *
- * Creates the McpServer instance, binds the wiki client to the loaded
- * config, registers tools, then dispatches to the transport selected by
+ * Creates the McpServer instances, binds the wiki client to the loaded
+ * config, binds one text snapshot generation for the life of the process,
+ * registers the eight tools, then dispatches to the transport selected by
  * EF_TRANSPORT:
  *
  *   stdio (default) — for local Claude Desktop / Claude Code / Chatbox
  *   http            — stateless Streamable HTTP via Bun.serve (remote use)
  *
- * One TS implementation covers both transports (the historical reason
- * PRTS-MCP needed a second TS implementation alongside Python — asyncio
- * friction with Streamable HTTP — does not apply when the runtime is
- * already Bun/TS end-to-end).
+ * One TS implementation covers both transports. `endfield-mcp story …`
+ * manages the text snapshot instead of serving (see `reading/cli.ts`).
  */
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { existsSync } from "node:fs";
-import { join } from "node:path";
 import pkg from "../package.json" with { type: "json" };
-import { loadConfig } from "./config.js";
-import { createLogger } from "./utils/log.js";
 import { bindWikiConfig } from "./api/endfieldWiki.js";
-import { registerWikiTools } from "./tools/wikiTools.js";
-import { registerGamedataTools } from "./tools/gamedataTools.js";
-import { registerStoryTools } from "./tools/storyTools.js";
-import { registerWorldviewTools } from "./tools/worldviewTools.js";
+import { loadConfig, retiredSettingsInUse } from "./config.js";
 import { bindCharacterStore } from "./data/characters.js";
+import { SnapshotStore } from "./data/snapshotStore.js";
 import { bindTextStore } from "./data/texts.js";
-import { bindStoryStore } from "./data/story.js";
 import { bindWorldviewStore } from "./data/worldview.js";
-import { DirectoryStore, FallbackStore, type JsonStore } from "./data/stores.js";
-import { runStartupSync } from "./startupSync.js";
-import { runStdio } from "./transports/stdio.js";
-import { runHttp } from "./transports/http.js";
+import { ReadingAccess } from "./reading/access.js";
 import { runStoryCommand } from "./reading/cli.js";
+import { SnapshotReader } from "./reading/reader.js";
+import { startReading, type ReadingRuntime } from "./reading/runtime.js";
+import { TOOL_NAMES, registerTools } from "./tools/index.js";
+import type { HealthReport } from "./transports/http.js";
+import { runHttp } from "./transports/http.js";
+import { runStdio } from "./transports/stdio.js";
+import { createLogger } from "./utils/log.js";
 
 // ---------------------------------------------------------------------------
-// Logging + version
+// Identity + logging
 // ---------------------------------------------------------------------------
 
 const SERVER_NAME = "Endfield_Wiki_Assistant";
 // Single source of truth: read version from package.json rather than a
-// hand-maintained string literal. A literal drifts out of sync on release
-// (v0.3.2 shipped with the server reporting "0.3.1" because this constant
-// wasn't bumped alongside package.json — v0.3.3 fixes that).
+// hand-maintained string literal (v0.3.2 shipped reporting "0.3.1").
 const SERVER_VERSION = pkg.version;
 
 const log = createLogger("ef.server");
 
 // ---------------------------------------------------------------------------
-// MCP Server factory
+// Snapshot binding
 // ---------------------------------------------------------------------------
 
-/**
- * Build a configured McpServer with all tools registered.
- *
- * Wiki client binding happens once per process at startup; the client
- * reads its endpoint/UA/Referer from that binding, so per-request server
- * instances (HTTP transport creates one per request) all share the same
- * wiki config snapshot.
- */
-function createMcpServer(): McpServer {
-  const server = new McpServer({
-    name: SERVER_NAME,
-    version: SERVER_VERSION,
-  });
-  registerWikiTools(server);
-  registerGamedataTools(server);
-  registerStoryTools(server);
-  registerWorldviewTools(server);
-  return server;
+/** Give the character and worldview projections the snapshot as their store. */
+function bindProjections(reader: SnapshotReader): void {
+  const store = new SnapshotStore(reader.db, reader.snapshot);
+  // Text lookup must bind first: the other projections resolve names through it.
+  bindTextStore(store);
+  bindCharacterStore(store);
+  bindWorldviewStore(store);
 }
+
+/** One access object for the whole process: either a bound reader or the reason. */
+function openAccess(runtime: ReadingRuntime): ReadingAccess {
+  if (runtime.state !== "ready" || !runtime.databasePath) {
+    return ReadingAccess.unavailable(
+      runtime.reason ?? "没有可用的文本快照",
+      runtime.retry,
+    );
+  }
+  const reader = SnapshotReader.open(runtime.databasePath);
+  bindProjections(reader);
+  return ReadingAccess.ready(
+    reader,
+    runtime.tag,
+    runtime.manifest?.database.bytes ?? 0,
+  );
+}
+
+const healthOf = (access: ReadingAccess): HealthReport => {
+  const { status } = access;
+  if (status.state === "ready") {
+    return {
+      status: 200,
+      body: {
+        status: "ok",
+        snapshot: status.snapshot.slice(0, 12),
+        tag: status.tag,
+      },
+    };
+  }
+  return {
+    status: 503,
+    body: { status: "unavailable", reason: status.reason, retry: status.retry },
+  };
+};
 
 // ---------------------------------------------------------------------------
 // Entry point
@@ -85,124 +103,53 @@ async function main(): Promise<void> {
   }
   const cfg = loadConfig();
   bindWikiConfig(cfg);
-
-  // Build the GameData store as a two-layer FallbackStore:
-  //   primary  = auto-sync directory (cfg.dataPath, freshest when present)
-  //   fallback = bundled directory  (cfg.bundledDataPath, ships with the
-  //              npm package / Docker image, may be slightly stale)
-  //
-  // We always construct the FallbackStore (never a bare DirectoryStore)
-  // because the synced directory may not exist at startup but can be
-  // populated by a background sync moments later. DirectoryStore.exists()
-  // naturally returns false for a missing directory, so FallbackStore
-  // transparently falls through to bundled until sync writes files —
-  // and then automatically picks up the synced files on the next read
-  // (after cache clearing). A startup-time branch that binds a bare
-  // DirectoryStore(bundled) when synced is absent would permanently miss
-  // the later-synced data.
-  const syncedExists = existsSync(cfg.dataPath);
-  const bundledExists = existsSync(cfg.bundledDataPath);
-
-  const dataStore: JsonStore = new FallbackStore(
-    new DirectoryStore(cfg.dataPath),
-    new DirectoryStore(cfg.bundledDataPath),
-  );
-  log(
-    "INFO",
-    `GameData store: FallbackStore(synced=${cfg.dataPath}${syncedExists ? "" : " [absent]"}, bundled=${cfg.bundledDataPath}${bundledExists ? "" : " [absent]"})`,
-  );
-  if (!syncedExists && !bundledExists) {
+  const retired = retiredSettingsInUse();
+  if (retired.length) {
     log(
       "WARN",
-      `No GameData available yet — both layers absent. GameData tools will report "no data" until the mirror is synced or bundled data is populated.`,
+      `${retired.join("、")} 已不再使用：游戏资料现在来自文本快照，相关设置以 EF_STORY_ 开头。`,
     );
   }
 
-  // Text resolver must bind before character reader — the reader calls
-  // resolveText() during projections, which needs the i18n index loaded.
-  bindTextStore(dataStore);
-  bindCharacterStore(dataStore);
-
-  // Story store: always construct FallbackStore unconditionally (matching
-  // the GameData pattern above). The synced/story directory may not exist
-  // at startup but gets populated by background sync — DirectoryStore
-  // returns false from exists() for missing dirs, so FallbackStore
-  // transparently falls through until sync writes files. Gating the
-  // binding on directory existence would permanently miss later-synced
-  // data (the exact trap the GameData path was rewritten to avoid).
-  const storySynced = join(cfg.dataPath, "story");
-  const storyBundled = join(cfg.bundledDataPath, "story");
-  const storySyncedExists = existsSync(storySynced);
-  const storyBundledExists = existsSync(storyBundled);
-  const storyStore: JsonStore = new FallbackStore(
-    new DirectoryStore(storySynced),
-    new DirectoryStore(storyBundled),
-  );
-  bindStoryStore(storyStore);
-  log(
-    "INFO",
-    `Story store: FallbackStore(synced=${storySynced}${storySyncedExists ? "" : " [absent]"}, bundled=${storyBundled}${storyBundledExists ? "" : " [absent]"})`,
-  );
-  if (!storySyncedExists && !storyBundledExists) {
+  // One process reads one generation, chosen here and kept until it exits.
+  const runtime = await startReading(cfg.story);
+  const access = openAccess(runtime);
+  if (access.status.state === "ready") {
+    const status = access.status;
     log(
       "INFO",
-      `Story data not yet available — both layers absent. Story tools will report "no data" until the v0.3.0 mirror sync completes.`,
+      `已绑定文本快照 ${status.tag ?? "未命名代际"}（代际 ${status.snapshot.slice(0, 12)}）；工具：${TOOL_NAMES.join("、")}`,
     );
   }
-
-  // Worldview store: same unconditional FallbackStore pattern as story.
-  // The worldview bundle (endfield-worldview.zip, v0.4) holds the in-game
-  // PRTS archive + encyclopedia. Note this store also resolves PRTS body
-  // text via the tables bundle's i18n (bound above), so worldview depends
-  // on bindTextStore having run — ordering is correct here.
-  const worldviewSynced = join(cfg.dataPath, "worldview");
-  const worldviewBundled = join(cfg.bundledDataPath, "worldview");
-  const worldviewSyncedExists = existsSync(worldviewSynced);
-  const worldviewBundledExists = existsSync(worldviewBundled);
-  const worldviewStore: JsonStore = new FallbackStore(
-    new DirectoryStore(worldviewSynced),
-    new DirectoryStore(worldviewBundled),
-  );
-  bindWorldviewStore(worldviewStore);
   log(
     "INFO",
-    `Worldview store: FallbackStore(synced=${worldviewSynced}${worldviewSyncedExists ? "" : " [absent]"}, bundled=${worldviewBundled}${worldviewBundledExists ? "" : " [absent]"})`,
-  );
-  if (!worldviewSyncedExists && !worldviewBundledExists) {
-    log(
-      "INFO",
-      `Worldview data not yet available — both layers absent. Worldview tools will report "no data" until the v0.4.0 mirror sync completes.`,
-    );
-  }
-
-  log(
-    "INFO",
-    `Endfield-MCP ${SERVER_VERSION} starting (transport=${cfg.transport}, wiki=${cfg.wikiEndpoint})`,
+    `Endfield-MCP ${SERVER_VERSION} starting (transport=${cfg.transport}, wiki=${cfg.wikiEndpoint}, local data=${access.available ? "ready" : "unavailable"})`,
   );
 
-  // Fire-and-forget. In v0.1 this is a no-op; in v0.2+ the background
-  // thread handles mirror sync without blocking server startup.
-  void runStartupSync().catch((err: unknown) => {
-    log(
-      "ERROR",
-      `Startup sync threw unexpectedly: ${err instanceof Error ? err.message : String(err)}`,
-    );
-  });
+  const factory = () => {
+    const server = new McpServer({
+      name: SERVER_NAME,
+      version: SERVER_VERSION,
+    });
+    registerTools(server, access);
+    return server;
+  };
 
   if (cfg.transport === "http") {
-    await runHttp(createMcpServer, {
+    // Nothing listens before the snapshot is bound (or its absence is known).
+    await runHttp(factory, {
       port: cfg.httpPort,
       host: cfg.httpHost,
+      health: () => healthOf(access),
     });
   } else {
-    await runStdio(createMcpServer());
+    await runStdio(factory());
   }
 }
 
-main().catch((err: unknown) => {
-  log(
-    "ERROR",
-    `Fatal: ${err instanceof Error ? err.message : String(err)}`,
-  );
-  process.exit(1);
-});
+if (import.meta.main) {
+  main().catch((err: unknown) => {
+    log("ERROR", `Fatal: ${err instanceof Error ? err.message : String(err)}`);
+    process.exit(1);
+  });
+}

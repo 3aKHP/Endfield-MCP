@@ -1,15 +1,13 @@
 /**
  * Worldview domain — public facade and lifecycle orchestration.
  *
- * Thin re-export barrel over the four sub-modules:
+ * Thin re-export barrel over the three sub-modules:
  *   - `./worldviewCore.js`       — store binding, TextTable bridge, catalog loading
  *   - `./worldviewCategories.js` — PRTS category / wiki category listing
  *   - `./worldviewDocuments.js`  — single-item reads + wiki entry reads
- *   - `./worldviewSearch.js`     — full-text search
  *
- * All consumers (tools, server, startupSync, smoke scripts) import from
- * `./worldview.js`, so the split is invisible to them — same pattern as the
- * story domain's `story.ts`.
+ * All consumers import from `./worldview.js`, so the split is invisible to
+ * them. Full-text search over these documents is `ef_search`.
  *
  * ## Lifecycle orchestration
  *
@@ -20,9 +18,8 @@
  * dependency: barrel → core/categories/documents/search; the latter three
  * → core.
  *
- * The atomic-reset contract is load-bearing: `startupSync.ts` calls
- * `clearWorldviewCaches()` after a sync that may replace any worldview file,
- * so every cache must be invalidated together.
+ * A generation never changes while the process runs, so the caches are
+ * reset only when a store is bound (tests bind several stores in a row).
  */
 
 import type { JsonStore } from "./stores.js";
@@ -31,7 +28,6 @@ import {
   clearWorldviewCatalogCaches,
 } from "./worldviewCore.js";
 import { clearDocumentCaches } from "./worldviewDocuments.js";
-import { clearWorldviewSearchCache } from "./worldviewSearch.js";
 
 // ---------------------------------------------------------------------------
 // Lifecycle orchestrators
@@ -49,15 +45,11 @@ export function bindWorldviewStore(store: JsonStore): void {
 }
 
 /**
- * Reset every cache in the worldview domain.
- *
- * Called after a mirror sync replaces any worldview data file. The order does
- * not matter — all caches become stale together — but we clear core last for
- * readability (core holds the foundation the others build on).
+ * Reset every cache in the worldview domain. The order does not matter; core
+ * is cleared last for readability, as it holds what the others build on.
  */
 export function clearWorldviewCaches(): void {
   clearDocumentCaches();
-  clearWorldviewSearchCache();
   clearWorldviewCatalogCaches();
 }
 
@@ -77,5 +69,5 @@ export {
   listItemsByGroup,
   readWikiEntry,
   wikiEntriesForPrts,
+  wikiEntriesInGroup,
 } from "./worldviewDocuments.js";
-export { searchWorldview } from "./worldviewSearch.js";

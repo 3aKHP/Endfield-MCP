@@ -31,7 +31,7 @@
  * first access — together they are <1.5MB. The RichContentTable (~390KB,
  * 586 entries) also loads eagerly because document bodies and the search
  * index both need it. All parsed once and cached for the process lifetime;
- * invalidated together on sync refresh via `clearWorldviewCatalogCaches()`.
+ * dropped together when a new store is bound via `clearWorldviewCatalogCaches()`.
  *
  * ## Cache lifecycle
  *
@@ -116,29 +116,6 @@ export function clearWorldviewCatalogCaches(): void {
   _allItems = null;
   _wikiCategories = null;
   _wikiGroups = null;
-}
-
-/** Read-only snapshot of worldview catalog caches (never triggers a load). */
-export function worldviewCoreCacheStats(): {
-  richContentLoaded: boolean;
-  richContentEntries: number;
-  prtsCategoriesLoaded: boolean;
-  firstLvGroupsLoaded: boolean;
-  allItemsLoaded: boolean;
-  allItemCount: number;
-  wikiCategoriesLoaded: boolean;
-  wikiGroupsLoaded: boolean;
-} {
-  return {
-    richContentLoaded: _richContent !== null,
-    richContentEntries: _richContent?.size ?? 0,
-    prtsCategoriesLoaded: _prtsCategories !== null,
-    firstLvGroupsLoaded: _firstLvGroups !== null,
-    allItemsLoaded: _allItems !== null,
-    allItemCount: _allItems?.size ?? 0,
-    wikiCategoriesLoaded: _wikiCategories !== null,
-    wikiGroupsLoaded: _wikiGroups !== null,
-  };
 }
 
 /** Whether the worldview bundle is present in the bound store. */
@@ -287,4 +264,3 @@ export function resolveContent(contentId: string | undefined): string {
   }
   return parts.join("\n");
 }
-

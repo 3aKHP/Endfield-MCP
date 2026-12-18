@@ -16,14 +16,13 @@ import { afterAll, describe, it, expect, beforeEach } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DirectoryStore } from "../src/data/stores.js";
+import { DirectoryStore } from "./helpers/directoryStore.js";
 import { bindTextStore } from "../src/data/texts.js";
 import {
   bindCharacterStore,
   clearCharacterCaches,
   getCharacterInfo,
   listCharacters,
-  searchCharacters,
 } from "../src/data/characters.js";
 
 const TMP = mkdtempSync(join(tmpdir(), "ef-char-"));
@@ -192,42 +191,5 @@ describe("getCharacterInfo", () => {
     const info = getCharacterInfo("chr_0015_lifeng", "CN");
     expect(info!.cvNames.chinese).toBe("");
     expect(info!.cvNames.english).toBe("");
-  });
-});
-
-describe("searchCharacters", () => {
-  it("finds by profession name", () => {
-    const hits = searchCharacters("近卫", 10, "CN");
-    expect(hits.length).toBe(2);
-    expect(hits.every((h) => h.snippet.includes("近卫"))).toBe(true);
-  });
-
-  it("finds by charType", () => {
-    const hits = searchCharacters("Natural", 10, "CN");
-    expect(hits.length).toBe(1);
-    expect(hits[0]!.id).toBe("chr_0015_lifeng");
-  });
-
-  it("finds by department", () => {
-    const hits = searchCharacters("ENDFIELD", 10, "CN");
-    expect(hits.length).toBe(2);
-  });
-
-  it("respects maxResults", () => {
-    const hits = searchCharacters("近卫", 1, "CN");
-    expect(hits.length).toBe(1);
-  });
-
-  it("returns empty for no matches", () => {
-    expect(searchCharacters("zzznomatch", 10, "CN")).toEqual([]);
-  });
-
-  it("falls back to literal search on invalid regex without crashing", () => {
-    // An unbalanced `(` is invalid as a regex. The reader escapes it to
-    // `\(近卫` and searches literally. Since no field contains the literal
-    // sequence "(近卫", this correctly returns 0 matches — the test
-    // verifies the fallback path doesn't throw and returns cleanly.
-    const hits = searchCharacters("(近卫", 10, "CN");
-    expect(hits.length).toBe(0);
   });
 });

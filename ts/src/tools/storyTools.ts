@@ -1,194 +1,180 @@
 /**
- * Story tool registrations — dialogue scenes, chapters, search.
- *
- * Four `ef_` tools over the story bundle, mirroring PRTS-MCP's core
- * story tool subset. These are the **fan-creation core** for
- * worldbuilding — writers use them to read in-game dialogue, find
- * specific scenes by keyword, and browse the chapter structure.
- *
- *   - ef_list_story_chapters  → browse chapter structure (main story, side, character)
- *   - ef_list_stories         → list scenes within a chapter
- *   - ef_read_story           → read one full dialogue scene
- *   - ef_search_stories       → full-text search across all scenes
+ * Story tools: continuous reading, the timeline behind it, and characters.
+ * `ef_story` and `ef_timeline` resolve their target the same way. Each one
+ * validates its arguments with a zod schema, delegates to one query in
+ * `reading/queries/`, and returns the result as text (and, with
+ * `EF_STRUCTURED=1`, as structured content).
  */
 
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+import { LANGUAGES } from "../data/languages.js";
+import type { ReadingAccess } from "../reading/access.js";
 import {
-  hasStoryData,
-  listStories as _listStories,
-  listStoryChapters as _listStoryChapters,
-  readStory as _readStory,
-  searchStories as _searchStories,
-} from "../data/story.js";
-import { withTrackedDataTool } from "./toolRuntime.js";
+  characterSection,
+  CHARACTER_SECTIONS,
+} from "../reading/queries/character.js";
+import {
+  readStory,
+  readTimeline,
+  type ScopeKind,
+  type StoryKind,
+  type StoryParams,
+} from "../reading/queries/story.js";
+import { CursorError } from "../reading/story.js";
+import type { StoryChoice } from "../reading/storyRow.js";
+import { failure, reply, replyWith, withTool } from "./toolRuntime.js";
 
-function storyNotAvailable(): {
-  content: Array<{ type: "text"; text: string }>;
-} {
-  return {
-    content: [
-      {
-        type: "text",
-        text: "剧情数据暂不可用。story bundle 可能尚未同步——请稍候（后台 sync 进行中）或检查网络连接。",
-      },
-    ],
-  };
+const id = z.string().trim().min(1).max(240);
+const offset = z.number().int().min(0).max(10_000_000).default(0);
+const lang = z.enum(LANGUAGES).default("CN");
+
+const choice = z.object({
+  id,
+  picks: z.array(z.number().int().min(1).max(512)).max(512).optional(),
+  via: z.array(z.string().min(1).max(32)).max(100).optional(),
+});
+
+const PAGING =
+  "分页：把 continue 原样作为下一次调用，或把 next 传给 offset。";
+
+/** The call that starts the same reading over from its first page. */
+function restart(p: StoryParams): string {
+  return JSON.stringify({
+    tool: "ef_story",
+    arguments: {
+      kind: p.kind,
+      target: p.target,
+      ...(p.guide ? { guide: true } : {}),
+      ...(p.appendix ? { appendix: true } : {}),
+      ...(p.choices.length ? { choices: p.choices } : {}),
+      ...(p.lang !== "CN" ? { lang: p.lang } : {}),
+    },
+  });
 }
 
-export function registerStoryTools(server: McpServer): void {
+/** `ef_story`, `ef_timeline` and `ef_character`. No I/O happens at registration. */
+export function registerStoryTools(
+  server: McpServer,
+  access: ReadingAccess,
+): void {
   server.tool(
-    "ef_list_story_chapters",
+    "ef_story",
     [
-      "列出《明日方舟：终末地》的剧情章节结构（浏览剧情目录）。",
-      "返回所有章节（主线 e1-e10、支线 sm、角色故事 c、活动 a 等）及其场景数量和显示名称。拿到章节 ID 后传给 ef_list_stories 查看该章下的所有对话场景。",
-      "适用场景：想系统阅读某段剧情、浏览全部章节范围，或定位某个故事属于哪条线时使用。这是探索剧情的第一步。若已知关键词要直接找片段，用 ef_search_stories 更快。",
-    ].join(" "),
-    {},
-    withTrackedDataTool("ef_list_story_chapters", "story bundle", async () => {
-      if (!hasStoryData()) return storyNotAvailable();
-      const chapters = _listStoryChapters();
-      if (chapters.length === 0) {
-        return { content: [{ type: "text", text: "未找到任何剧情章节。" }] };
-      }
-      const header = `# 剧情章节（共 ${chapters.length} 个）\n`;
-      const body = chapters
-        .map(
-          (c) =>
-            `- **${c.chapterId}** ${c.displayName}（${c.entryCount} 个场景）`,
-        )
-        .join("\n");
-      return { content: [{ type: "text", text: header + body }] };
-    }),
-  );
-
-  server.tool(
-    "ef_list_stories",
-    [
-      "列出指定章节下的所有对话场景。",
-      "传入章节 ID（从 ef_list_story_chapters 获取，如「e1」「sm1」「c6」），返回该章下所有场景的 key、所属任务、场景号、行数和预览文本。拿到场景 key 后传给 ef_read_story 阅读完整对话。",
-      "适用场景：已选定某章节、想看这一章里有哪些具体场景（按任务/场景号排列），从中挑出要细读的那段时使用。",
+      "定位剧情并连续阅读，默认返回 Markdown。",
+      "kind=main 传版本号（如 1.1），invitation 传干员名，mission 传任务名或 ID；chat 传通讯 ID，scene 传对话 ID（可用 lang 选语言）。",
+      "剧情分页：把 next 原样放入 cursor，其余参数保持不变。",
+      "分支：通讯用 picks（从 1 起的选择序号），对话树用 via（后继节点 ID）。返回 candidates 时，从中选一个按其 open 调用。",
     ].join(" "),
     {
-      chapter_id: z
+      kind: z
+        .enum(["main", "invitation", "mission", "chat", "scene"])
+        .describe("阅读对象的定位方式。"),
+      target: id.describe("版本号、干员名、任务名或 ID、通讯 ID、对话 ID。"),
+      cursor: z
         .string()
-        .describe(
-          "章节 ID，如「e1」（主线第一章）、「sm1」（支线）、「c6」（6 号角色的故事）。从 ef_list_story_chapters 获取。",
-        ),
-    },
-    withTrackedDataTool("ef_list_stories", "story bundle", async ({ chapter_id }) => {
-      if (!hasStoryData()) return storyNotAvailable();
-      const stories = _listStories(chapter_id);
-      if (stories.length === 0) {
-        return {
-          content: [
-            {
-              type: "text",
-              text: `未找到章节「${chapter_id}」下的场景。请用 ef_list_story_chapters 查看所有可用章节 ID。`,
-            },
-          ],
-        };
-      }
-      const header = `# 章节「${chapter_id}」（${stories.length} 个场景）\n`;
-      const body = stories
-        .map(
-          (s) =>
-            `- **${s.key}** | 任务 ${s.mission} 场景${s.scene} | ${s.lineCount}行 ${s.actorCount}角色 | ${s.preview.slice(0, 60)}${s.preview.length > 60 ? "..." : ""}`,
-        )
-        .join("\n");
-      return { content: [{ type: "text", text: header + body }] };
-    }),
-  );
-
-  server.tool(
-    "ef_read_story",
-    [
-      "读取一个对话场景的完整台词（阅读剧情文本的核心工具）。",
-      "返回该场景的所有对话行（角色名：台词）、旁白（*斜体*）、玩家选项（如果有）。需要场景 key（从 ef_list_stories 或 ef_search_stories 获取，如「black_a1m6d2_3」）。",
-      "适用场景：已定位到某个场景、想读它的完整对话原文时使用。可设 include_narration=false 只保留台词、跳过场景描写。若还不知场景 key，先用 ef_list_stories 或 ef_search_stories 查找。",
-    ].join(" "),
-    {
-      conv_key: z
-        .string()
-        .describe(
-          "场景 key（conv 文件名），如「black_a1m6d2_3」「dlg_map02_lv003_env_2」。从 ef_list_stories 或 ef_search_stories 获取。",
-        ),
-      include_narration: z
-        .boolean()
-        .default(true)
-        .describe("是否包含旁白和场景描述，默认 true。设为 false 只保留对话台词。"),
-    },
-    withTrackedDataTool("ef_read_story", "story bundle", async ({ conv_key, include_narration }) => {
-      if (!hasStoryData()) return storyNotAvailable();
-      const scene = _readStory(conv_key);
-      if (scene === null) {
-        return {
-          content: [
-            {
-              type: "text",
-              text: `未找到场景「${conv_key}」。请确认 key 正确（从 ef_list_stories 或 ef_search_stories 获取）。`,
-            },
-          ],
-        };
-      }
-
-      const header = `# ${scene.missionName} · 场景${scene.scene}（${scene.lines.length} 行）\n`;
-      const bodyParts: string[] = [];
-      for (const line of scene.lines) {
-        if (line.type === "dialog") {
-          bodyParts.push(`${line.role ?? "（未知）"}：${line.text}`);
-        } else if (line.type === "narration" && include_narration) {
-          bodyParts.push(`*${line.text}*`);
-        }
-      }
-      if (scene.choices.length > 0) {
-        bodyParts.push("\n【玩家选项】");
-        for (const c of scene.choices) {
-          bodyParts.push(`  ${c.index}. ${c.text}`);
-        }
-      }
-      return { content: [{ type: "text", text: header + bodyParts.join("\n") }] };
-    }),
-  );
-
-  server.tool(
-    "ef_search_stories",
-    [
-      "在所有剧情对话中执行正则全文搜索（跨剧情找片段）。",
-      "用于按关键词、角色名、地点、事件等查找剧情片段，如「源石」「陈千语」「塔卫二」。返回匹配的场景 key、所属任务和预览片段。",
-      "适用场景：记得某段剧情的关键词但不知在哪一章、想找某角色出场的所有片段、或要搜集某个设定/事件的所有提及时使用。拿到 key 后用 ef_read_story 读全文。若想系统浏览章节用 ef_list_story_chapters。",
-    ].join(" "),
-    {
-      pattern: z
-        .string()
-        .max(200, "搜索模式过长（上限 200 字符），请缩短后重试。")
-        .describe(
-          "正则表达式（大小写不敏感，上限 200 字符），如「源石」「陈千语」「基地」。无效正则会退化为字面子串匹配。",
-        ),
-      max_results: z
-        .number()
-        .int()
         .min(1)
-        .max(100)
-        .default(30)
-        .describe("返回结果数量上限，默认 30。"),
+        .max(64)
+        .optional()
+        .describe(
+          "上一页返回的 next；任务、路径或数据代际改变后会被拒绝，此时从首页重新开始。",
+        ),
+      guide: z
+        .boolean()
+        .default(false)
+        .describe("加入人工导读建议。只补充编排，不改变原始证据。"),
+      appendix: z
+        .boolean()
+        .default(false)
+        .describe("在末尾补上其他分支才能读到的文本和表中余项。"),
+      choices: z
+        .array(choice)
+        .max(128)
+        .default([])
+        .describe("为分支场景指定的路径。每个场景只能给 picks 或 via 之一。"),
+      lang,
     },
-    withTrackedDataTool("ef_search_stories", "story bundle", async ({ pattern, max_results }) => {
-      if (!hasStoryData()) return storyNotAvailable();
-      const results = _searchStories(pattern, max_results);
-      if (results.length === 0) {
-        return {
-          content: [{ type: "text", text: `未找到匹配「${pattern}」的剧情片段。` }],
-        };
+    withTool("ef_story", (a) => {
+      const params: StoryParams = {
+        kind: a.kind as StoryKind,
+        target: a.target,
+        cursor: a.cursor,
+        guide: a.guide,
+        appendix: a.appendix,
+        choices: a.choices as StoryChoice[],
+        lang: a.lang,
+      };
+      try {
+        const result = readStory(access, params);
+        return result.kind === "choice"
+          ? reply(result.data)
+          : replyWith(result.data, result.markdown);
+      } catch (err) {
+        if (err instanceof CursorError)
+          return failure(
+            `${err.message}。请从首页重新开始：${restart(params)}`,
+          );
+        throw err;
       }
-      const header = `# 搜索「${pattern}」（${results.length} 条匹配）\n`;
-      const body = results
-        .map(
-          (r) =>
-            `**${r.key}** | ${r.entry.mission} | ${r.entry.lineCount}行\n${r.snippet}`,
-        )
-        .join("\n\n---\n\n");
-      return { content: [{ type: "text", text: header + body }] };
     }),
+  );
+
+  server.tool(
+    "ef_timeline",
+    [
+      "查任务步骤、场景归属及其依据。",
+      "primary 按任务主路径列出步骤、直接引用（refs）和线索（candidates），并给出每个场景的打开方式；unplaced 列出未挂到主路径的资源。",
+      "candidates 只是线索，不保证触发；refs 才是任务定义中的引用。" + PAGING,
+    ].join(" "),
+    {
+      kind: z
+        .enum(["main", "invitation", "mission"])
+        .describe("与 ef_story 相同的定位方式。"),
+      target: id.describe("版本号、干员名、任务名或 ID。"),
+      section: z
+        .enum(["primary", "unplaced"])
+        .default("primary")
+        .describe("primary 为主路径步骤；unplaced 为未定位到步骤的资源。"),
+      offset,
+    },
+    withTool("ef_timeline", (a) =>
+      reply(
+        readTimeline(access, {
+          kind: a.kind as ScopeKind,
+          target: a.target,
+          section: a.section,
+          offset: a.offset,
+        }).data,
+      ),
+    ),
+  );
+
+  server.tool(
+    "ef_character",
+    [
+      "按干员名或 ID 查基本信息、档案、语音及相关任务。",
+      "basic 返回职业、稀有度、武器、声优等；archives 与 voices 返回条目及解锁条件；stories 列出提到该干员的任务和邀约范围。",
+      "stories 中的任务可能只是提到名字，不能证明出场。" + PAGING,
+    ].join(" "),
+    {
+      name: id.describe("干员名（中英文均可）或 ID，如「提弗洛斯」。"),
+      section: z
+        .enum(CHARACTER_SECTIONS)
+        .describe(
+          "basic 基本信息、archives 档案、voices 语音、stories 相关任务。",
+        ),
+      lang,
+      offset,
+    },
+    withTool("ef_character", (a) =>
+      reply(
+        characterSection(access, {
+          name: a.name,
+          section: a.section,
+          lang: a.lang,
+          offset: a.offset,
+        }),
+      ),
+    ),
   );
 }

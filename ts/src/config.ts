@@ -1,30 +1,18 @@
 /**
  * Runtime configuration for Endfield-MCP.
  *
- * Path design mirrors PRTS-MCP's config layer, adapted for the Endfield
- * data-source reality:
+ * Three independent settings groups live here:
  *
- *   - Wiki content is fetched live from endfield.wiki.gg (MediaWiki 1.43.6),
- *     not from a local sync. The WAF there requires browser-like headers,
- *     so USER_AGENT / WIKI_REFERER / WIKI_ACCEPT are first-class config.
- *
- *   - GameData is mirrored to a self-hosted release repository (text-only
- *     JSON tables, no binary assets). EF_DATA_PATH points at the on-disk
- *     location where auto-sync writes those tables. A user-set EF_DATA_PATH
- *     disables auto-sync exactly like PRTS-MCP's GAMEDATA_PATH.
- *
- * Path priority (highest → lowest):
- *   1. EF_DATA_PATH env var          — user-supplied; auto-sync DISABLED.
- *   2. /data/endfield                — Docker volume (detected via
- *                                       EF_MCP_ROOT == "/app").
- *   3. Per-user data dir             — %LOCALAPPDATA%\endfield-mcp\ (Win)
- *                                       ~/.local/share/endfield-mcp/ (Unix).
+ *   - The Wiki client. endfield.wiki.gg sits behind a WAF that rejects bare
+ *     clients, so USER_AGENT / WIKI_REFERER / WIKI_ACCEPT are first-class.
+ *   - The transport: stdio by default, stateless Streamable HTTP otherwise.
+ *   - The text snapshot store (see `StoryConfig`). Game text arrives as
+ *     verified snapshots published by the data pipeline; nothing is read
+ *     from a game installation or a mirrored bundle.
  */
 
-import { existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join, resolve } from "node:path";
 
 // ---------------------------------------------------------------------------
 // Wiki endpoint constants
@@ -56,40 +44,37 @@ export const DEFAULT_WIKI_UA =
 export const RATE_LIMIT_INTERVAL = 1.5;
 
 // ---------------------------------------------------------------------------
-// Package + bundled paths
-// ---------------------------------------------------------------------------
-
-const _PACKAGE_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
-export const BUNDLED_DATA_PATH = join(_PACKAGE_ROOT, "data", "endfield");
-
-// ---------------------------------------------------------------------------
-// GameData path resolution
+// Default directories
 // ---------------------------------------------------------------------------
 
 /** Fixed volume mount-point inside the Docker image. */
 const DOCKER_VOLUME_PATH = "/data/endfield";
 
-function resolveDefaultBasePath(env: Record<string, string | undefined>): string {
+function resolveDefaultBasePath(
+  env: Record<string, string | undefined>,
+): string {
   if (env["EF_MCP_ROOT"] === "/app") return DOCKER_VOLUME_PATH;
-
   if (process.platform === "win32") {
     return env["LOCALAPPDATA"] ?? join(homedir(), "AppData", "Local");
   }
   return env["XDG_DATA_HOME"] ?? join(homedir(), ".local", "share");
 }
 
-const DEFAULT_BASE_PATH = resolveDefaultBasePath(process.env);
-const APP_DIR = join(DEFAULT_BASE_PATH, "endfield-mcp");
+const APP_DIR = join(resolveDefaultBasePath(process.env), "endfield-mcp");
 
-export const DEFAULT_DATA_PATH = join(APP_DIR, "data");
+/** Directory the previous data system used. Nothing reads it any more. */
+export const LEGACY_DATA_PATH = join(APP_DIR, "data");
 
 /**
  * Directory of the text snapshot store when `EF_STORY_HOME` is not set. It
- * sits beside the old data directory (inside the mounted volume on Docker),
- * so nothing written there can be mistaken for a snapshot generation.
+ * sits beside the previous data directory (inside the mounted volume on
+ * Docker), so nothing written there can be mistaken for a snapshot.
  */
-export function defaultStoryHome(env: Record<string, string | undefined> = process.env): string {
-  if (env["EF_MCP_ROOT"] === "/app") return join(resolveDefaultBasePath(env), "reading");
+export function defaultStoryHome(
+  env: Record<string, string | undefined> = process.env,
+): string {
+  if (env["EF_MCP_ROOT"] === "/app")
+    return join(resolveDefaultBasePath(env), "reading");
   return join(resolveDefaultBasePath(env), "endfield-mcp", "reading");
 }
 
@@ -105,63 +90,6 @@ export function resolveTransport(): Transport {
   const raw = (process.env["EF_TRANSPORT"] ?? "stdio").toLowerCase();
   if (raw === "http" || raw === "streamable-http") return "http";
   return "stdio";
-}
-
-// ---------------------------------------------------------------------------
-// Config object
-// ---------------------------------------------------------------------------
-
-export interface Config {
-  /** Wiki API endpoint (EF_WIKI_ENDPOINT override or default). */
-  wikiEndpoint: string;
-  /** Referer header for wiki requests. */
-  wikiReferer: string;
-  /** User-Agent header for wiki requests. */
-  wikiUserAgent: string;
-  /** Sync write target for GameData (volume or user dir). */
-  dataPath: string;
-  /** Bundled read-only GameData fallback path (Docker / npm bundle). */
-  bundledDataPath: string;
-  /** True when EF_DATA_PATH was explicitly set by the user. */
-  isCustomDataPath: boolean;
-  /** Transport selected via EF_TRANSPORT. */
-  transport: Transport;
-  /** HTTP port (when transport == "http"). */
-  httpPort: number;
-  /** HTTP host (when transport == "http"). */
-  httpHost: string;
-  /** Mirror URL cascade for GitHub-style asset downloads. */
-  githubMirrors: string[];
-}
-
-export function loadConfig(): Config {
-  const isCustomDataPath = "EF_DATA_PATH" in process.env;
-  const dataPath = isCustomDataPath
-    ? process.env["EF_DATA_PATH"]!
-    : DEFAULT_DATA_PATH;
-
-  return {
-    wikiEndpoint: process.env["EF_WIKI_ENDPOINT"] ?? DEFAULT_WIKI_ENDPOINT,
-    wikiReferer: process.env["EF_WIKI_REFERER"] ?? DEFAULT_WIKI_REFERER,
-    wikiUserAgent: process.env["EF_WIKI_UA"] ?? DEFAULT_WIKI_UA,
-    dataPath,
-    bundledDataPath: BUNDLED_DATA_PATH,
-    isCustomDataPath,
-    transport: resolveTransport(),
-    httpPort: Number(process.env["PORT"] ?? 3000),
-    httpHost: process.env["HOST"] ?? "0.0.0.0",
-    githubMirrors: parseMirrors(process.env["GITHUB_MIRRORS"] ?? ""),
-  };
-}
-
-/** Parse GITHUB_MIRRORS env var into proxy base URLs (trailing slash stripped). */
-/** Parse a GITHUB_MIRRORS env string into proxy base URLs (trailing slash stripped). */
-export function parseMirrors(raw: string): string[] {
-  return raw
-    .split(",")
-    .map((m) => m.trim())
-    .filter((m) => m.length > 0)
-    .map((m) => m.replace(/\/+$/, ""));
 }
 
 // ---------------------------------------------------------------------------
@@ -186,13 +114,17 @@ export interface StoryConfig {
   githubToken: string | null;
 }
 
-function positiveNumber(raw: string, label: string): number {
+function nonNegativeNumber(raw: string, label: string): number {
   const value = Number(raw);
-  if (!Number.isFinite(value) || value < 0) throw Error(`${label} 必须是不小于 0 的数字`);
+  if (!Number.isFinite(value) || value < 0) {
+    throw Error(`${label} 必须是不小于 0 的数字`);
+  }
   return value;
 }
 
-export function loadStoryConfig(env: Record<string, string | undefined> = process.env): StoryConfig {
+export function loadStoryConfig(
+  env: Record<string, string | undefined> = process.env,
+): StoryConfig {
   const explicitDatabase = env["EF_STORY_DB"]?.trim();
   const pin = env["EF_STORY_PIN"]?.trim();
   if (pin && !/^reading-.+-r[1-9]\d*$/.test(pin)) {
@@ -202,31 +134,61 @@ export function loadStoryConfig(env: Record<string, string | undefined> = proces
     explicitDatabase: explicitDatabase ? resolve(explicitDatabase) : null,
     home: resolve(env["EF_STORY_HOME"]?.trim() || defaultStoryHome(env)),
     autoInstall: env["EF_STORY_AUTO_INSTALL"]?.trim() !== "0",
-    updateHours: env["EF_STORY_UPDATE_HOURS"] === undefined
-      ? DEFAULT_STORY_UPDATE_HOURS
-      : positiveNumber(env["EF_STORY_UPDATE_HOURS"], "EF_STORY_UPDATE_HOURS"),
+    updateHours:
+      env["EF_STORY_UPDATE_HOURS"] === undefined
+        ? DEFAULT_STORY_UPDATE_HOURS
+        : nonNegativeNumber(
+            env["EF_STORY_UPDATE_HOURS"],
+            "EF_STORY_UPDATE_HOURS",
+          ),
     pin: pin || null,
     githubToken: env["GITHUB_TOKEN"]?.trim() || null,
   };
 }
 
 // ---------------------------------------------------------------------------
-// Data-completeness probe (used by sync orchestration in v0.2+)
+// Config object
 // ---------------------------------------------------------------------------
 
-/**
- * Files that must be present for the GameData domain to be considered
- * "complete". Currently unused — sync orchestration relies on each
- * dataset's own `requiredFiles` (see datasets.ts) rather than this
- * global list. Retained as an extension point in case future cross-
- * dataset completeness probes are needed; safe to leave empty.
- */
-export const REQUIRED_DATA_FILES: readonly string[] = [];
+export interface Config {
+  /** Wiki API endpoint (EF_WIKI_ENDPOINT override or default). */
+  wikiEndpoint: string;
+  /** Referer header for wiki requests. */
+  wikiReferer: string;
+  /** User-Agent header for wiki requests. */
+  wikiUserAgent: string;
+  /** Transport selected via EF_TRANSPORT. */
+  transport: Transport;
+  /** HTTP port (when transport == http). */
+  httpPort: number;
+  /** HTTP host (when transport == http). */
+  httpHost: string;
+  /** Text snapshot store settings. */
+  story: StoryConfig;
+}
 
-export function filesComplete(root: string): boolean {
-  if (REQUIRED_DATA_FILES.length === 0) return false;
-  return REQUIRED_DATA_FILES.every((f) => {
-    const p = join(root, f);
-    return existsSync(p) && statSync(p).isFile();
-  });
+export function loadConfig(): Config {
+  return {
+    wikiEndpoint: process.env["EF_WIKI_ENDPOINT"] ?? DEFAULT_WIKI_ENDPOINT,
+    wikiReferer: process.env["EF_WIKI_REFERER"] ?? DEFAULT_WIKI_REFERER,
+    wikiUserAgent: process.env["EF_WIKI_UA"] ?? DEFAULT_WIKI_UA,
+    transport: resolveTransport(),
+    httpPort: Number(process.env["PORT"] ?? 3000),
+    httpHost: process.env["HOST"] ?? "0.0.0.0",
+    story: loadStoryConfig(),
+  };
+}
+
+/** Settings of the previous data system that this version no longer reads. */
+export const RETIRED_SETTINGS: readonly string[] = [
+  "EF_DATA_PATH",
+  "GITHUB_MIRRORS",
+  "EF_MEMORY_BUDGET_MB",
+];
+
+/** Names of retired settings that are set, so startup can say they are ignored. */
+export function retiredSettingsInUse(
+  env: Record<string, string | undefined> = process.env,
+): string[] {
+  return RETIRED_SETTINGS.filter((name) => (env[name] ?? "").trim() !== "");
 }

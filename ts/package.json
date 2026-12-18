@@ -8,16 +8,18 @@
     "endfield-mcp": "./dist/server.js"
   },
   "files": [
-    "dist/",
-    "data/"
+    "dist/"
   ],
   "scripts": {
-    "build": "tsc",
+    "build": "bun run scripts/build.ts",
     "dev": "bun run src/server.ts",
     "start": "bun run dist/server.js",
     "test": "bun test",
     "typecheck": "tsc --noEmit",
-    "prepublishOnly": "tsc"
+    "prepublishOnly": "tsc",
+    "accept:reading": "bun run scripts/reading-accept.ts",
+    "smoke:stdio": "bun run scripts/smoke-stdio.ts",
+    "smoke:http": "bun run scripts/smoke-http.ts"
   },
   "repository": {
     "type": "git",
@@ -44,11 +46,9 @@
   ],
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
-    "adm-zip": "^0.6.1",
     "zod": "^3.25.0"
   },
   "devDependencies": {
-    "@types/adm-zip": "^0.6.0",
     "@types/bun": "^1.2.0",
     "typescript": "^5.8.0"
   }
