@@ -18,6 +18,7 @@ import { bindTextStore } from "../../src/data/texts.js";
 import { bindWorldviewStore } from "../../src/data/worldview.js";
 import { ReadingAccess } from "../../src/reading/access.js";
 import { SnapshotReader } from "../../src/reading/reader.js";
+import { SEARCH_REFERENCES } from "../../src/reading/queries/search.js";
 import { readingBinding } from "../../src/reading/story.js";
 import { dialogue } from "../../src/reading/storyDialog.js";
 import { TOOL_NAMES, registerTools } from "../../src/tools/index.js";
@@ -185,7 +186,7 @@ describe("tool surface", () => {
       expect(description).toContain("referenceCount");
       expect(description).toContain("全部域的引用总数");
       expect(description).toContain("origins 只列当前 scope 内的引用");
-      expect(description).toContain("4 条");
+      expect(description).toContain(`至多 ${SEARCH_REFERENCES} 条`);
     } finally {
       await client.close();
       await server.close();
