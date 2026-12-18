@@ -23,6 +23,15 @@ interface Provenance {
   indexes: string;
 }
 
+/** Indexes of the contract DDL (§5); without one, its queries become scans. */
+const READING_INDEXES = [
+  "bykey",
+  "byscene",
+  "bymission",
+  "reverseLinks",
+  "scene",
+] as const;
+
 function parseJson(text: string, label: string): unknown {
   try {
     return JSON.parse(text);
@@ -91,6 +100,17 @@ function checkTables(db: Database, coverage: ReadingCoverage): void {
   const present = new Set(rows.map((r) => r.name));
   for (const table of READING_TABLES) {
     if (!present.has(table)) throw Error(`缺少数据表 ${table}`);
+  }
+  const indexNames = new Set(
+    db
+      .query<{ name: string }, []>(
+        "select name from sqlite_master where type='index'",
+      )
+      .all()
+      .map((r) => r.name),
+  );
+  for (const index of READING_INDEXES) {
+    if (!indexNames.has(index)) throw Error(`缺少索引 ${index}`);
   }
   for (const table of COUNTED_TABLES) {
     // Contract §9: an empty counted table means the whole content class is

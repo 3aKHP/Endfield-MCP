@@ -241,6 +241,21 @@ describe("generation store", () => {
     }
   });
 
+  test("a package whose library lost a contract index is refused", async () => {
+    const { dir, home, store } = sandbox();
+    await store.install(localPackage(copyFixture(join(dir, "a"))));
+    const before = await store.pointers();
+    buildPackage(join(dir, "noindex"), {
+      mutate: (db) => db.exec("drop index byscene"),
+    });
+    await expect(
+      store.install(localPackage(join(dir, "noindex"))),
+    ).rejects.toThrow(/缺少索引 byscene/);
+    expect(await store.pointers()).toEqual(before);
+    expect(listing(join(home, "staging"))).toEqual([]);
+    expect((await store.resolve()).info?.tag).toBe(FIXTURE_TAG);
+  });
+
   test("insufficient disk space stops the install before anything is written", async () => {
     const { dir, home } = sandbox();
     copyFixture(join(dir, "a"));
