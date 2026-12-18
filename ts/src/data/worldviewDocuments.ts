@@ -149,7 +149,7 @@ export function listItemsByGroup(firstLvId: string): LoreDocumentView[] {
  * Read a wiki entry by id, with its group name resolved.
  *
  * Returns `null` when the id is unknown. The `prtsId` cross-link is surfaced
- * verbatim so the caller can feed it to `ef_read_lore_document` for the
+ * verbatim so the caller can feed it to `ef_document` (kind `lore`) for the
  * associated lore text.
  */
 export function readWikiEntry(entryId: string): WikiEntryView | null {
@@ -212,9 +212,9 @@ export function wikiEntriesInGroup(groupId: string): string[] {
 /**
  * Reverse-lookup: which wiki entries point at a given PRTS document?
  *
- * Used by `ef_read_lore_document` to surface "this document is referenced by
- * these wiki entries". Returns entry ids only (the caller can expand them
- * via `readWikiEntry` if needed).
+ * Used by `ef_document` to surface "this document is referenced by these
+ * wiki entries". Returns entry ids only (the caller can expand them via
+ * `readWikiEntry` if needed).
  */
 export function wikiEntriesForPrts(prtsId: string): string[] {
   const raw = readWikiEntryData();
