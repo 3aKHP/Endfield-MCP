@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   readFileSync,
@@ -87,7 +88,15 @@ describe("store lock", () => {
     const old = new Date(Date.now() - 31 * 60_000);
     utimesSync(join(home, "lock"), old, old);
     const b = withLock(home, () => heldByB);
-    await until(() => ownerOf(home).token !== tokenA);
+    // The takeover renames the lock away before the successor's owner write,
+    // so the poll must tolerate a momentarily missing owner.
+    await until(() => {
+      try {
+        return ownerOf(home).token !== tokenA;
+      } catch {
+        return false;
+      }
+    });
     const tokenB = ownerOf(home).token;
     expect(tokenB).toBeTruthy();
 
@@ -172,4 +181,30 @@ describe("store lock", () => {
     expect(ownerOf(home).token).toBe("successor");
     rmSync(successor, { recursive: true, force: true });
   });
+
+  // Blocking the takeover needs directory permissions, which Windows' rename
+  // semantics ignore; the message branch stays POSIX-checked.
+  test.skipIf(process.platform === "win32")(
+    "a dead owner whose lock cannot be taken over says so",
+    async () => {
+      const home = sandbox();
+      const child = Bun.spawn([process.execPath, "-e", "process.exit(0)"]);
+      await child.exited;
+      mkdirSync(join(home, "lock"));
+      writeFileSync(
+        join(home, "lock", "owner"),
+        JSON.stringify({ pid: child.pid, at: Date.now() }),
+      );
+      // The takeover renames within `home`; a read-only home blocks that
+      // rename, so the busy path must report the ended writer, not debris.
+      chmodSync(home, 0o500);
+      try {
+        await expect(
+          withLock(home, async () => undefined, { waitMs: 300 }),
+        ).rejects.toThrow(/已经结束/);
+      } finally {
+        chmodSync(home, 0o755);
+      }
+    },
+  );
 });

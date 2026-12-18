@@ -101,6 +101,15 @@ function busyError(lock: string): LockBusyError {
       `另一个进程（pid ${owner.pid}）正在安装或更新文本快照，请稍后重试`,
     );
   }
+  if (owner) {
+    // The owner record is readable but its writer has ended, and the
+    // takeover could not rename the lock away (a foreign rename error,
+    // say). Say what is known and what to check.
+    return new LockBusyError(
+      `上一个安装文本快照的进程（pid ${owner.pid}）已经结束，但它的安装锁未能被接管。` +
+        `请确认没有其他 endfield-mcp 进程仍在运行，稍后重试；若反复出现，可手动删除锁目录后重试`,
+    );
+  }
   // Reaching here means no readable owner and the lock is younger than the
   // grace: either a writer in its first milliseconds or debris of a killed
   // one. Say what is known and when the takeover happens.
@@ -171,12 +180,16 @@ export async function withLock<T>(
       break;
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
-      if (isStale(lock)) {
-        takeover(lock);
-        continue;
-      }
       if (Date.now() >= limit) {
         throw busyError(lock);
+      }
+      if (isStale(lock)) {
+        takeover(lock);
+        // A takeover that cannot win the rename (a foreign rename error,
+        // say) must not spin: back off like a busy lock, and the limit
+        // above ends the wait with the honest busy error.
+        await Bun.sleep(POLL_MS);
+        continue;
       }
       await Bun.sleep(POLL_MS);
     }
