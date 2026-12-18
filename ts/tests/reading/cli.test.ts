@@ -20,6 +20,7 @@ import { runStoryCommand } from "../../src/reading/cli.js";
 const env = envSandbox([
   "EF_STORY_DB",
   "EF_STORY_HOME",
+  "EF_STORY_AUTO_INSTALL",
   "EF_STORY_PIN",
   "GITHUB_TOKEN",
 ]);
@@ -216,6 +217,21 @@ describe("story commands", () => {
     expect(update.json.skipped).toContainEqual({
       tag: newer,
       reason: "已锁定代际",
+    });
+  });
+
+  test("story install installs even with the automatic startup install off", async () => {
+    process.env.EF_STORY_AUTO_INSTALL = "0";
+    process.env.EF_STORY_PIN = FIXTURE_TAG;
+    const net = offlineReleases({
+      [FIXTURE_TAG]: copyFixture(join(root, "a")),
+    });
+    const r = await story(["install"], net.fetcher);
+    expect(r.code).toBe(0);
+    expect(r.json).toMatchObject({
+      state: "ready",
+      mode: "store",
+      tag: FIXTURE_TAG,
     });
   });
 

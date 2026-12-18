@@ -7,7 +7,9 @@
  * - `EF_STORY_DB` names a database file. It is opened read-only and never
  *   installed into, updated or replaced.
  * - Otherwise the generation store supplies the current generation. With none
- *   installed, a bounded first install runs unless it is switched off.
+ *   installed, a bounded first install runs unless it is switched off;
+ *   startup waits for it only briefly, and an unfinished install goes on in
+ *   the background to be bound at the next start.
  *
  * When a verified generation exists, the periodic background check may
  * install a newer one; that only moves the store's pointers. This process
@@ -28,9 +30,22 @@ const log = createLogger("ef.reading");
 
 /** Upper bound for the whole first install, download and verification included. */
 export const FIRST_INSTALL_TIMEOUT_MS = 15 * 60_000;
+/**
+ * How long startup waits for the first install before going on without a
+ * snapshot. A few seconds, well inside MCP clients' initialization timeout;
+ * the install itself keeps running in the background and the next start
+ * binds what it produced.
+ */
+export const FIRST_INSTALL_WAIT_MS = 8_000;
 /** The first background check runs soon after start, later ones every period. */
 const FIRST_CHECK_DELAY_MS = 60_000;
 const MIB = 2 ** 20;
+
+/** Told while the first install still runs in the background. */
+const FIRST_INSTALL_BACKGROUND_REASON =
+  "首次安装正在后台进行：需下载数据包（百 MB 量级，视网络状况需数分钟）并完成校验，" +
+  "本次启动暂不提供文本快照；安装完成后下次启动自动生效。" +
+  "可运行 endfield-mcp story install 等待安装完成。";
 
 export interface ReadingRuntime {
   state: "ready" | "unavailable";
@@ -54,6 +69,20 @@ export interface RuntimeOptions {
   firstCheckDelayMs?: number;
   /** Overrides the first-install bound. */
   timeoutMs?: number;
+  /**
+   * How long to wait for the first install before going on without it.
+   * Unset, the caller waits for the install — `story install` exists to
+   * wait; the server passes {@link FIRST_INSTALL_WAIT_MS} so that clients
+   * never see a blocked initialization.
+   */
+  firstInstallWaitMs?: number;
+  /**
+   * Overrides `EF_STORY_AUTO_INSTALL`, so that `story install` installs
+   * whatever the switch says: it is a person asking, not a startup.
+   */
+  autoInstall?: boolean;
+  /** How long to wait for another writer's install before giving up. */
+  lockWaitMs?: number;
   fetcher?: typeof fetch;
   freeBytes?: (path: string) => Promise<number>;
 }
@@ -189,17 +218,66 @@ function schedule(
   };
 }
 
+type FirstInstallResult =
+  | { outcome: "installed" }
+  | { outcome: "background" }
+  | { outcome: "failed"; reason: string };
+
+/**
+ * Run the first install, waiting at most `firstInstallWaitMs` for it. Past
+ * the budget the install keeps running in the background and `"background"`
+ * is returned: startup goes on without a snapshot, and the next start binds
+ * what the install produced.
+ */
+async function waitFirstInstall(
+  store: GenerationStore,
+  config: StoryConfig,
+  options: RuntimeOptions,
+): Promise<FirstInstallResult> {
+  const install = firstInstall(store, config, options);
+  const budget = options.firstInstallWaitMs;
+  if (budget === undefined) {
+    // One-shot commands exist to wait, so they keep waiting for the install.
+    try {
+      await install;
+      return { outcome: "installed" };
+    } catch (err) {
+      return { outcome: "failed", reason: describe(err) };
+    }
+  }
+  const settled = await Promise.race([
+    install.then(
+      () => true,
+      (err: unknown) => {
+        log("ERROR", `后台安装文本快照失败：${describe(err)}`);
+        return false;
+      },
+    ),
+    Bun.sleep(budget).then(() => false),
+  ]);
+  if (settled) return { outcome: "installed" };
+  // Whatever the background run ends up doing must stay logged — and its
+  // rejection must stay handled — after this function has returned.
+  void install.then(
+    () => log("INFO", "后台安装文本快照完成，重启服务后生效"),
+    () => undefined,
+  );
+  return { outcome: "background" };
+}
+
 async function fromStore(
   config: StoryConfig,
   options: RuntimeOptions,
 ): Promise<ReadingRuntime> {
   const store = new GenerationStore(config.home, {
     freeBytes: options.freeBytes,
+    lockWaitMs: options.lockWaitMs,
   });
   await store.open();
   let found = await store.resolve();
   if (!found.info) {
-    if (!config.autoInstall) {
+    const autoInstall = options.autoInstall ?? config.autoInstall;
+    if (!autoInstall) {
       return unavailable(
         "store",
         "尚未安装文本快照，且已用 EF_STORY_AUTO_INSTALL=0 关闭自动安装",
@@ -207,12 +285,19 @@ async function fromStore(
         store,
       );
     }
-    try {
-      await firstInstall(store, config, options);
-    } catch (err) {
+    const result = await waitFirstInstall(store, config, options);
+    if (result.outcome === "failed") {
       return unavailable(
         "store",
-        `自动安装文本快照失败：${describe(err)}`,
+        `自动安装文本快照失败：${result.reason}`,
+        "endfield-mcp story install",
+        store,
+      );
+    }
+    if (result.outcome === "background") {
+      return unavailable(
+        "store",
+        FIRST_INSTALL_BACKGROUND_REASON,
         "endfield-mcp story install",
         store,
       );

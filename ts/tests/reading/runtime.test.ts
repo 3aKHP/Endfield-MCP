@@ -8,6 +8,8 @@ import {
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { loadStoryConfig } from "../../src/config.js";
+import { FIRST_RELEASE } from "../../src/reading/anchor.js";
+import { READING_FILES } from "../../src/reading/contract.js";
 import {
   FIXTURE_TAG,
   buildPackage,
@@ -19,6 +21,7 @@ import {
   readPackage,
   rmTemp,
   selectedVariant,
+  sha256,
   tempDir,
 } from "./helpers.js";
 import { startReading } from "../../src/reading/runtime.js";
@@ -95,6 +98,55 @@ describe("text snapshot runtime", () => {
     expect(unanchored.reason).toMatch(/story import/);
     expect(net.calls).toEqual([]);
     expect(await new GenerationStore(home).list()).toEqual([]);
+  });
+
+  test("a slow first install does not block startup and lands on the next start", async () => {
+    const dir = copyFixture(join(root, "pkg"));
+    const saved = { ...FIRST_RELEASE };
+    // The anchor is inert in this branch; fill it so the first install really
+    // downloads, and stall the archive so the budget runs out first.
+    FIRST_RELEASE.tag = FIXTURE_TAG;
+    FIRST_RELEASE.manifestSha256 = sha256(
+      readPackage(dir)[READING_FILES.manifest]!,
+    );
+    let openGate!: () => void;
+    const gate = new Promise<void>((resolve) => (openGate = resolve));
+    const net = offlineReleases({ [FIXTURE_TAG]: dir });
+    const stalled = (async (input: string | URL | Request) => {
+      if (String(input).endsWith(READING_FILES.gzip)) await gate;
+      return net.fetcher(input);
+    }) as typeof fetch;
+    try {
+      const t0 = Date.now();
+      const runtime = await startReading(loadStoryConfig(), {
+        fetcher: stalled,
+        firstInstallWaitMs: 300,
+      });
+      expect(Date.now() - t0).toBeLessThan(5_000);
+      expect(runtime).toMatchObject({
+        state: "unavailable",
+        mode: "store",
+        retry: "endfield-mcp story install",
+      });
+      expect(runtime.reason).toMatch(/后台/);
+      expect(runtime.reason).toMatch(/story install/);
+      // Nothing partial is visible while the download is stuck.
+      const store = runtime.store!;
+      expect(await store.list()).toEqual([]);
+
+      openGate();
+      for (let i = 0; i < 250 && (await store.list()).length === 0; i++) {
+        await Bun.sleep(20);
+      }
+      expect((await store.current())?.tag).toBe(FIXTURE_TAG);
+
+      const later = await startReading(loadStoryConfig(), {
+        background: false,
+      });
+      expect(later).toMatchObject({ state: "ready", tag: FIXTURE_TAG });
+    } finally {
+      Object.assign(FIRST_RELEASE, saved);
+    }
   });
 
   test("binds the installed generation and ignores the old data directory", async () => {

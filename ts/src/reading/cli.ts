@@ -111,6 +111,10 @@ async function status(io: CliIo): Promise<number> {
 async function install(io: CliIo, run: Run): Promise<number> {
   const runtime = await startReading(loadStoryConfig(), {
     background: false,
+    // The command exists to install, so the switch does not stop it and it
+    // waits out another process's install up to its own budget.
+    autoInstall: true,
+    lockWaitMs: run.timeoutMs ?? FIRST_INSTALL_TIMEOUT_MS,
     ...run,
   });
   emit(io, {

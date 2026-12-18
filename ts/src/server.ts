@@ -25,7 +25,11 @@ import { bindWorldviewStore } from "./data/worldview.js";
 import { ReadingAccess } from "./reading/access.js";
 import { runStoryCommand } from "./reading/cli.js";
 import { SnapshotReader } from "./reading/reader.js";
-import { startReading, type ReadingRuntime } from "./reading/runtime.js";
+import {
+  FIRST_INSTALL_WAIT_MS,
+  startReading,
+  type ReadingRuntime,
+} from "./reading/runtime.js";
 import { TOOL_NAMES, registerTools } from "./tools/index.js";
 import type { HealthReport } from "./transports/http.js";
 import { runHttp } from "./transports/http.js";
@@ -112,7 +116,11 @@ async function main(): Promise<void> {
   }
 
   // One process reads one generation, chosen here and kept until it exits.
-  const runtime = await startReading(cfg.story);
+  // A first install that has not finished within the budget goes on in the
+  // background: clients must never see a blocked initialization.
+  const runtime = await startReading(cfg.story, {
+    firstInstallWaitMs: FIRST_INSTALL_WAIT_MS,
+  });
   const access = openAccess(runtime);
   if (access.status.state === "ready") {
     const status = access.status;
