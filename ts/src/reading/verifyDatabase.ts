@@ -55,19 +55,25 @@ function checkIdentity(db: Database, manifest: ReadingManifest): void {
     .query<{ user_version: number }, []>("pragma user_version")
     .get();
   if (version?.user_version !== 1) throw Error("数据库的 user_version 不是 1");
-  let check: { quick_check: string } | null | undefined;
+  let report: string[];
   try {
-    check = db
+    report = db
       .query<{ quick_check: string }, []>("pragma quick_check")
-      .get();
+      .all()
+      .map((row) => row.quick_check);
   } catch (err) {
     // A damaged library can make the pragma itself throw; keep the reason.
     throw Error(
       `数据库完整性检查（quick_check）未通过（${err instanceof Error ? err.message : String(err)}）`,
     );
   }
-  if (check?.quick_check !== "ok")
-    throw Error("数据库完整性检查（quick_check）未通过");
+  // The pragma reports page damage across several rows instead of only
+  // "ok"; every row is part of the diagnosis, so all of them go into the
+  // reason.
+  if (report.length !== 1 || report[0] !== "ok")
+    throw Error(
+      `数据库完整性检查（quick_check）未通过（${report.join("；")}）`,
+    );
 
   const ids = db.query<{ id: string }, []>("select id from snapshot").all();
   if (ids.length !== 1 || ids[0]?.id !== manifest.snapshot) {

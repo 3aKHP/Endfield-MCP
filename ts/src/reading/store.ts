@@ -69,19 +69,25 @@ const PACKAGE_FILES = [
 function quickCheck(path: string): void {
   const db = new Database(path, { readonly: true });
   try {
-    let check: { quick_check: string } | null | undefined;
+    let report: string[];
     try {
-      check = db
+      report = db
         .query<{ quick_check: string }, []>("pragma quick_check")
-        .get();
+        .all()
+        .map((row) => row.quick_check);
     } catch (err) {
       // A damaged library can make the pragma itself throw; keep the reason.
       throw Error(
         `数据库完整性检查（quick_check）未通过（${err instanceof Error ? err.message : String(err)}）`,
       );
     }
-    if (check?.quick_check !== "ok")
-      throw Error("数据库完整性检查（quick_check）未通过");
+    // The pragma reports page damage across several rows instead of only
+    // "ok"; every row is part of the diagnosis, so all of them go into the
+    // reason.
+    if (report.length !== 1 || report[0] !== "ok")
+      throw Error(
+        `数据库完整性检查（quick_check）未通过（${report.join("；")}）`,
+      );
   } finally {
     db.close();
   }

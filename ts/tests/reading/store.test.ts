@@ -9,15 +9,19 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { gunzipSync } from "node:zlib";
 import {
   FIXTURE_TAG,
   buildPackage,
   copyFixture,
   fixtureManifest,
+  readPackage,
   rmTemp,
   selectedVariant,
   tempDir,
 } from "./helpers.js";
+import { READING_FILES } from "../../src/reading/contract.js";
+import { readCoverage } from "../../src/reading/coverage.js";
 import { LockBusyError } from "../../src/reading/lock.js";
 import {
   checkDatabaseIdentity,
@@ -29,6 +33,7 @@ import {
   localPackage,
   type GenerationStore as Store,
 } from "../../src/reading/store.js";
+import { verifyDatabase } from "../../src/reading/verifyDatabase.js";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -142,6 +147,37 @@ describe("generation store", () => {
     expect(resolution.rejected[newer.info.snapshot]).toMatch(
       /malformed|quick_check/,
     );
+  });
+
+  test("a quick_check that reports instead of throwing keeps every row", async () => {
+    const { dir, store } = sandbox();
+    await store.install(localPackage(copyFixture(join(dir, "a"))));
+    buildPackage(join(dir, "b"), { selected: selectedVariant(2) });
+    const newer = await store.install(localPackage(join(dir, "b")));
+    // This page damage makes the pragma report several rows instead of
+    // throwing; the recorded reason must carry all of them, not just the
+    // first.
+    const bytes = readFileSync(newer.info.databasePath);
+    for (let i = 0; i < 32; i++) bytes[20480 + i] ^= 0xff;
+    writeFileSync(newer.info.databasePath, bytes);
+    expect(() => checkDatabaseIdentity(newer.info.databasePath)).not.toThrow();
+
+    const resolution = await store.resolve();
+    expect(resolution.info?.tag).toBe(FIXTURE_TAG);
+    const reason = resolution.rejected[newer.info.snapshot]!;
+    expect(reason).toMatch(/btreeInitPage\(\) returns error code 11/);
+    expect(reason).toMatch(/wrong # of entries in index/);
+
+    // The install-time verifier reports the same rows for the same damage.
+    const damaged = join(dir, "damaged.sqlite");
+    const pkg = copyFixture(join(dir, "pkg"));
+    const plain = gunzipSync(readPackage(pkg)[READING_FILES.gzip]!);
+    for (let i = 0; i < 32; i++) plain[20480 + i] ^= 0xff;
+    writeFileSync(damaged, plain);
+    const coverage = await readCoverage(pkg, fixtureManifest());
+    expect(() =>
+      verifyDatabase(damaged, fixtureManifest(), coverage),
+    ).toThrow(/wrong # of entries in index/);
   });
 
   test("a held lock blocks a second writer and a stale lock is taken over", async () => {
