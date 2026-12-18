@@ -28,6 +28,8 @@ import {
   type ReadingManifest,
 } from "../../src/reading/contract.js";
 import { withFsRetrySync } from "../../src/reading/fsRetry.js";
+import { install } from "../../src/reading/install.js";
+import { SnapshotReader } from "../../src/reading/reader.js";
 
 export const FIXTURE = join(import.meta.dir, "..", "fixtures", "reading");
 export const ZERO = "0".repeat(64);
@@ -113,8 +115,8 @@ export interface PackageOptions {
   selected?: string;
   revision?: number;
   res?: string;
-  /** Applied to a working copy of the fixture database. */
-  mutate?: (db: Database) => void;
+  /** Applied to a working copy of the fixture database; `snapshot` is the identity the package will carry. */
+  mutate?: (db: Database, snapshot: string) => void;
 }
 
 /**
@@ -133,7 +135,6 @@ export function buildPackage(
   );
   const db = new Database(work);
   try {
-    options.mutate?.(db);
     const selected = options.selected ?? base.inputs.selected;
     const revision = options.revision ?? base.revision;
     const snapshot = deriveSnapshot({
@@ -141,6 +142,7 @@ export function buildPackage(
       region: base.region,
       selected,
     });
+    options.mutate?.(db, snapshot);
     db.run("update snapshot set id=?", [snapshot]);
     db.run("update provenance set selected=?", [selected]);
     const counts = Object.fromEntries(
@@ -279,5 +281,28 @@ export function envSandbox(keys: string[]): {
         else process.env[k] = saved[k];
       }
     },
+  };
+}
+
+/**
+ * Build a package with the given content, install it through the production
+ * installer into a private directory and open it. Returns the reader and
+ * everything needed to clean up.
+ */
+export async function openPackage(
+  dir: string,
+  options: PackageOptions,
+): Promise<{
+  reader: SnapshotReader;
+  snapshot: string;
+  manifest: ReadingManifest;
+}> {
+  const manifest = buildPackage(join(dir, "package"), options);
+  const database = join(dir, "installed", "endfield.sqlite");
+  await install(join(dir, "package"), database);
+  return {
+    reader: SnapshotReader.open(database),
+    snapshot: manifest.snapshot,
+    manifest,
   };
 }
