@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
 import {
@@ -14,9 +14,13 @@ import {
   retireAgo,
   rmTemp,
   selectedVariant,
+  sha256,
   tempDir,
 } from "./helpers.js";
+import { FIRST_RELEASE } from "../../src/reading/anchor.js";
+import { READING_FILES } from "../../src/reading/contract.js";
 import { runStoryCommand } from "../../src/reading/cli.js";
+import { GenerationStore } from "../../src/reading/store.js";
 
 const env = envSandbox([
   "EF_STORY_DB",
@@ -251,6 +255,74 @@ describe("story commands", () => {
       mode: "store",
       tag: FIXTURE_TAG,
     });
+  });
+
+  test("story install repairs a store whose every generation is unusable", async () => {
+    await story(["import", copyFixture(join(root, "a"))]);
+    const store = new GenerationStore(home);
+    const flip = (databasePath: string) => {
+      const bytes = readFileSync(databasePath);
+      for (let i = 0; i < 32; i++) bytes[8192 + i] ^= 0xff;
+      writeFileSync(databasePath, bytes);
+    };
+    flip((await store.current())!.databasePath);
+
+    // Without an anchor the command reports the failed install, and the
+    // hinted import form does repair the store.
+    const unanchored = await story(["install"]);
+    expect(unanchored.code).toBe(1);
+    expect(String(unanchored.json.reason)).toMatch(/自动安装文本快照失败/);
+    expect(String(unanchored.json.retry)).toMatch(/story import/);
+    const second = buildPackage(join(root, "b"), {
+      selected: selectedVariant(2),
+    });
+    expect((await story(["import", join(root, "b")])).code).toBe(0);
+    expect((await story(["status"])).json).toMatchObject({
+      state: "ready",
+      current: FIXTURE_TAG,
+      previous: FIXTURE_TAG,
+    });
+
+    // With an anchor the same command re-downloads the anchored release and
+    // repairs the store by itself.
+    flip((await store.current())!.databasePath);
+    const anchoredTag = "reading-fixture_5_main_1-r1";
+    const anchored = buildPackage(join(root, "c"), {
+      selected: selectedVariant(3),
+      res: "fixture_5_main_1",
+    });
+    const saved = { ...FIRST_RELEASE };
+    FIRST_RELEASE.tag = anchoredTag;
+    FIRST_RELEASE.manifestSha256 = sha256(
+      readPackage(join(root, "c"))[READING_FILES.manifest]!,
+    );
+    try {
+      const net = offlineReleases({ [anchoredTag]: join(root, "c") });
+      const repaired = await story(["install"], net.fetcher);
+      expect(repaired.code).toBe(0);
+      expect(repaired.json).toMatchObject({
+        state: "ready",
+        mode: "store",
+        tag: anchoredTag,
+      });
+      expect(await store.pointers()).toEqual({
+        current: anchored.snapshot,
+        previous: second.snapshot,
+      });
+
+      // The unusable generation is not kept forever: once out of the
+      // pointers it retires, and a later install drops it.
+      buildPackage(join(root, "d"), { selected: selectedVariant(4) });
+      buildPackage(join(root, "e"), { selected: selectedVariant(5) });
+      await story(["import", join(root, "d")]);
+      retireAgo(home, second.snapshot);
+      await story(["import", join(root, "e")]);
+      expect(
+        existsSync(join(home, "generations", second.snapshot)),
+      ).toBe(false);
+    } finally {
+      Object.assign(FIRST_RELEASE, saved);
+    }
   });
 
   test("an explicit database is never installed into, updated or replaced", async () => {

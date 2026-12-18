@@ -363,7 +363,11 @@ async function fromStore(
     found &&
     !found.info &&
     Object.keys(found.rejected).length > 0 &&
-    (await store.list()).length > 0
+    (await store.list()).length > 0 &&
+    // An explicit `story install` is a person asking for exactly the repair
+    // this state needs, so it goes on to the anchored first install below.
+    // Startup keeps reporting instead of re-downloading on its own.
+    !options.autoInstall
   ) {
     // Generations are installed but none of them is usable (damaged past
     // its identity, say). Installing cannot fix that silently; report what
