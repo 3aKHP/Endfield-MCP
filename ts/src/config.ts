@@ -107,6 +107,14 @@ export function resolveTransport(): Transport {
 /** Interval between background checks for a newer text snapshot, in hours. */
 export const DEFAULT_STORY_UPDATE_HOURS = 24;
 
+/**
+ * Upper bound for `EF_STORY_UPDATE_HOURS`. A timer cannot be scheduled past
+ * 2^31 - 1 ms (about 596.5 h): past that, `setInterval` overflows and its
+ * callback fires immediately, turning the guarded check into a continuous
+ * release-listing poll. Larger values are clamped, `0` still means off.
+ */
+export const MAX_STORY_UPDATE_HOURS = 596;
+
 export interface StoryConfig {
   /** `EF_STORY_DB`: a database to read as-is. Never installed into or replaced. */
   explicitDatabase: string | null;
@@ -145,9 +153,12 @@ export function loadStoryConfig(
     updateHours:
       env["EF_STORY_UPDATE_HOURS"] === undefined
         ? DEFAULT_STORY_UPDATE_HOURS
-        : nonNegativeNumber(
-            env["EF_STORY_UPDATE_HOURS"],
-            "EF_STORY_UPDATE_HOURS",
+        : Math.min(
+            nonNegativeNumber(
+              env["EF_STORY_UPDATE_HOURS"],
+              "EF_STORY_UPDATE_HOURS",
+            ),
+            MAX_STORY_UPDATE_HOURS,
           ),
     pin: pin || null,
     githubToken: env["GITHUB_TOKEN"]?.trim() || null,
