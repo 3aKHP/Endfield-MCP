@@ -34,6 +34,7 @@ import { DirectoryStore, FallbackStore, type JsonStore } from "./data/stores.js"
 import { runStartupSync } from "./startupSync.js";
 import { runStdio } from "./transports/stdio.js";
 import { runHttp } from "./transports/http.js";
+import { runStoryCommand } from "./reading/cli.js";
 
 // ---------------------------------------------------------------------------
 // Logging + version
@@ -77,6 +78,11 @@ function createMcpServer(): McpServer {
 // ---------------------------------------------------------------------------
 
 async function main(): Promise<void> {
+  // `endfield-mcp story …` manages the text snapshot store; it never serves.
+  if (process.argv[2] === "story") {
+    process.exitCode = await runStoryCommand(process.argv.slice(3));
+    return;
+  }
   const cfg = loadConfig();
   bindWikiConfig(cfg);
 
