@@ -1,0 +1,123 @@
+{
+  "package": {
+    "snapshot": "e04436afdf0453fab535b92d953f2d6cbf46969389f504e308bf2bf3778d1c5c",
+    "rules": 2,
+    "res": "fixture_1_main_1",
+    "revision": 1,
+    "gzip": {
+      "bytes": 6495,
+      "sha256": "49612a27d941e1245d875e49609356ee193ab6cc4e042e69b71f9210ace982c9"
+    },
+    "database": {
+      "bytes": 241664,
+      "sha256": "dac8ff51dc6d0a11dd6d1da08586b7b429b1a2df6b00d9ebd3c521a29a876ed8"
+    },
+    "coverage": {
+      "bytes": 619,
+      "sha256": "83495faedd8040e7c41459e0eb1972e772527cb21ff5b59162ea5b05876eb39b"
+    }
+  },
+  "tools": [
+    "ef_catalog",
+    "ef_character",
+    "ef_document",
+    "ef_search",
+    "ef_story",
+    "ef_timeline",
+    "ef_wiki_page",
+    "ef_wiki_search"
+  ],
+  "catalog": {
+    "mission": {
+      "total": 3,
+      "sample": [
+        "tchar1",
+        "tmain1",
+        "tsub"
+      ]
+    },
+    "character": {
+      "total": 1,
+      "sample": [
+        "chr_0000_fixture"
+      ]
+    },
+    "chat": {
+      "total": 1,
+      "sample": [
+        "sns_tmain1_1"
+      ]
+    },
+    "main": {
+      "total": 1,
+      "sample": [
+        "1.1"
+      ]
+    },
+    "invitation": {
+      "total": 1,
+      "sample": [
+        "合成干员"
+      ]
+    }
+  },
+  "missions": {
+    "traversed": 3,
+    "rows": 21,
+    "pages": 4
+  },
+  "questions": {
+    "main": {
+      "target": "tchar1",
+      "kind": "mission",
+      "scope": "tchar1",
+      "missions": [
+        "tchar1"
+      ],
+      "rows": 3,
+      "steps": 1,
+      "pages": 1
+    },
+    "mainGuide": {
+      "rows": 3,
+      "steps": 1,
+      "pages": 1
+    },
+    "invitation": {
+      "target": "合成干员",
+      "kind": "invitation",
+      "scope": "tchar1",
+      "rows": 3,
+      "steps": 1,
+      "pages": 1,
+      "chats": []
+    }
+  },
+  "search": {
+    "literal": 3,
+    "speaker": 0,
+    "voice": 1,
+    "regex": 6
+  },
+  "timeline": {
+    "main": {
+      "rows": 1,
+      "scenes": 1
+    },
+    "invitation": {
+      "rows": 1
+    }
+  },
+  "character": {
+    "voices": 1,
+    "archives": 1,
+    "stories": 1,
+    "invitations": 1
+  },
+  "document": {
+    "scene": 1,
+    "translations": 1,
+    "lore": null,
+    "wiki": null
+  }
+}
