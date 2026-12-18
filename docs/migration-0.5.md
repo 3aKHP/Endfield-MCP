@@ -6,7 +6,7 @@
 
 1. `npm install -g endfield-mcp`（仍要求 [Bun](https://bun.sh) >= 1.2）。
 2. 首次启动会自动安装首份快照（解包后约 350 MB，装好的快照下次启动生效）；想先装好再启动客户端，运行 `endfield-mcp story install`。离线环境用 `endfield-mcp story import <数据包目录>` 导入三件套。
-3. （可选）用 `EF_STORY_PIN=reading-<资源版本>-r<修订>` 锁定代际；设置后首次安装装它，后台更新停在它、不改写下一次启动的绑定，导入其他标签会被拒绝。
+3. （可选）用 `EF_STORY_PIN=reading-<资源版本>-r<修订>` 锁定代际；设置后首次安装装它，定时后台检查整体停用（代际变更只经 `endfield-mcp story install` / `story update`），导入其他标签会被拒绝。
 4. 按下表更新客户端里的工具清单与调用参数。
 
 ## 工具映射（19 → 8）
