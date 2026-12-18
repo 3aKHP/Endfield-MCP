@@ -37,9 +37,10 @@ import type {
 } from "./types.js";
 
 // Cached languages of the dialogue text index, most recent last. One
-// language's index holds ~32k entries (~4.2M characters of text) and
-// measured ~15–20 MB of RSS on the shipped snapshot, so an unbounded cache
-// pinned ~210 MB once a client had read scenes in all 14 languages. The cap
+// language's index holds ~32k entries, whose strings total ~4M characters
+// (CN bodies only ~0.7M of those; EN runs larger), and measured ~20 MB of
+// RSS per cached language on the shipped snapshot, so an unbounded cache
+// pinned ~280 MB once a client had read scenes in all 14 languages. The cap
 // keeps the worst case at roughly two of them (~40 MB); a scene read only
 // needs the one language it was asked for.
 const TEXT_INDEX_CACHE = 2;

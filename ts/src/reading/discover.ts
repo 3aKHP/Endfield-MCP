@@ -19,9 +19,10 @@ import {
   type ScopeEntry,
 } from "./scopeCatalog.js";
 
-// The archive-actor list is one full pass over the largest table of the
-// snapshot, and it only depends on that immutable snapshot. It is memoized
-// per reader (keyed by it, released with it) and filtered per query below;
+// The archive-actor list is one full pass over `origin`, one of the
+// snapshot's largest tables, and it only depends on that immutable
+// snapshot. It is memoized per reader (keyed by it, released with it) and
+// filtered per query below;
 // keeping the SQL's `order by length(actor) desc` in the cached list and
 // filtering in order gives exactly what the per-call query returns.
 const actorsMemo = new WeakMap<ReaderContext, string[]>();
