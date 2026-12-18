@@ -143,6 +143,16 @@ async function fetchManifest(
   return { manifest, bytes };
 }
 
+/** Errnos that mean the local disk refused a write, not the network. */
+const DISK_ERRNOS = new Set([
+  "ENOSPC",
+  "EFBIG",
+  "EDQUOT",
+  "EACCES",
+  "EPERM",
+  "EIO",
+]);
+
 /**
  * Readable transfer failures: a raw fetch or filesystem error says nothing
  * about what to do next, and since the store is only ever changed after
@@ -152,7 +162,8 @@ async function fetchManifest(
 function transferFailure(err: unknown): unknown {
   const reason = err instanceof Error ? err.message : String(err);
   if (/[\u4e00-\u9fff]/.test(reason)) return err;
-  if (typeof (err as NodeJS.ErrnoException | null)?.code === "string") {
+  const code = (err as NodeJS.ErrnoException | null)?.code;
+  if (typeof code === "string" && DISK_ERRNOS.has(code)) {
     return Error(
       `写入下载的发布文件失败（${reason}）。磁盘可能已满或写入受限，已安装的文本快照不受影响`,
     );
