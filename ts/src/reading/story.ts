@@ -93,8 +93,14 @@ export function readingBinding(...parts: unknown[]): string {
     .slice(0, 24);
 }
 
-// One assembled itinerary per snapshot, reused while the same reading continues.
-const memo = new WeakMap<ReaderContext, { input: string; data: Assembled }>();
+// One assembled itinerary per snapshot, reused while the same reading
+// continues. The digest is computed with the assembly: it covers exactly
+// what the assembly depends on, and re-serializing every row of the whole
+// itinerary on each page call would cost more than the assembly itself.
+const memo = new WeakMap<
+  ReaderContext,
+  { input: string; data: Assembled; binding: string }
+>();
 
 function assembled(
   ctx: ReaderContext,
@@ -102,13 +108,18 @@ function assembled(
   choices: StoryChoice[],
   appendix: boolean,
   guide: boolean,
-): Assembled {
+): { data: Assembled; binding: string } {
   const input = JSON.stringify([scope, choices, appendix, guide]);
   const entry = memo.get(ctx);
-  if (entry && entry.input === input) return entry.data;
+  if (entry && entry.input === input) return entry;
   const data = assemble(ctx, scope, choices, appendix, guide);
-  memo.set(ctx, { input, data });
-  return data;
+  const built = {
+    input,
+    data,
+    binding: readingBinding(ctx.snapshot, data.rows),
+  };
+  memo.set(ctx, built);
+  return built;
 }
 
 /** One page of the reading. Throws {@link CursorError} for a cursor from elsewhere. */
@@ -123,8 +134,7 @@ export function readThrough(
 ): StoryPage {
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > PAGE_ROWS_MAX)
     throw Error("页长无效");
-  const data = assembled(ctx, scope, choices, appendix, guide);
-  const binding = readingBinding(ctx.snapshot, data.rows);
+  const { data, binding } = assembled(ctx, scope, choices, appendix, guide);
   const position = cursor
     ? parseCursor(cursor, ctx.snapshot)
     : { binding, offset: 0 };
