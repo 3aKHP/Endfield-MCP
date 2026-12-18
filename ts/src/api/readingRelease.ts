@@ -53,6 +53,12 @@ const API_VERSION = "2022-11-28";
 const PAGE_SIZE = 100;
 const DEFAULT_MAX_PAGES = 20;
 const METADATA_TIMEOUT_MS = 20_000;
+/**
+ * Hard cap for one metadata response body. A real page of 100 releases sits
+ * far below it; anything bigger is a hostile or broken answer and is cut
+ * unread instead of buffered.
+ */
+const LISTING_MAX_BYTES = 16 * 2 ** 20;
 const MAX_REDIRECTS = 3;
 const REDIRECTS = new Set([301, 302, 303, 307, 308]);
 const USER_AGENT = "endfield-mcp";
@@ -131,7 +137,7 @@ export async function listReleases(
       await response.body?.cancel();
       throw message;
     }
-    const items: unknown = await response.json();
+    const items: unknown = await readJsonResponse(response, LISTING_MAX_BYTES);
     if (!Array.isArray(items)) throw Error("GitHub 接口返回了无法识别的内容");
     releases.push(...items.map(normalize));
     if (items.length < PAGE_SIZE) return releases;
@@ -201,6 +207,22 @@ async function readBounded(
     throw err;
   }
   return size;
+}
+
+/** Read a JSON metadata body within a hard cap; parse trouble stays readable. */
+async function readJsonResponse(
+  response: Response,
+  maxBytes: number,
+): Promise<unknown> {
+  const parts: Uint8Array[] = [];
+  await readBounded(response, maxBytes, (chunk) => void parts.push(chunk));
+  try {
+    return JSON.parse(Buffer.concat(parts).toString("utf8"));
+  } catch {
+    throw Error(
+      "GitHub 接口返回的内容不是合法的 JSON（可能来自代理或网络门户）",
+    );
+  }
 }
 
 /** Read a small asset (a manifest or statistics file) fully into memory. */
