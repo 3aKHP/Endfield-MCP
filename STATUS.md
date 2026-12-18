@@ -6,7 +6,7 @@ _Last updated: 2026-12-19_
 
 | 实现 | 版本 | 状态 |
 |------|------|------|
-| TypeScript（Bun） | 0.5.0 | 发布准备中——文本快照首个 minor：游戏文本改由本地文本快照（`efdp-reading/v1`）供数，工具面收敛为 8 个 `ef_*` 工具，175 单测全绿 |
+| TypeScript（Bun） | 0.5.0 | 发布准备中——文本快照首个 minor：游戏文本改由本地文本快照（`efdp-reading/v1`）供数，工具面收敛为 8 个 `ef_*` 工具，208 单测全绿 |
 
 - 当前工具：8 个（6 快照 + 2 Wiki）
 - 单实现：仅 TypeScript / Bun（不搞双实现——TS 一套覆盖 stdio + HTTP）
@@ -44,7 +44,7 @@ Wiki 内容以英文为主；调用方 LLM 负责桥接到用户语言。快照�
 | 8 | `ef_wiki_page` | endfield.wiki.gg | 0.5.0 |
 
 - 19 个旧工具不保留别名；按调用任务组织的工具面决策见 [ADR-0004](docs/dev/adr/ADR-0004-tool-surface.md)。
-- `tools/list` 序列化字节数 **10,565**（实验版 5,836；差距主要为受保护的参数描述与枚举，参数 schema 约 7.2 KB 是不削弱参数指引的地板）。该度量为 ADR-0004 要求记录的指标。
+- `tools/list` 序列化字节数 **10,641**（实验版 5,836；差距主要为受保护的参数描述与枚举，参数 schema 约 7.2 KB 是不削弱参数指引的地板）。该度量为 ADR-0004 要求记录的指标。
 
 ## 仓库结构
 
@@ -75,7 +75,7 @@ Endfield-MCP/
 │   │   │   ├── stdio.ts         # StdioServerTransport 封装
 │   │   │   └── http.ts          # Stateless Streamable HTTP（`/health` 无可用快照时 503）
 │   │   └── utils/
-│   ├── tests/                   # bun:test（175 pass / 24 skip，零网络；`tests/reading/` 含门禁基线）
+│   ├── tests/                   # bun:test（208 pass / 24 skip，零网络；`tests/reading/` 含门禁基线）
 │   ├── scripts/
 │   │   ├── build.ts             # tsc emit 构建
 │   │   ├── pack-check.ts        # 打包检查：pack → 内容清单 → 干净安装 → 夹具导入与工具握手
@@ -113,8 +113,8 @@ Endfield-MCP/
 | 检查项 | 结果 |
 |--------|------|
 | `bun run typecheck` | ✅ 零错误（Bun 1.3.14） |
-| `bun test` | ✅ **175 pass / 24 skip / 0 fail**（零网络；真库腿 `EF_STORY_DB=<库> bun test` 0 fail） |
-| 验收门禁 `accept:reading`（候选三件套，零网络） | ✅ exit 0；安装 7.9 s + 检查 17.2 s，共 2167 次调用，墙钟 28.2 s。数字：591 任务 / 1983 页 / 50295 行；主线 1.1 默认 63 页/2014 行 + guide+appendix 68 页/2174 行/149 步；邀约提弗洛斯 13 页/392 行/38 步；与随仓基线比较 `failures=[] notes=[] problems=[]` |
+| `bun test` | ✅ **208 pass / 24 skip / 0 fail**（零网络；真库腿 `EF_STORY_DB=<库> bun test` 0 fail） |
+| 验收门禁 `accept:reading`（候选三件套，零网络） | ✅ exit 0；安装 9.7 s + 检查 16.3 s，共 2167 次调用，墙钟 29.2 s。数字：591 任务 / 1983 页 / 50295 行；主线 1.1 默认 63 页/2014 行 + guide+appendix 68 页/2174 行/149 步；邀约提弗洛斯 13 页/392 行/38 步；与随仓基线比较 `failures=[] notes=[] problems=[]` |
 | 打包检查 `pack-check.ts --smoke-db`（真快照腿） | ✅ exit 0（1:20.9）；tarball 182335 B（sha256 `7238f801…`，220 entries，byte-identical 复现）；安装后 bin 依次过 stdio 握手（8 工具）、smoke-fixture（24 项）、smoke-http、smoke-stdio（真库 111 次调用） |
 | 全量驱动遍历（loopback HTTP） | ✅ 6089 次调用 0 错误（墙钟 2:34）；592 范围 / 58007 行 / 2186 页遍历 0 失败；ADR-0003 对照 219/220 可检索并打开（唯一缺失 `cutscene_e0m2_2_03`，所属场景仍可解析）；150 条未知引用集合与上一轮逐条一致。延迟 p50 11.1 ms / p95 46.2 ms / max 865 ms，RSS ≈250 MiB（共享机器，仅作参考） |
 | 跨代际行为 | ✅ 运行中导入新代际不切换当前进程（重启后生效）；重启后服务新代际；旧代游标被拒并附重开参数，按参数重读首页成功；双代际共存、`previous` 指针就位、`story verify` 通过。`EF_STORY_PIN` 锁定旧代际实测有效（两个候选包同 tag，tag≠pin 的拒绝分支仅代码走读） |
@@ -140,7 +140,8 @@ Endfield-MCP/
 - 语言集合（14 码）是消费侧能力假设，打包契约不背书；安装校验按快照覆盖统计逐语言核对，不强制 14 码。
 - `/health` 在没有可用快照时返回 503（有快照 200）；systemd 不会因此重启，生产监控口径待确认。
 - 正则预算确有必要：JSC 对经典灾难回溯自带上限，但长正文被简单模式逐位重扫的线性串绕不受限——探针实测 20 万字符正文配 `a+b` 需 19.7 s。检索因此在 worker 内执行（预算 1500 ms、并发 ≤2、模式长 ≤120），单测断言超预算扫描在预算内被截断（`ts/tests/reading/regex.test.ts`）。
-- `tools/list` 10,565 字节（见工具清单一节）。
+- `tools/list` 10,641 字节（见工具清单一节）。
+- 启动对所选代际的 `quick_check` 只查库结构（当前 365 MB 快照约 0.6 s），不覆盖每一个字节：页内载荷的字节损坏启动时查不出，要等读取该页时才可能暴露。逐字节校验只有清单的 SHA-256，且它在下载与安装时计算，启动不重算。
 
 ### 发布与验证前提（待首个真实发布与实机闭环）
 
