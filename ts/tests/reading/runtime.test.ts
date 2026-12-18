@@ -125,6 +125,51 @@ describe("text snapshot runtime", () => {
     expect(await new GenerationStore(home).list()).toEqual([]);
   });
 
+  test("a first install that fails inside the budget is reported as failed", async () => {
+    const refusing = (async () => {
+      throw Error("connect ECONNREFUSED 127.0.0.1:443");
+    }) as typeof fetch;
+
+    // Without an anchor the install throws at once: nothing is running, so
+    // the failure is reported and the retry names the import form.
+    let runtime!: Awaited<ReturnType<typeof startReading>>;
+    await captureStderr(async () => {
+      runtime = await startReading(loadStoryConfig(), {
+        fetcher: refusing,
+        firstInstallWaitMs: 5_000,
+      });
+    });
+    expect(runtime.state).toBe("unavailable");
+    expect(runtime.reason).toMatch(/自动安装文本快照失败/);
+    expect(runtime.reason).toMatch(/没有内置首发文本快照锚点/);
+    expect(runtime.reason).not.toMatch(/后台/);
+    expect(runtime.retry).toBe("endfield-mcp story import <数据包目录>");
+
+    // With an anchor the fetch failure is the reason and the hint is the
+    // install command, which will really retry the download.
+    const dir = copyFixture(join(root, "pkg"));
+    const saved = { ...FIRST_RELEASE };
+    FIRST_RELEASE.tag = FIXTURE_TAG;
+    FIRST_RELEASE.manifestSha256 = sha256(
+      readPackage(dir)[READING_FILES.manifest]!,
+    );
+    try {
+      await captureStderr(async () => {
+        runtime = await startReading(loadStoryConfig(), {
+          fetcher: refusing,
+          firstInstallWaitMs: 5_000,
+        });
+      });
+      expect(runtime.state).toBe("unavailable");
+      expect(runtime.reason).toMatch(/自动安装文本快照失败/);
+      expect(runtime.reason).toMatch(/ECONNREFUSED/);
+      expect(runtime.reason).not.toMatch(/后台/);
+      expect(runtime.retry).toBe("endfield-mcp story install");
+    } finally {
+      Object.assign(FIRST_RELEASE, saved);
+    }
+  });
+
   test("a slow first install does not block startup and lands on the next start", async () => {
     const dir = copyFixture(join(root, "pkg"));
     const saved = { ...FIRST_RELEASE };

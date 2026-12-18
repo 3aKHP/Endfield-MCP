@@ -252,7 +252,9 @@ type FirstInstallResult =
  * Run the first install, waiting at most `firstInstallWaitMs` for it. Past
  * the budget the install keeps running in the background and `"background"`
  * is returned: startup goes on without a snapshot, and the next start binds
- * what the install produced.
+ * what the install produced. A failure that lands inside the budget is
+ * reported as `"failed"` instead — nothing is running, so the reason and the
+ * retry command must say so.
  */
 async function waitFirstInstall(
   store: GenerationStore,
@@ -269,11 +271,13 @@ async function waitFirstInstall(
       return { outcome: "failed", reason: describe(err) };
     }
   }
+  let failure: string | null = null;
   const settled = await Promise.race([
     install.then(
       () => true,
       (err: unknown) => {
-        log("ERROR", `后台安装文本快照失败：${describe(err)}`);
+        failure = describe(err);
+        log("ERROR", `自动安装文本快照失败：${failure}`);
         return false;
       },
     ),
@@ -283,6 +287,7 @@ async function waitFirstInstall(
   // verified by this process, so the bind below can trust it.
   if (settled)
     return { outcome: "installed", snapshot: (await install).snapshot };
+  if (failure !== null) return { outcome: "failed", reason: failure };
   // Whatever the background run ends up doing must stay logged — and its
   // rejection must stay handled — after this function has returned.
   void install.then(
@@ -396,7 +401,7 @@ async function fromStore(
       return unavailable(
         "store",
         FIRST_INSTALL_BACKGROUND_REASON,
-        "endfield-mcp story install",
+        retryHint(),
         store,
       );
     }
