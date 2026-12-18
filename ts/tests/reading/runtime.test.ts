@@ -205,7 +205,13 @@ describe("text snapshot runtime", () => {
       expect(await store.list()).toEqual([]);
 
       openGate();
-      for (let i = 0; i < 250 && (await store.list()).length === 0; i++) {
+      // The generation list fills a moment before the pointer moves, so the
+      // poll must wait for the bind, not just for the directory.
+      for (
+        let i = 0;
+        i < 250 && (await store.current())?.tag !== FIXTURE_TAG;
+        i++
+      ) {
         await Bun.sleep(20);
       }
       expect((await store.current())?.tag).toBe(FIXTURE_TAG);
