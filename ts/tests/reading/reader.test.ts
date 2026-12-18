@@ -101,9 +101,9 @@ describe("dialogue routing", () => {
         ]),
       ).status,
     ).toBe("cycle");
-    expect(() => route(tree([["a", "zz"]]))).toThrow("dangling");
+    expect(() => route(tree([["a", "zz"]]))).toThrow("不存在的节点");
     expect(() => route({ nodes: [node("a"), node("a")], edges: [] })).toThrow(
-      "duplicate",
+      "节点 ID 重复",
     );
   });
 });
@@ -217,7 +217,7 @@ describe("level evidence", () => {
     expect([...trace(flow.flows[SCRIPT]!.nodes, 1)]).toEqual([1, 2, 3]);
     expect(trace(flow.flows[SCRIPT]!.nodes, -1).size).toBe(0);
     expect(() => trace([{ id: 1, next: 9, branches: [] }], 1)).toThrow(
-      "missing action",
+      "缺少动作 9",
     );
     const paths = eventPaths(flow, "dlg_tmain1_2")[0]!;
     expect(paths.ref.action).toBe(2);

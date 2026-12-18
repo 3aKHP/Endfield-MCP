@@ -54,7 +54,7 @@ export function trace(
     const id = pending.pop()!;
     if (id === -1 || seen.has(id)) continue;
     const node = byId.get(id);
-    if (!node) throw Error(`missing action ${id}`);
+    if (!node) throw Error(`关卡脚本缺少动作 ${id}`);
     seen.add(id);
     pending.push(node.next, ...node.branches);
   }

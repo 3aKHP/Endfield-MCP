@@ -45,12 +45,16 @@ const AUXILIARY = new Set([
 
 /** Walk `graph` from its entry, following `via` at each fork in turn. */
 export function route(graph: Graph, via: string[] = []): Walk {
-  const nodes = new Map(graph.nodes.map((n) => [n.id, n]));
-  if (nodes.size !== graph.nodes.length) throw Error("duplicate node id");
+  const nodes = new Map<string, GraphNode>();
+  for (const n of graph.nodes) {
+    if (nodes.has(n.id)) throw Error(`对话图节点 ID 重复：${n.id}`);
+    nodes.set(n.id, n);
+  }
   const incoming = new Set<string>();
   const outgoing = new Map<string, Set<string>>();
   for (const [from, to] of graph.edges) {
-    if (!nodes.has(from) || !nodes.has(to)) throw Error("dangling edge");
+    if (!nodes.has(from) || !nodes.has(to))
+      throw Error(`对话图连线引用了不存在的节点：${from} → ${to}`);
     incoming.add(to);
     if (!outgoing.has(from)) outgoing.set(from, new Set());
     outgoing.get(from)!.add(to);
