@@ -1,0 +1,98 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
+import { join } from "node:path";
+import { LockBusyError, withLock } from "../../src/reading/lock.js";
+import { tempDir } from "./helpers.js";
+
+const dirs: string[] = [];
+afterEach(() => {
+  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+});
+
+function sandbox(): string {
+  const dir = tempDir("ef-lock-");
+  dirs.push(dir);
+  const home = join(dir, "home");
+  mkdirSync(home, { recursive: true });
+  return home;
+}
+
+const ownerOf = (home: string): { pid: number; token?: string } =>
+  JSON.parse(readFileSync(join(home, "lock", "owner"), "utf8"));
+
+const until = async (condition: () => boolean): Promise<void> => {
+  for (let i = 0; i < 250 && !condition(); i++) await Bun.sleep(20);
+};
+
+describe("store lock", () => {
+  test("an ownerless lock blocks while new and is taken over after the grace", async () => {
+    const home = sandbox();
+    mkdirSync(join(home, "lock"));
+
+    await expect(
+      withLock(home, async () => undefined, { waitMs: 300 }),
+    ).rejects.toBeInstanceOf(LockBusyError);
+    // No owner is readable, so the error must not claim another process.
+    await expect(
+      withLock(home, async () => undefined, { waitMs: 300 }),
+    ).rejects.toThrow(/没有属主/);
+
+    // Past the grace an ownerless lock is debris of a killed writer.
+    const old = new Date(Date.now() - 11_000);
+    utimesSync(join(home, "lock"), old, old);
+    expect(await withLock(home, async () => "ran", { waitMs: 3_000 })).toBe(
+      "ran",
+    );
+    expect(existsSync(join(home, "lock"))).toBe(false);
+  });
+
+  test("the busy error names the process that holds the lock", async () => {
+    const home = sandbox();
+    mkdirSync(join(home, "lock"));
+    writeFileSync(
+      join(home, "lock", "owner"),
+      JSON.stringify({ pid: process.pid, at: Date.now() }),
+    );
+    await expect(
+      withLock(home, async () => undefined, { waitMs: 300 }),
+    ).rejects.toThrow(new RegExp(`pid ${process.pid}`));
+  });
+
+  test("a writer that lost its lock cannot remove the new holder's", async () => {
+    const home = sandbox();
+    let releaseA!: () => void;
+    const heldByA = new Promise<void>((r) => (releaseA = r));
+    let releaseB!: () => void;
+    const heldByB = new Promise<void>((r) => (releaseB = r));
+
+    const a = withLock(home, () => heldByA);
+    await until(() => existsSync(join(home, "lock", "owner")));
+    const tokenA = ownerOf(home).token;
+
+    // The stale-takeover rule fires although A is alive: this is the
+    // liveness escape for a writer stuck far past any bounded install.
+    const old = new Date(Date.now() - 31 * 60_000);
+    utimesSync(join(home, "lock"), old, old);
+    const b = withLock(home, () => heldByB);
+    await until(() => ownerOf(home).token !== tokenA);
+    const tokenB = ownerOf(home).token;
+    expect(tokenB).toBeTruthy();
+
+    // A finishes while B holds the store: A's release must leave B's lock.
+    releaseA();
+    await a;
+    expect(existsSync(join(home, "lock"))).toBe(true);
+    expect(ownerOf(home).token).toBe(tokenB);
+
+    releaseB();
+    await b;
+    expect(existsSync(join(home, "lock"))).toBe(false);
+  });
+});
