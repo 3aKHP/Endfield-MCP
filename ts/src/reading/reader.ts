@@ -25,6 +25,7 @@ import {
   scriptFlagScenes,
 } from "./origins.js";
 import { readChat } from "./sns.js";
+import { loadChat } from "./snsChat.js";
 import type {
   ChatReading,
   LevelIndex,
@@ -204,12 +205,7 @@ export class SnapshotReader implements ReaderContext {
   }
 
   chat(id: string): SnsChat {
-    const row = this.db
-      .query<{ data: string }, [string]>("select data from sns where id=?")
-      .get(id);
-    const chat = row ? (JSON.parse(row.data) as Partial<SnsChat> | null) : null;
-    if (!chat?.nodes || !chat.start) throw Error(`未收录通讯 ${id}`);
-    return chat as SnsChat;
+    return loadChat(this.db, id);
   }
 
   readChat(id: string, picks: number[] = []): ChatReading {

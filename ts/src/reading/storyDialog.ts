@@ -11,8 +11,9 @@
 import type { ReaderContext } from "./context.js";
 import { playback } from "./dialog/playback.js";
 import { readChat } from "./sns.js";
+import { loadChat } from "./snsChat.js";
 import type { StoryChoice, StoryRow } from "./storyRow.js";
-import type { SnsChat, SnsChoice } from "./types.js";
+import type { SnsChoice } from "./types.js";
 
 export interface SceneReading {
   lines: StoryRow[];
@@ -98,15 +99,6 @@ function playTree(
   };
 }
 
-function chatOf(ctx: ReaderContext, id: string): SnsChat {
-  const row = ctx.db
-    .query<{ data: string }, [string]>("select data from sns where id=?")
-    .get(id);
-  const chat = row ? (JSON.parse(row.data) as Partial<SnsChat> | null) : null;
-  if (!chat?.nodes || !chat.start) throw Error(`未收录通讯 ${id}`);
-  return chat as SnsChat;
-}
-
 function readThread(
   ctx: ReaderContext,
   id: string,
@@ -114,7 +106,7 @@ function readThread(
 ): SceneReading {
   if (choice?.via) throw Error("SNS 请用 picks");
   const picks = [...(choice?.picks ?? [])];
-  let result = readChat(id, chatOf(ctx, id), picks);
+  let result = readChat(id, loadChat(ctx.db, id), picks);
   while (
     !choice &&
     result.status === "choose" &&
@@ -122,7 +114,7 @@ function readThread(
     picks.length < MAX_AUTO_PICKS
   ) {
     picks.push(1);
-    result = readChat(id, chatOf(ctx, id), picks);
+    result = readChat(id, loadChat(ctx.db, id), picks);
   }
   return {
     lines: result.lines.map((line): StoryRow => ({ kind: "line", ...line })),
