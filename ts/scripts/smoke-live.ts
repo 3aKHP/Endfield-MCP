@@ -4,8 +4,8 @@
  * Spawns the entry point, then drives `ef_wiki_search` and every action of
  * `ef_wiki_page` (read, sections, links in both directions, categories,
  * template) against endfield.wiki.gg, plus the argument combinations that
- * must fail at validation without any network. Verifies that the
- * browser-UA + Referer header combination actually clears the wiki.gg WAF.
+ * must fail at validation without any network. Verifies that the configured
+ * User-Agent (default: descriptive bot UA) actually clears the wiki.gg WAF.
  *
  * Run (from the package directory):
  *   bun run scripts/smoke-live.ts
@@ -63,6 +63,9 @@ try {
       command: entry,
       env: {
         EF_STORY_HOME: home,
+        // The assertions below read structuredContent, which the server only
+        // attaches when this flag is on (same as smoke-stdio.ts).
+        EF_STRUCTURED: "1",
         EF_STORY_AUTO_INSTALL: "0",
         EF_STORY_UPDATE_HOURS: "0",
       },
@@ -92,7 +95,8 @@ try {
     const read = (await call("ef_wiki_page", {
       title: page,
       action: "read",
-      section: first,
+      // MediaWiki reports section indexes as strings; the tool takes a number.
+      section: Number(first),
     })) as Data;
     assert(typeof read.page === "string" && read.page.length > 0);
   }
