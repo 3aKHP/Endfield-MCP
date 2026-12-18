@@ -70,13 +70,26 @@ export async function install(
   await mkdir(dirname(target), { recursive: true });
   const temporary = `${target}.${randomUUID()}.tmp`;
   try {
-    await pipeline(
-      createReadStream(gzip),
-      digestMeter(manifest.gzip, "压缩包"),
-      createGunzip(),
-      digestMeter(manifest.database, "数据库"),
-      createWriteStream(temporary, { flags: "wx" }),
-    );
+    try {
+      await pipeline(
+        createReadStream(gzip),
+        digestMeter(manifest.gzip, "压缩包"),
+        createGunzip(),
+        digestMeter(manifest.database, "数据库"),
+        createWriteStream(temporary, { flags: "wx" }),
+      );
+    } catch (err) {
+      // The write side surfaces bare errno strings ("EFBIG: file too
+      // large, write"); name the state and the way out. Digest and
+      // structure failures already carry readable messages and pass
+      // through unchanged.
+      if (typeof (err as NodeJS.ErrnoException | null)?.code === "string") {
+        throw Error(
+          `写入临时文件失败（${err instanceof Error ? err.message : String(err)}）。磁盘可能已满或写入受限，已安装的文本快照不受影响`,
+        );
+      }
+      throw err;
+    }
     verifyDatabase(temporary, manifest, coverage);
     await withFsRetry(() => rename(temporary, target));
     return manifest;

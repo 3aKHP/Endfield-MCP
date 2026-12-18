@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import {
+  chmodSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -17,6 +18,7 @@ import {
 } from "./helpers.js";
 import { LockBusyError } from "../../src/reading/lock.js";
 import { checkDatabaseIdentity } from "../../src/reading/generation.js";
+import { install } from "../../src/reading/install.js";
 import {
   GenerationStore,
   localPackage,
@@ -221,6 +223,22 @@ describe("generation store", () => {
     expect(await store.pointers()).toEqual(before);
     expect(listing(join(home, "staging"))).toEqual([]);
     expect((await store.resolve()).info?.tag).toBe(FIXTURE_TAG);
+  });
+
+  test("a write error names the state instead of a bare errno", async () => {
+    const { dir } = sandbox();
+    const pkg = copyFixture(join(dir, "a"));
+    // A destination that cannot be written makes the pipeline fail with a
+    // bare errno (EACCES here, EFBIG on a full disk); the message must say
+    // what to do instead.
+    mkdirSync(join(dir, "ro"), { mode: 0o500 });
+    try {
+      await expect(
+        install(pkg, join(dir, "ro", "endfield.sqlite")),
+      ).rejects.toThrow(/写入临时文件失败/);
+    } finally {
+      chmodSync(join(dir, "ro"), 0o700);
+    }
   });
 
   test("insufficient disk space stops the install before anything is written", async () => {
