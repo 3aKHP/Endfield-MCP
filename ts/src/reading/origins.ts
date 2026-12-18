@@ -72,6 +72,11 @@ export interface Profile {
   rows: ProfileRow[];
 }
 
+// A profile is a pure function of the immutable snapshot: both name
+// lookups are full-table passes, so the finished profile is memoized on the
+// database, which lives and dies with its reader.
+const profileMemo = new WeakMap<Database, Map<string, Profile>>();
+
 /**
  * Archive entries or voice lines of a character. Each entry is a title and a
  * description that share a position. The name is resolved through the
@@ -82,6 +87,22 @@ export function profile(
   name: string,
   kind: "archive" | "voice",
   lang = "CN",
+): Profile {
+  const key = JSON.stringify([name, kind, lang]);
+  let memo = profileMemo.get(db);
+  if (!memo) profileMemo.set(db, (memo = new Map()));
+  const hit = memo.get(key);
+  if (hit) return hit;
+  const found = resolveProfile(db, name, kind, lang);
+  memo.set(key, found);
+  return found;
+}
+
+function resolveProfile(
+  db: Database,
+  name: string,
+  kind: "archive" | "voice",
+  lang: string,
 ): Profile {
   const named = db
     .query<{ scene: string }, [string, string]>(

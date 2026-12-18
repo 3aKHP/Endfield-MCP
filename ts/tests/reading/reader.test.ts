@@ -822,7 +822,8 @@ describe("text and sources", () => {
   });
 
   test("profiles pair titles with text and resolve a display name to its id", () => {
-    expect(profile(r.db, "合成干员", "voice")).toMatchObject({
+    const voice = profile(r.db, "合成干员", "voice");
+    expect(voice).toMatchObject({
       matched: ["chr_0000_fixture"],
       rows: [
         {
@@ -841,5 +842,7 @@ describe("text and sources", () => {
       matched: [],
       rows: [],
     });
+    // Interleaved keys leave the memoized profile of each unchanged.
+    expect(profile(r.db, "合成干员", "voice")).toEqual(voice);
   });
 });
