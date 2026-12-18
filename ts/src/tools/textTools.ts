@@ -30,7 +30,7 @@ export function registerTextTools(
     "ef_search",
     [
       "查游戏内文本并返回可打开的来源。默认按连续原文匹配十四种语言。",
-      "scope=all 时也返回用途未知的文本（usage 为 table 或 unlinked）。同一句正文被多处使用时算一条命中，origins 保留各处引用。",
+      "scope=all 时也返回用途未知的文本（usage 为 table 或 unlinked）。同一句正文被多处使用时算一条命中：referenceCount 是全部域的引用总数，origins 只列当前 scope 内的引用（至多 4 条）。",
       `命中里的 open 读全文和多语言；origins 里的 open 直接打开所在资料。${PAGING}`,
     ].join(" "),
     {

@@ -168,6 +168,30 @@ describe("tool surface", () => {
     }
   });
 
+  test("the ef_search description tells referenceCount apart from origins", async () => {
+    const client = new Client({ name: "test-client", version: "0" });
+    const server = new McpServer({ name: "test-server", version: "0" });
+    registerTools(server, access);
+    const [clientTransport, serverTransport] =
+      InMemoryTransport.createLinkedPair();
+    await Promise.all([
+      server.connect(serverTransport),
+      client.connect(clientTransport),
+    ]);
+    try {
+      const { tools } = await client.listTools();
+      const description =
+        tools.find((t) => t.name === "ef_search")?.description ?? "";
+      expect(description).toContain("referenceCount");
+      expect(description).toContain("全部域的引用总数");
+      expect(description).toContain("origins 只列当前 scope 内的引用");
+      expect(description).toContain("4 条");
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
   test("text and structured content agree under EF_STRUCTURED=1", async () => {
     const plain = await call("ef_search", { query: "合成台词一" });
     expect(plain.isError).toBeFalsy();

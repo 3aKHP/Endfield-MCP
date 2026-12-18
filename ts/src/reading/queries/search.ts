@@ -53,10 +53,11 @@ export interface SearchHit {
   truncated: boolean;
   lang: string;
   usage: TextUsage;
-  /** How many places reference the key. */
+  /** How many places reference the key, across every domain. */
   referenceCount: number;
   /** The same body is used in more than one place. */
   reused: boolean;
+  /** References inside the requested scope, at most SEARCH_REFERENCES. */
   origins: Array<Reference & { open?: OpenTarget }>;
   /** Read the full text in every language. */
   open: OpenTarget;
