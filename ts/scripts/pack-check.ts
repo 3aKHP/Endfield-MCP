@@ -16,10 +16,11 @@
  *      `story import`, auto-install off and a temporary `EF_STORY_HOME`
  *   6. stdio handshake with the installed binary against the imported store:
  *      `initialize`, then `tools/list` with exactly the eight tools
- *   7. smoke scripts with `EF_BIN=<prefix>/bin/endfield-mcp`: smoke-http
- *      always (no-snapshot path, plus the snapshot path with `--smoke-db`),
- *      smoke-stdio only when `--smoke-db` names a snapshot database — its
- *      assertions target the sample snapshot, not the synthetic fixture
+ *   7. smoke scripts with `EF_BIN=<prefix>/bin/endfield-mcp`: smoke-fixture
+ *      always (all eight tools over the synthetic package, no snapshot and
+ *      no network), smoke-http always (no-snapshot path, plus the snapshot
+ *      path with `--smoke-db`), smoke-stdio only when `--smoke-db` names a
+ *      snapshot database — its assertions target the sample snapshot
  *   8. with `--out`, copy the checked tarball somewhere for archiving (CD)
  *
  * Network: only the npm registry, to resolve the dependencies of the
@@ -355,6 +356,11 @@ try {
   // --- 7. smoke scripts through the installed binary -----------------------
 
   const smokeEnv: Env = { ...cleanEnv(), EF_BIN: bin };
+  await runStrict(
+    "smoke-fixture",
+    ["bun", "run", "scripts/smoke-fixture.ts"],
+    { cwd: pkgDir, env: smokeEnv },
+  );
   if (smokeDb) smokeEnv.EF_STORY_DB = smokeDb;
   await runStrict(
     "smoke-http",

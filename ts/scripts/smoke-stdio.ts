@@ -4,11 +4,15 @@
  *
  * Usage (from the package directory):
  *   EF_STORY_DB=<database> bun run scripts/smoke-stdio.ts
+ *   EF_STORY_HOME=<store>  bun run scripts/smoke-stdio.ts
  *
- * `EF_BIN` names the executable under test: an installed package's bin
- * (`<prefix>/bin/endfield-mcp`) by default the freshly built `dist/server.js`.
- * Assertions are structural; snapshot-specific numbers belong to
- * `scripts/reading-accept.ts`. No network: auto-install is switched off.
+ * The snapshot comes from `EF_STORY_DB` (a database read as-is) or from
+ * `EF_STORY_HOME` (the current generation of a store, as the server itself
+ * resolves it). `EF_BIN` names the executable under test: an installed
+ * package's bin (`<prefix>/bin/endfield-mcp`) by default the freshly built
+ * `dist/server.js`. Assertions are structural; snapshot-specific numbers
+ * belong to `scripts/reading-accept.ts`. No network: auto-install and the
+ * background update check are switched off.
  */
 
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -20,8 +24,11 @@ import { join } from "node:path";
 const entry =
   process.env.EF_BIN ?? join(import.meta.dir, "..", "dist", "server.js");
 const db = process.env.EF_STORY_DB;
-if (!db) {
-  console.error("EF_STORY_DB must name a text snapshot database");
+const home = process.env.EF_STORY_HOME;
+if (!db && !home) {
+  console.error(
+    "EF_STORY_DB must name a text snapshot database, or EF_STORY_HOME a store with a current generation",
+  );
   process.exit(2);
 }
 // The entry point is executed through its shebang, so it must be executable.
@@ -56,7 +63,13 @@ try {
   await client.connect(
     new StdioClientTransport({
       command: entry,
-      env: { EF_STORY_DB: db, EF_STRUCTURED: "1", EF_STORY_AUTO_INSTALL: "0" },
+      env: {
+        ...(db ? { EF_STORY_DB: db } : {}),
+        ...(home ? { EF_STORY_HOME: home } : {}),
+        EF_STRUCTURED: "1",
+        EF_STORY_AUTO_INSTALL: "0",
+        EF_STORY_UPDATE_HOURS: "0",
+      },
     }),
   );
   const list = await client.listTools();
