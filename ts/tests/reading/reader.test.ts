@@ -455,6 +455,22 @@ describe("timeline", () => {
     expect(() => timelinePage(r, "tmain1", "primary", -1)).toThrow("分页");
     expect(() => timelinePage(r, "tmain1", "primary", 0, 101)).toThrow("分页");
   });
+
+  test("pages answer from the memoized timeline and keep the variants apart", () => {
+    // The off-path variant of this scope was built above; paging without it
+    // must not inherit its rows, and repeat calls must stay identical.
+    const page = timelinePage(r, "tmain1", "primary", 0, 50);
+    expect((page.rows as Array<{ quest: string }>).map((x) => x.quest)).toEqual([
+      "tmain1_q#1",
+      "tmain1_q#2",
+      "tmain1_q#3",
+    ]);
+    expect(page).toEqual(timelinePage(r, "tmain1", "primary", 0, 50));
+    expect(timeline(r, "tmain1", true).rows).toHaveLength(4);
+    expect(
+      (timelinePage(r, "tmain1", "primary", 0, 50).rows as unknown[]).length,
+    ).toBe(3);
+  });
 });
 
 describe("continuous reading", () => {

@@ -67,11 +67,33 @@ export function scopeMissions(ctx: ReaderContext, scope: string): Mission[] {
   );
 }
 
+// One timeline per reader and input, kept the way the reading assembly in
+// `story.ts` keeps its itinerary: the timeline is a pure function of the
+// immutable snapshot, the scope and `includeExtra`, and paging only slices
+// it, so every page of a section can reuse one build. Only scopes that
+// resolve (every mission present) are cached.
+const timelineMemo = new WeakMap<ReaderContext, Map<string, Timeline>>();
+
 /** Steps of the scope's missions and the scenes no step accounts for. */
 export function timeline(
   ctx: ReaderContext,
   scope: string,
   includeExtra = false,
+): Timeline {
+  const input = JSON.stringify([scope, includeExtra]);
+  let memo = timelineMemo.get(ctx);
+  if (!memo) timelineMemo.set(ctx, (memo = new Map()));
+  const hit = memo.get(input);
+  if (hit) return hit;
+  const built = buildTimeline(ctx, scope, includeExtra);
+  memo.set(input, built);
+  return built;
+}
+
+function buildTimeline(
+  ctx: ReaderContext,
+  scope: string,
+  includeExtra: boolean,
 ): Timeline {
   const levels = ctx.levels();
   const missions = scopeMissions(ctx, scope);
