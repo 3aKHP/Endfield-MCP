@@ -186,7 +186,8 @@ export function backgroundUpdate(
     pin: config.pin ? parseReadingTag(config.pin) : null,
     fetcher: options.fetcher,
     signal,
-  }).then((result) => {
+  }).then(async (result) => {
+    if (result.installed) await pruneAfterInstall(store, config.pin);
     if (result.installed && result.changed) {
       log(
         "WARN",
@@ -311,6 +312,25 @@ async function bindGeneration(
   return null;
 }
 
+/**
+ * Upkeep after a successful install: drop generations nothing uses any
+ * more, keeping the pinned one, the pointers and everything leased. A prune
+ * that cannot run (a concurrent writer holds the store) is left to the next
+ * install.
+ */
+export async function pruneAfterInstall(
+  store: GenerationStore,
+  pin: string | null,
+): Promise<void> {
+  try {
+    const removed = await store.pruneForPin(pin);
+    if (removed.length)
+      log("INFO", `已清理不再使用的文本快照代际 ${removed.length} 个`);
+  } catch (err) {
+    log("WARN", `清理退役的文本快照代际失败：${describe(err)}`);
+  }
+}
+
 async function fromStore(
   config: StoryConfig,
   options: RuntimeOptions,
@@ -348,6 +368,7 @@ async function fromStore(
         store,
       );
     }
+    await pruneAfterInstall(store, config.pin);
     found = await bindGeneration(store);
   }
   const info = found?.info;

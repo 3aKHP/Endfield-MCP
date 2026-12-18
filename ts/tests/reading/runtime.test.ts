@@ -20,6 +20,7 @@ import {
   fixtureManifest,
   offlineReleases,
   readPackage,
+  retireAgo,
   rmTemp,
   selectedVariant,
   sha256,
@@ -236,6 +237,41 @@ describe("text snapshot runtime", () => {
     // The generation this process still reads is not dropped.
     expect(existsSync(bound.info.databasePath)).toBe(true);
     expect(await store.prune()).toEqual([]);
+  });
+
+  test("an install prunes generations that nothing uses any more", async () => {
+    const store = new GenerationStore(home);
+    const oldest = buildPackage(join(root, "a"), {
+      selected: selectedVariant(1),
+    });
+    buildPackage(join(root, "b"), { selected: selectedVariant(2) });
+    buildPackage(join(root, "c"), {
+      selected: selectedVariant(3),
+      res: "fixture_9_main_1",
+    });
+    await store.install(localPackage(join(root, "a")));
+    await store.install(localPackage(join(root, "b")));
+    retireAgo(home, oldest.snapshot);
+    const net = offlineReleases({
+      "reading-fixture_9_main_1-r1": join(root, "c"),
+    });
+    const output = await captureStderr(async (output) => {
+      await startReading(loadStoryConfig(), {
+        background: true,
+        firstCheckDelayMs: 5,
+        fetcher: net.fetcher,
+      });
+      for (let i = 0; i < 200 && !output().includes("重启服务后生效"); i++) {
+        await Bun.sleep(20);
+      }
+    });
+    // The install that moved the pointers also dropped the stale generation.
+    expect((await store.list()).map((g) => g.tag)).toEqual([
+      "reading-fixture_9_main_1-r1",
+      FIXTURE_TAG,
+    ]);
+    expect(existsSync(join(home, "generations", oldest.snapshot))).toBe(false);
+    expect(output).toMatch(/重启服务后生效/);
   });
 
   test("with a pin the background check leaves the store alone", async () => {

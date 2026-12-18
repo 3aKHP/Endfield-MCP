@@ -11,6 +11,7 @@ import {
   fixtureManifest,
   offlineReleases,
   readPackage,
+  retireAgo,
   rmTemp,
   selectedVariant,
   tempDir,
@@ -191,6 +192,23 @@ describe("story commands", () => {
       previous: FIXTURE_TAG,
     });
     expect((await story(["verify"])).code).toBe(0);
+  });
+
+  test("a later import prunes generations that nothing uses any more", async () => {
+    const first = buildPackage(join(root, "g1"), {
+      selected: selectedVariant(1),
+    });
+    buildPackage(join(root, "g2"), { selected: selectedVariant(2) });
+    buildPackage(join(root, "g3"), { selected: selectedVariant(3) });
+    await story(["import", join(root, "g1")]);
+    await story(["import", join(root, "g2")]);
+    retireAgo(home, first.snapshot);
+    const third = await story(["import", join(root, "g3")]);
+    expect(third.code).toBe(0);
+    expect((await story(["status"])).json.generations).toHaveLength(2);
+    expect(
+      existsSync(join(home, "generations", first.snapshot)),
+    ).toBe(false);
   });
 
   test("a pin limits what may be imported or updated", async () => {

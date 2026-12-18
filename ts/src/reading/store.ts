@@ -160,6 +160,19 @@ export class GenerationStore {
     return pruneGenerations(this.home, keep, this.options);
   }
 
+  /**
+   * Prune with the generation an `EF_STORY_PIN` tag kept as well; `null`
+   * keeps nothing beyond the pointers and the live leases.
+   */
+  async pruneForPin(pin: string | null): Promise<string[]> {
+    const keep = pin
+      ? (await this.list())
+          .filter((g) => g.tag === pin)
+          .map((g) => g.snapshot)
+      : [];
+    return this.prune(keep);
+  }
+
   /** Full structural verification of one installed generation. */
   async verify(snapshot?: string): Promise<GenerationInfo> {
     const info = snapshot

@@ -211,6 +211,18 @@ export function readTextOrNull(path: string): string | null {
   }
 }
 
+/** Rewrite a generation's metadata so that it left use `hours` ago. */
+export function retireAgo(home: string, snapshot: string, hours = 25): void {
+  const path = join(home, "generations", snapshot, "meta.json");
+  const meta = JSON.parse(readFileSync(path, "utf8")) as {
+    installedAt: number;
+  };
+  writeFileSync(
+    path,
+    JSON.stringify({ ...meta, retiredAt: Date.now() - hours * 60 * 60_000 }),
+  );
+}
+
 /**
  * An in-process stand-in for the release host: lists the given packages as
  * releases and serves their files. Nothing reaches a network.
