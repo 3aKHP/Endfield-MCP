@@ -1,0 +1,264 @@
+/**
+ * Helpers for reading tests. They derive valid packages from the shared
+ * synthetic fixture, changing only identity fields, so every test stays free
+ * of game text and of the network.
+ */
+
+import { Database } from "bun:sqlite";
+import { createHash, randomUUID } from "node:crypto";
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { gunzipSync, gzipSync } from "node:zlib";
+import {
+  COUNTED_TABLES,
+  READING_FILES,
+  READING_SCHEMA,
+  deriveSnapshot,
+  type CountedTable,
+  type ReadingManifest,
+} from "../../src/reading/contract.js";
+
+export const FIXTURE = join(import.meta.dir, "..", "fixtures", "reading");
+export const ZERO = "0".repeat(64);
+export const FIXTURE_TAG = "reading-fixture_1_main_1-r1";
+
+/** Selected inputs the fixture was derived from (contract §11). */
+export const FIXTURE_SELECTED: Array<[string, string, number]> = [
+  ["775A31D1", "Data/Json/MissionRuntimeAsset/m_fixture.json", 64],
+  ["42A8FCA6", "Data/TableCfg/I18nTextTable_CN.bytes", 128],
+  ["42A8FCA6", "Data/TableCfg/CharacterTable.bytes", 96],
+  ["D6E622F7", "Data/ExtendData/Main/StringPathHash.bin", 32],
+  ["1CDDBF1F", "Data/Bundles/Windows/manifest.hgmmap", 16],
+  ["7064D8E2", "Data/Bundles/Windows/main/000000000000000000000000.ab", 256],
+  ["0CE8FA57", "Data/Bundles/Windows/initial/000000000000000000000001.ab", 128],
+];
+
+export const sha256 = (b: Buffer | string): string =>
+  createHash("sha256").update(b).digest("hex");
+export const md5 = (n: number): string =>
+  createHash("md5")
+    .update("fixture-" + n)
+    .digest("hex")
+    .toUpperCase();
+export const asset = (b: Buffer): { bytes: number; sha256: string } => ({
+  bytes: b.length,
+  sha256: sha256(b),
+});
+
+export function fixtureManifest(): ReadingManifest {
+  return JSON.parse(
+    readFileSync(join(FIXTURE, READING_FILES.manifest), "utf8"),
+  );
+}
+
+export function tempDir(prefix = "ef-reading-"): string {
+  return mkdtempSync(join(tmpdir(), prefix));
+}
+
+/** Copy the shared fixture into a fresh package directory. */
+export function copyFixture(dir: string): string {
+  mkdirSync(dir, { recursive: true });
+  for (const name of [
+    READING_FILES.manifest,
+    READING_FILES.coverage,
+    READING_FILES.gzip,
+  ]) {
+    copyFileSync(join(FIXTURE, name), join(dir, name));
+  }
+  return dir;
+}
+
+/** A selected fingerprint that differs from the fixture's by one input. */
+export function selectedVariant(n: number): string {
+  const lines = FIXTURE_SELECTED.map(([group, name, length], i) => {
+    const digest =
+      i === 0
+        ? (md5(i).slice(0, -2) + n.toString(16).padStart(2, "0")).toUpperCase()
+        : md5(i);
+    return `${group} ${name} ${digest} ${length}\n`;
+  });
+  return sha256(lines.sort().join(""));
+}
+
+export interface PackageOptions {
+  /** Selected fingerprint; defaults to the fixture's. */
+  selected?: string;
+  revision?: number;
+  res?: string;
+  /** Applied to a working copy of the fixture database. */
+  mutate?: (db: Database) => void;
+}
+
+/**
+ * Write a valid package with a generation of its own. Counts, coverage,
+ * identity and digests are recomputed, so only what `mutate` breaks can fail.
+ */
+export function buildPackage(
+  dir: string,
+  options: PackageOptions = {},
+): ReadingManifest {
+  const base = fixtureManifest();
+  const work = join(tmpdir(), `ef-reading-work-${randomUUID()}.sqlite`);
+  writeFileSync(
+    work,
+    gunzipSync(readFileSync(join(FIXTURE, READING_FILES.gzip))),
+  );
+  const db = new Database(work);
+  try {
+    options.mutate?.(db);
+    const selected = options.selected ?? base.inputs.selected;
+    const revision = options.revision ?? base.revision;
+    const snapshot = deriveSnapshot({
+      rules: base.rules,
+      region: base.region,
+      selected,
+    });
+    db.run("update snapshot set id=?", [snapshot]);
+    db.run("update provenance set selected=?", [selected]);
+    const counts = Object.fromEntries(
+      COUNTED_TABLES.map((t) => [
+        t,
+        (db.query(`select count(*) n from ${t}`).get() as { n: number }).n,
+      ]),
+    ) as Record<CountedTable, number>;
+    const locales = db
+      .query("select lang,count(*) n from words group by lang order by lang")
+      .all();
+    db.close();
+    const plain = readFileSync(work);
+    unlinkSync(work);
+    const gz = gzipSync(plain);
+    const coverage = Buffer.from(
+      JSON.stringify({
+        schema: READING_SCHEMA,
+        snapshot,
+        rules: base.rules,
+        region: base.region,
+        selected,
+        counts,
+        locales,
+        levels: { level: 1, ok: 0 },
+      }),
+    );
+    const manifest: ReadingManifest = {
+      ...base,
+      versions: { ...base.versions, res: options.res ?? base.versions.res },
+      inputs: { selected, indexes: base.inputs.indexes },
+      revision,
+      snapshot,
+      database: asset(plain),
+      gzip: asset(gz),
+      coverage: asset(coverage),
+    };
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(
+      join(dir, READING_FILES.manifest),
+      JSON.stringify(manifest, null, 2),
+    );
+    writeFileSync(join(dir, READING_FILES.coverage), coverage);
+    writeFileSync(join(dir, READING_FILES.gzip), gz);
+    return manifest;
+  } finally {
+    db.close();
+    rmSync(work, { force: true });
+  }
+}
+
+export function readPackage(dir: string): Record<string, Buffer> {
+  return Object.fromEntries(
+    [READING_FILES.manifest, READING_FILES.coverage, READING_FILES.gzip].map(
+      (name) => [name, readFileSync(join(dir, name))],
+    ),
+  );
+}
+
+/** Read a file as text, or `null` when it does not exist. */
+export function readTextOrNull(path: string): string | null {
+  try {
+    return readFileSync(path, "utf8");
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * An in-process stand-in for the release host: lists the given packages as
+ * releases and serves their files. Nothing reaches a network.
+ */
+export function offlineReleases(packages: Record<string, string> = {}): {
+  calls: string[];
+  fetcher: typeof fetch;
+} {
+  const calls: string[] = [];
+  const fetcher = (async (input: string | URL | Request) => {
+    const url = new URL(String(input));
+    calls.push(url.pathname);
+    if (url.hostname === "api.github.com") {
+      const all = Object.entries(packages).map(([tag, dir]) => ({
+        tag_name: tag,
+        draft: false,
+        prerelease: false,
+        assets: Object.entries(readPackage(dir)).map(([name, bytes]) => ({
+          name,
+          size: bytes.length,
+          browser_download_url: `https://github.example/r/releases/download/${encodeURIComponent(tag)}/${name}`,
+        })),
+      }));
+      return new Response(JSON.stringify(all));
+    }
+    const parts = url.pathname.split("/");
+    const dir = packages[decodeURIComponent(parts.at(-2)!)];
+    const file = dir ? readPackage(dir)[parts.at(-1)!] : undefined;
+    return file ? new Response(file) : new Response("missing", { status: 404 });
+  }) as typeof fetch;
+  return { calls, fetcher };
+}
+
+/** Run `run` while collecting everything the process writes to stderr. */
+export async function captureStderr(
+  run: (output: () => string) => Promise<void>,
+): Promise<string> {
+  const lines: string[] = [];
+  const original = process.stderr.write.bind(process.stderr);
+  process.stderr.write = ((chunk: string | Uint8Array) => {
+    lines.push(String(chunk));
+    return true;
+  }) as typeof process.stderr.write;
+  try {
+    await run(() => lines.join(""));
+  } finally {
+    process.stderr.write = original;
+  }
+  return lines.join("");
+}
+
+/** Swap the given environment variables for the duration of a test file. */
+export function envSandbox(keys: string[]): {
+  beforeEach(): void;
+  afterEach(): void;
+} {
+  const saved: Record<string, string | undefined> = {};
+  return {
+    beforeEach() {
+      for (const k of keys) {
+        saved[k] = process.env[k];
+        delete process.env[k];
+      }
+    },
+    afterEach() {
+      for (const k of keys) {
+        if (saved[k] === undefined) delete process.env[k];
+        else process.env[k] = saved[k];
+      }
+    },
+  };
+}
