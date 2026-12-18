@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
 import {
   chmodSync,
   mkdirSync,
@@ -12,12 +13,16 @@ import {
   FIXTURE_TAG,
   buildPackage,
   copyFixture,
+  fixtureManifest,
   rmTemp,
   selectedVariant,
   tempDir,
 } from "./helpers.js";
 import { LockBusyError } from "../../src/reading/lock.js";
-import { checkDatabaseIdentity } from "../../src/reading/generation.js";
+import {
+  checkDatabaseIdentity,
+  inspectDatabase,
+} from "../../src/reading/generation.js";
 import { install } from "../../src/reading/install.js";
 import {
   GenerationStore,
@@ -254,6 +259,19 @@ describe("generation store", () => {
     expect(await store.pointers()).toEqual(before);
     expect(listing(join(home, "staging"))).toEqual([]);
     expect((await store.resolve()).info?.tag).toBe(FIXTURE_TAG);
+  });
+
+  test("the explicit-database path refuses a library that lost an index", async () => {
+    const { dir } = sandbox();
+    const dest = join(dir, "explicit", "endfield.sqlite");
+    await install(copyFixture(join(dir, "a")), dest);
+    expect(inspectDatabase(dest).snapshot).toBe(
+      fixtureManifest().snapshot,
+    );
+    const db = new Database(dest);
+    db.exec("drop index reverseLinks");
+    db.close();
+    expect(() => inspectDatabase(dest)).toThrow(/缺少索引 reverseLinks/);
   });
 
   test("insufficient disk space stops the install before anything is written", async () => {

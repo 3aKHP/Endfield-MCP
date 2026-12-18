@@ -24,7 +24,7 @@ interface Provenance {
 }
 
 /** Indexes of the contract DDL (§5); without one, its queries become scans. */
-const READING_INDEXES = [
+export const READING_INDEXES = [
   "bykey",
   "byscene",
   "bymission",
