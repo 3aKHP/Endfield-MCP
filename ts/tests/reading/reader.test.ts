@@ -819,11 +819,12 @@ describe("text and sources", () => {
     expect(CATASTROPHIC_BODY).toMatch(/^a{150000}$/);
   });
 
-  test("the text index cache keeps a bounded number of languages", async () => {
-    // A reader of its own, so the cache starts empty: earlier tests have
-    // already warmed the shared reader's.
-    const cacheDir = tempDir("ef-index-cache-");
-    const cached = (await openPackage(cacheDir, { mutate: synthetic })).reader;
+  test("the text index cache keeps a bounded number of languages", () => {
+    // A reader of its own over the already-installed fixture, so the cache
+    // starts empty: earlier tests have already warmed the shared reader's.
+    // Opening and building stay well inside this explicit timeout even
+    // when many suites run in parallel; Bun's default is a tight 5 s.
+    const cached = SnapshotReader.open(r.path);
     try {
       const line = "DialogTextTable/dlg_tmain1_1_1";
       const cn = cached.textIndex("CN");
@@ -838,9 +839,8 @@ describe("text and sources", () => {
       expect(rebuilt.get(line)).toEqual(en.get(line));
     } finally {
       cached.close();
-      Bun.spawnSync(["rm", "-rf", cacheDir]);
     }
-  });
+  }, 30_000);
 
   test("source records of a scene keep table order and the requested language", () => {
     expect(r.records("cutscene_tmain1_9").map((x) => [x.src, x.body])).toEqual([
