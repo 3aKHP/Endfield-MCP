@@ -13,7 +13,7 @@ versioning follows [Semantic Versioning](https://semver.org/).
   `ef_wiki_search`, `ef_wiki_page`. Old tool names, parameters, return shapes
   and cursors are not kept as aliases. The per-tool mapping is listed in the
   migration table in `README.md`; the tool-surface rationale and the recorded
-  `tools/list` size (10,565 bytes) are in
+  `tools/list` size (10,641 bytes) are in
   `docs/dev/adr/ADR-0004-tool-surface.md`.
 - **Game text now comes from an installed text snapshot, not synced bundles.**
   The mirror-synced zip assets (`endfield-tables.zip`, `endfield-story-CN.zip`,
@@ -36,10 +36,12 @@ versioning follows [Semantic Versioning](https://semver.org/).
   interrupted install never touches the generation in use. The generation a
   process starts on is integrity-checked (`quick_check`, ~0.6 s on the current
   365 MB snapshot) and a damaged one is skipped in favor of the previous one.
-  Writes are serialized by a single-writer lock with stale-lock takeover, and
-  retired generations are pruned automatically after an install or update,
-  keeping the current, the previous usable, the pinned and the in-use
-  generations.
+  Writes are serialized by a single-writer lock with stale-lock takeover: a
+  lock left without an owner record is taken over after a 10 s grace, the
+  owner record carries a random token, and a writer whose lock was taken over
+  cannot delete the new holder's lock. Retired generations are pruned
+  automatically after an install or update, keeping the current, the previous
+  usable, the pinned and the in-use generations.
 - **`endfield-mcp story` commands.** `status`, `install`, `update`,
   `import <dir>` and `verify` install, inspect and re-verify snapshots; each
   prints one JSON report to stdout, diagnostics go to stderr, and the server
@@ -55,20 +57,24 @@ versioning follows [Semantic Versioning](https://semver.org/).
   `reading-<resource version>-r<N>` series by resource version and numeric
   revision only — never by publish time or the Latest flag, and only forward.
   `EF_STORY_PIN` stays on one generation: imports of any other tag are
-  refused, updates stop at the pinned tag, background updates never change
-  what the next start binds, and pruning never drops the pinned generation.
-- **New settings.** `EF_STORY_DB` (read one database as-is; never installed
-  into), `EF_STORY_HOME` (relocate the store), `EF_STORY_AUTO_INSTALL=0`
+  refused, updates stop at the pinned tag, the scheduled background check is
+  skipped entirely under a pin (the pin is applied by `story install` and
+  `story update`), and pruning never drops the pinned generation.
+- **New settings.** `EF_STORY_DB` (read one database as-is; its tables and
+  contract indexes are checked before use, and it is never installed into),
+  `EF_STORY_HOME` (relocate the store), `EF_STORY_AUTO_INSTALL=0`
   (disable the bounded first install), `EF_STORY_UPDATE_HOURS` (period of the
-  background check, `0` switches it off), `EF_STORY_PIN` (release tag to
-  stay on).
+  background check, `0` switches it off, capped at 596), `EF_STORY_PIN`
+  (release tag to stay on).
 - **Offline acceptance gate** (`cd ts && bun run accept:reading -- <package
   dir>`): installs a candidate through the real installer into a temporary
   store, walks every mission to its last page, runs two real reading questions
   and per-domain representative queries, then compares counts, identifiers and
   digests against the committed baseline (`ts/tests/reading/baseline.json`).
   Zero network; exit codes 0 (pass) / 1 (check or comparison failure) / 2
-  (usage).
+  (usage). The comparison always runs unless `--no-baseline` is given — and
+  that flag is the only way to skip it: a missing, unreadable or malformed
+  baseline fails the gate with exit 1 before anything is installed.
 
 ### Changed
 
@@ -83,6 +89,11 @@ versioning follows [Semantic Versioning](https://semver.org/).
 - **`/health` returns 503 while no usable snapshot is bound** (200 once one
   is). HTTP deployments that monitor `/health` should expect this during
   first setup.
+- **Reading answers are served through per-reader caches** (the archive actor
+  list, character profiles, the reading digest and the timeline assembly),
+  and the per-language text index is an LRU capped at two languages
+  (~15–20 MB each), so reading many languages no longer grows memory without
+  bound.
 - **The release pipeline publishes exactly the checked tarball.**
   `scripts/pack-check.ts` rebuilds `dist/` from empty, `npm pack`s once,
   asserts the content list, exec bit and shebang, installs the tarball into a
@@ -119,6 +130,13 @@ versioning follows [Semantic Versioning](https://semver.org/).
   generation is no longer served as healthy (startup `quick_check`, fallback
   to the previous generation), and an ownerless stale lock no longer blocks
   every install for the full 30-minute stale window (short-grace takeover).
+- **Readable failures on broken transfers and hostile pages.** An interrupted
+  download and a full disk now answer with a Chinese message that states the
+  installed snapshots are untouched; the release listing body is read with a
+  16 MiB cap and a non-JSON answer is reported as a readable Chinese error
+  instead of a raw `SyntaxError`; a challenge page served as HTTP 200
+  produces the same readable error; and the structural errors inside the
+  dialogue graph and level scripts are Chinese now.
 
 ### Known issues
 
@@ -126,6 +144,10 @@ versioning follows [Semantic Versioning](https://semver.org/).
   upstream `reading-` release exists yet, so automatic first install stays off
   by design — import a trusted package with
   `endfield-mcp story import <package dir>`.
+- The startup integrity check is `pragma quick_check`, a structural check
+  (~0.6 s on the current 365 MB snapshot): byte changes inside a page's
+  payload are not detected at startup. The only per-byte check is the
+  manifest's SHA-256, computed at download and install time, not at startup.
 - The scheduled background update has never run against a real upstream
   release (discovery → download → install is covered by offline tests only),
   and the CD chain (real tag push → npm → GitHub Release) can only be
