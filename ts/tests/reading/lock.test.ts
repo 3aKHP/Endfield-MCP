@@ -3,7 +3,9 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  renameSync,
   rmSync,
+  statSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
@@ -98,5 +100,76 @@ describe("store lock", () => {
     releaseB();
     await b;
     expect(existsSync(join(home, "lock"))).toBe(false);
+  });
+
+  test("a fresh heartbeat keeps a held lock past the age limit", async () => {
+    const home = sandbox();
+    let releaseA!: () => void;
+    const heldByA = new Promise<void>((r) => (releaseA = r));
+    const a = withLock(home, () => heldByA, { beatMs: 50 });
+    await until(() => existsSync(join(home, "lock", "beat")));
+
+    // The directory alone reads as 31 minutes old; the beat that keeps being
+    // rewritten inside it decides the lock's age instead.
+    const old = new Date(Date.now() - 31 * 60_000);
+    utimesSync(join(home, "lock"), old, old);
+    await expect(
+      withLock(home, async () => undefined, { waitMs: 0 }),
+    ).rejects.toThrow(new RegExp(`pid ${process.pid}`));
+
+    releaseA();
+    await a;
+  });
+
+  test("a lock whose heartbeat has stopped is taken over", async () => {
+    const home = sandbox();
+    let releaseA!: () => void;
+    const heldByA = new Promise<void>((r) => (releaseA = r));
+    // A writer stuck in a phase that cannot beat (a long synchronous verify,
+    // say): its last refresh ages past the limit and the lock is taken.
+    const a = withLock(home, () => heldByA, { beatMs: 10 * 60_000 });
+    await until(() => existsSync(join(home, "lock", "owner")));
+    writeFileSync(join(home, "lock", "beat"), String(Date.now()));
+    const stale = new Date(Date.now() - 31 * 60_000);
+    utimesSync(join(home, "lock"), stale, stale);
+    utimesSync(join(home, "lock", "beat"), stale, stale);
+
+    expect(await withLock(home, async () => "ran", { waitMs: 3_000 })).toBe(
+      "ran",
+    );
+    releaseA();
+    await a;
+    expect(existsSync(join(home, "lock"))).toBe(false);
+  });
+
+  test("the heartbeat beats while the writer runs and stops once taken over", async () => {
+    const home = sandbox();
+    let releaseA!: () => void;
+    const heldByA = new Promise<void>((r) => (releaseA = r));
+    const a = withLock(home, () => heldByA, { beatMs: 20 });
+    await until(() => existsSync(join(home, "lock", "beat")));
+    const first = statSync(join(home, "lock", "beat")).mtimeMs;
+    await until(() => statSync(join(home, "lock", "beat")).mtimeMs > first);
+    expect(statSync(join(home, "lock", "beat")).mtimeMs).toBeGreaterThan(first);
+
+    // What a stale-taking writer does: rename the lock away and create the
+    // successor's own directory with a different token.
+    const successor = join(home, "lock");
+    renameSync(successor, `${successor}.taken`);
+    rmSync(`${successor}.taken`, { recursive: true, force: true });
+    mkdirSync(successor);
+    writeFileSync(
+      join(successor, "owner"),
+      JSON.stringify({ pid: process.pid, at: Date.now(), token: "successor" }),
+    );
+
+    // A notices within one of its intervals: no beat of its own may land in
+    // the successor's directory, and its release must leave the lock alone.
+    await Bun.sleep(120);
+    expect(existsSync(join(successor, "beat"))).toBe(false);
+    releaseA();
+    await a;
+    expect(ownerOf(home).token).toBe("successor");
+    rmSync(successor, { recursive: true, force: true });
   });
 });

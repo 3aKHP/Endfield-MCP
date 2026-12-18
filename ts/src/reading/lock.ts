@@ -3,14 +3,17 @@
  *
  * The lock is a directory created with an atomic `mkdir`, holding an `owner`
  * file written within milliseconds of taking it: the writer's pid and a
- * random token. A lock whose owner process is gone is stale; so is one older
- * than any bounded install can take, and one that never received an owner at
- * all once a short grace has passed (what a kill between `mkdir` and the
- * owner write leaves behind). Taking over is itself atomic (a rename) and
- * re-checked, so two processes that notice the same stale lock cannot both
- * end up holding the store; a release removes the lock only while it still
- * holds the writer's own token, so a writer that was taken over cannot
- * remove its successor's lock.
+ * random token. While it runs, the holder refreshes the lock by rewriting a
+ * `beat` file every few minutes, so a slow but live install never loses it.
+ * A lock is stale when nothing has refreshed it for far longer than any
+ * install a command may legitimately take (a dead, hung or rebooted-away
+ * writer), when its owner process is gone, or when it never received an
+ * owner at all once a short grace has passed (what a kill between `mkdir`
+ * and the owner write leaves behind). Taking over is itself atomic (a
+ * rename) and re-checked, so two processes that notice the same stale lock
+ * cannot both end up holding the store; a release removes the lock only
+ * while it still holds the writer's own token, so a writer that was taken
+ * over cannot remove its successor's lock.
  */
 
 import {
@@ -26,7 +29,15 @@ import { join } from "node:path";
 import { processAlive } from "../utils/process.js";
 import { withFsRetrySync } from "./fsRetry.js";
 
-/** No bounded install may run longer than this; an older lock is stale. */
+/** How often a live holder refreshes the lock while its install runs. */
+export const LOCK_HEARTBEAT_MS = 5 * 60_000;
+/**
+ * A lock is stale when nothing has refreshed it for this long: the holder
+ * beats every {@link LOCK_HEARTBEAT_MS}, so half an hour of silence means a
+ * dead, hung or rebooted-away writer. `story install --timeout` accepts
+ * longer than this; the heartbeat, not this limit, is what keeps a
+ * legitimate slow install in possession of its lock.
+ */
 export const LOCK_STALE_AFTER_MS = 30 * 60_000;
 /**
  * A lock without a readable owner gets this long to receive one. A live
@@ -56,13 +67,24 @@ function readOwner(lock: string): Owner | null {
   }
 }
 
-function isStale(lock: string): boolean {
-  let age: number;
+/** Milliseconds since the lock was last refreshed, or null when it is gone. */
+function lockAge(lock: string): number | null {
   try {
-    age = Date.now() - statSync(lock).mtimeMs;
+    let latest = statSync(lock).mtimeMs;
+    try {
+      latest = Math.max(latest, statSync(join(lock, "beat")).mtimeMs);
+    } catch {
+      // No beat yet: the directory's own mtime decides.
+    }
+    return Date.now() - latest;
   } catch {
-    return false; // removed meanwhile: simply retry
+    return null; // removed meanwhile: simply retry
   }
+}
+
+function isStale(lock: string): boolean {
+  const age = lockAge(lock);
+  if (age === null) return false;
   if (age > LOCK_STALE_AFTER_MS) return true;
   const owner = readOwner(lock);
   if (owner) return !processAlive(owner.pid);
@@ -96,6 +118,34 @@ function busyError(lock: string): LockBusyError {
 }
 
 /**
+ * Refresh the lock while its holder runs, so a slow but live install never
+ * reads as stale. Stops as soon as the lock no longer carries this writer's
+ * token: it was taken over, and refreshing the successor's directory would
+ * only keep its lock alive.
+ */
+function startHeartbeat(
+  lock: string,
+  token: string,
+  beatMs: number,
+): ReturnType<typeof setInterval> | null {
+  if (beatMs <= 0) return null;
+  const beat: ReturnType<typeof setInterval> = setInterval(() => {
+    if (readOwner(lock)?.token !== token) {
+      clearInterval(beat);
+      return;
+    }
+    try {
+      writeFileSync(join(lock, "beat"), String(Date.now()));
+    } catch {
+      // The staleness rules age the lock out when the refresh keeps
+      // failing; a failed beat must never crash the writer.
+    }
+  }, beatMs);
+  beat.unref?.();
+  return beat;
+}
+
+/**
  * Run `run` while holding the store lock. Throws {@link LockBusyError} when
  * another live writer holds it for longer than `waitMs`. The lock is always
  * released afterwards, including when `run` fails.
@@ -103,7 +153,7 @@ function busyError(lock: string): LockBusyError {
 export async function withLock<T>(
   home: string,
   run: () => Promise<T>,
-  options: { waitMs?: number } = {},
+  options: { waitMs?: number; beatMs?: number } = {},
 ): Promise<T> {
   const lock = join(home, "lock");
   const limit = Date.now() + (options.waitMs ?? DEFAULT_WAIT_MS);
@@ -135,9 +185,11 @@ export async function withLock<T>(
     rmSync(lock, { recursive: true, force: true });
     throw err;
   }
+  const beat = startHeartbeat(lock, token, options.beatMs ?? LOCK_HEARTBEAT_MS);
   try {
     return await run();
   } finally {
+    if (beat) clearInterval(beat);
     release(lock, token);
   }
 }
