@@ -55,9 +55,17 @@ function checkIdentity(db: Database, manifest: ReadingManifest): void {
     .query<{ user_version: number }, []>("pragma user_version")
     .get();
   if (version?.user_version !== 1) throw Error("数据库的 user_version 不是 1");
-  const check = db
-    .query<{ quick_check: string }, []>("pragma quick_check")
-    .get();
+  let check: { quick_check: string } | null | undefined;
+  try {
+    check = db
+      .query<{ quick_check: string }, []>("pragma quick_check")
+      .get();
+  } catch (err) {
+    // A damaged library can make the pragma itself throw; keep the reason.
+    throw Error(
+      `数据库完整性检查（quick_check）未通过（${err instanceof Error ? err.message : String(err)}）`,
+    );
+  }
   if (check?.quick_check !== "ok")
     throw Error("数据库完整性检查（quick_check）未通过");
 
