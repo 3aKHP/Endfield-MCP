@@ -3,8 +3,10 @@
  *
  * Three independent settings groups live here:
  *
- *   - The Wiki client. endfield.wiki.gg sits behind a WAF that rejects bare
- *     clients, so USER_AGENT / WIKI_REFERER / WIKI_ACCEPT are first-class.
+ *   - The Wiki client. endfield.wiki.gg sits behind a WAF whose rules have
+ *     shifted over time, so USER_AGENT / WIKI_REFERER / WIKI_ACCEPT are
+ *     first-class. As of 2026-12 a descriptive bot User-Agent passes while
+ *     a browser-like one is served a JavaScript challenge (HTTP 403).
  *   - The transport: stdio by default, stateless Streamable HTTP otherwise.
  *   - The text snapshot store (see `StoryConfig`). Game text arrives as
  *     verified snapshots published by the data pipeline; nothing is read
@@ -14,31 +16,37 @@
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 
+import pkg from "../package.json" with { type: "json" };
+
 // ---------------------------------------------------------------------------
 // Wiki endpoint constants
 // ---------------------------------------------------------------------------
 
 /**
  * Default MediaWiki API endpoint for the Endfield Talos Wiki.
- * endfield.wiki.gg runs MediaWiki 1.43.6; its WAF blocks bare/curl-like
- * User-Agents, so requests must carry a browser UA + Referer (see
+ * endfield.wiki.gg runs MediaWiki 1.43.6 behind a WAF; header requirements
+ * are set by that WAF and have changed over time (see DEFAULT_WIKI_UA and
  * endfieldWiki.ts).
  */
 export const DEFAULT_WIKI_ENDPOINT = "https://endfield.wiki.gg/api.php";
 
 /**
- * Referer sent with every wiki request. wiki.gg's WAF keyed on this during
- * probing — without it, api.php returns the "Blocked - wiki.gg" stub.
+ * Referer sent with every wiki request. Earlier probing suggested the WAF
+ * keyed on it; as of 2026-12 it makes no measurable difference either way.
+ * Kept configurable and on by default because it is harmless and deployers
+ * may still need it (EF_WIKI_REFERER).
  */
 export const DEFAULT_WIKI_REFERER = "https://endfield.wiki.gg/";
 
 /**
- * Browser-style User-Agent. The WAF rejects the short bot UA we use for
- * GitHub; a realistic Chrome UA passes cleanly. Configurable via EF_WIKI_UA.
+ * Descriptive bot User-Agent: `<product>/<version> (+<project URL>)`, with
+ * the version coming from package.json — the same single source of version
+ * the server identity uses. The wiki WAF's rules have changed over time;
+ * as of 2026-12 a browser-like User-Agent (the old default here) is answered
+ * with an HTTP 403 JavaScript challenge on every api.php action, while a
+ * descriptive bot UA passes. Override per deployment via EF_WIKI_UA.
  */
-export const DEFAULT_WIKI_UA =
-  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
-  "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
+export const DEFAULT_WIKI_UA = `endfield-mcp/${pkg.version} (+https://github.com/3aKHP/EndField-MCP)`;
 
 /** Minimum seconds between wiki API requests (politeness, not WAF-driven). */
 export const RATE_LIMIT_INTERVAL = 1.5;

@@ -2,9 +2,9 @@
  * Endfield wiki client tests (mocked fetch).
  *
  * Two critical things to verify without hitting the network:
- *   1. Every request carries the WAF-bypass headers (browser UA + Referer
- *      + Accept: application/json). If these regress, every real call
- *      starts returning the wiki.gg "Blocked" stub.
+ *   1. Every request carries the configured User-Agent plus Referer +
+ *      Accept: application/json. If the UA header regresses, the WAF
+ *      answers every real call with an HTTP 403 challenge.
  *   2. The MediaWiki response shapes parse correctly into our typed
  *      result objects.
  *
@@ -93,7 +93,7 @@ afterEach(() => {
 });
 
 describe("wiki client WAF headers", () => {
-  it("searchWiki sends browser UA + Referer + Accept", async () => {
+  it("searchWiki sends the configured UA + Referer + Accept", async () => {
     globalThis.fetch = mockFetchJson({
       query: { searchinfo: { totalhits: 0 }, search: [] },
     });

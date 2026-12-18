@@ -53,10 +53,11 @@ describe("loadConfig defaults", () => {
     expect(cfg.wikiEndpoint).toBe("https://endfield.wiki.gg/api.php");
   });
 
-  it("uses a browser-style default User-Agent (WAF requirement)", () => {
+  it("uses a descriptive bot default User-Agent with the project URL", () => {
     const cfg = loadConfig();
-    expect(cfg.wikiUserAgent).toContain("Mozilla");
-    expect(cfg.wikiUserAgent.length).toBeGreaterThan(40);
+    expect(cfg.wikiUserAgent).toMatch(
+      /^endfield-mcp\/\S+ \(\+https:\/\/github\.com\/3aKHP\/EndField-MCP\)$/,
+    );
   });
 
   it("uses the wiki root as default Referer", () => {
