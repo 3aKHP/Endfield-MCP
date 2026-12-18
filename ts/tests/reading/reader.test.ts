@@ -386,6 +386,14 @@ describe("finding stories", () => {
     expect(verified[0]!.status).toBe("candidate");
     expect(verified[0]!.checks.map((c) => c.ok)).toEqual([false, false]);
   });
+
+  test("repeated discovery answers the same once the actor list is cached", () => {
+    const first = discover(r, "合成干员的邀约");
+    expect(first[0]).toMatchObject({ kind: "invitation", missions: ["tchar1"] });
+    expect(discover(r, "合成干员的邀约")).toEqual(first);
+    expect(discover(r, "路人甲的邀约")).toEqual([]);
+    expect(discover(r, "路人甲的邀约")).toEqual([]);
+  });
 });
 
 describe("timeline", () => {

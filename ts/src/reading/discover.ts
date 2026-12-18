@@ -19,6 +19,27 @@ import {
   type ScopeEntry,
 } from "./scopeCatalog.js";
 
+// The archive-actor list is one full pass over the largest table of the
+// snapshot, and it only depends on that immutable snapshot. It is memoized
+// per reader (keyed by it, released with it) and filtered per query below;
+// keeping the SQL's `order by length(actor) desc` in the cached list and
+// filtering in order gives exactly what the per-call query returns.
+const actorsMemo = new WeakMap<ReaderContext, string[]>();
+
+function archiveActors(ctx: ReaderContext): string[] {
+  let actors = actorsMemo.get(ctx);
+  if (!actors) {
+    actors = ctx.db
+      .query<{ actor: string }, []>(
+        "select distinct actor from origin where kind='archive' and length(actor)>=2 order by length(actor) desc",
+      )
+      .all()
+      .map(({ actor }) => actor);
+    actorsMemo.set(ctx, actors);
+  }
+  return actors;
+}
+
 export interface Discovered extends Omit<ScopeEntry, "kind"> {
   kind: "main" | "invitation" | "mission";
   type: number | null;
@@ -72,14 +93,9 @@ export function discover(ctx: ReaderContext, keyword: string): Discovered[] {
   if (!INVITATION_WORDING.test(query)) return [];
   // The words name an invitation: find the character inside them, then a
   // step where that character and the invitation wording appear together.
-  const actors = ctx.db
-    .query<
-      { actor: string },
-      [string]
-    >("select distinct actor from origin where kind='archive' and length(actor)>=2 and instr(?,actor)>0 order by length(actor) desc")
-    .all(query);
+  const actors = archiveActors(ctx).filter((actor) => query.includes(actor));
   const found: Discovered[] = [];
-  for (const { actor } of actors) {
+  for (const actor of actors) {
     for (const hit of ctx.findMissions(actor)) {
       const mission = ctx.mission(hit.id);
       const step = [...mission.primary, ...mission.extra].find((q) =>
