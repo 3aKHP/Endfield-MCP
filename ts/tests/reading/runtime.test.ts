@@ -233,6 +233,56 @@ describe("text snapshot runtime", () => {
     expect(await store.prune()).toEqual([]);
   });
 
+  test("with a pin the background check leaves the store alone", async () => {
+    const store = new GenerationStore(home);
+    await store.install(localPackage(copyFixture(join(root, "a"))));
+    buildPackage(join(root, "n"), {
+      selected: selectedVariant(5),
+      res: "fixture_9_main_1",
+    });
+    buildPackage(join(root, "p"), {
+      selected: selectedVariant(6),
+      res: "fixture_0_main_1",
+    });
+    // The pin names a lower-ranked generation than the one installed.
+    process.env.EF_STORY_PIN = "reading-fixture_0_main_1-r1";
+    const net = offlineReleases({
+      "reading-fixture_9_main_1-r1": join(root, "n"),
+      "reading-fixture_0_main_1-r1": join(root, "p"),
+    });
+    await startReading(loadStoryConfig(), {
+      background: true,
+      firstCheckDelayMs: 5,
+      fetcher: net.fetcher,
+    });
+    await Bun.sleep(60);
+    // Not even the listing is fetched: a pin stops the automatic update.
+    expect(net.calls).toEqual([]);
+    expect((await store.current())?.tag).toBe(FIXTURE_TAG);
+    expect((await store.list()).map((g) => g.tag)).toEqual([FIXTURE_TAG]);
+  });
+
+  test("without a pin the background check never moves current backwards", async () => {
+    const store = new GenerationStore(home);
+    await store.install(localPackage(copyFixture(join(root, "a"))));
+    buildPackage(join(root, "o"), {
+      selected: selectedVariant(6),
+      res: "fixture_0_main_1",
+      revision: 9,
+    });
+    const net = offlineReleases({
+      "reading-fixture_0_main_1-r9": join(root, "o"),
+    });
+    await startReading(loadStoryConfig(), {
+      background: true,
+      firstCheckDelayMs: 5,
+      fetcher: net.fetcher,
+    });
+    await Bun.sleep(60);
+    expect((await store.current())?.tag).toBe(FIXTURE_TAG);
+    expect(await store.list()).toHaveLength(1);
+  });
+
   test("a switched-off update period schedules nothing", async () => {
     process.env.EF_STORY_UPDATE_HOURS = "0";
     await new GenerationStore(home).install(

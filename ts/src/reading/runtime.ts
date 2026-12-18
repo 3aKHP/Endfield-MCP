@@ -161,12 +161,24 @@ export async function firstInstall(
   });
 }
 
-/** Look for a newer allowed generation and install it into the store. */
+/**
+ * Look for a newer allowed generation and install it into the store.
+ *
+ * The scheduler's decision (contract §7.6: 自动更新只向前；显式锁定代际时不自动更新):
+ * without a pin, `update` compares against the current generation and only
+ * moves the pointers forward in the tag ranking. With `EF_STORY_PIN` the
+ * background check does nothing at all — the pin branch of the selection
+ * rules picks the pinned release whenever it differs from `current`,
+ * regardless of rank, so a scheduled run could move `current` backwards and
+ * change what the next start binds. The pin stays enforced through
+ * `story install` and `story update`, which run because a person asked.
+ */
 export function backgroundUpdate(
   store: GenerationStore,
   config: StoryConfig,
   options: RuntimeOptions = {},
 ): Promise<void> {
+  if (config.pin) return Promise.resolve();
   const signal = AbortSignal.timeout(FIRST_INSTALL_TIMEOUT_MS);
   return update(store, {
     ...updaterOptions(config),
