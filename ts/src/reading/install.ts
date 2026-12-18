@@ -15,6 +15,9 @@ import { dirname, join, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { createGunzip } from "node:zlib";
 import { digestMeter } from "../utils/meter.js";
+import { createLogger } from "../utils/log.js";
+
+const log = createLogger("ef.reading");
 import {
   READING_FILES,
   verifyManifest,
@@ -78,12 +81,21 @@ export async function install(
     await withFsRetry(() => rename(temporary, target));
     return manifest;
   } finally {
-    await withFsRetry(() => unlink(temporary)).catch(
-      (err: NodeJS.ErrnoException) => {
-        if (err.code !== "ENOENT") throw err;
-      },
-    );
+    // On success the destination is already in place, so cleanup trouble
+    // (ENOENT after the rename, say, or a scanning antivirus elsewhere) must
+    // be reported, not turned into a failed install that discards it.
+    await discardTemporary(temporary);
   }
+}
+
+/** Best-effort removal of the temporary database; never rejects. */
+export async function discardTemporary(path: string): Promise<void> {
+  await withFsRetry(() => unlink(path)).catch((err: unknown) =>
+    log(
+      "WARN",
+      `清理临时文件失败：${err instanceof Error ? err.message : String(err)}`,
+    ),
+  );
 }
 
 const DISK_HEADROOM_BYTES = 64 * 2 ** 20;

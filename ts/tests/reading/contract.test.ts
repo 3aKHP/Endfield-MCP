@@ -23,7 +23,7 @@ import {
   readingTag,
   selectReadingRelease,
 } from "../../src/reading/discovery.js";
-import { install, verifyManifest } from "../../src/reading/install.js";
+import { discardTemporary, install, verifyManifest } from "../../src/reading/install.js";
 import { rmTemp } from "./helpers.js";
 
 // Cross-repository contract test for efdp-reading/v1. The fixture under
@@ -187,6 +187,17 @@ describe("reading contract: install", () => {
         db.close();
       }
       expect(readdirSync(join(dir, "generations", "active"))).toEqual(["endfield.sqlite"]);
+    } finally {
+      rmTemp(dir);
+    }
+  });
+
+  test("a failing cleanup never rejects and is only reported", async () => {
+    const dir = tempDir();
+    try {
+      // Unlinking a directory always fails (EISDIR or EPERM), on every
+      // platform, the way a stuck handle or a scanning antivirus can.
+      await expect(discardTemporary(dir)).resolves.toBeUndefined();
     } finally {
       rmTemp(dir);
     }
