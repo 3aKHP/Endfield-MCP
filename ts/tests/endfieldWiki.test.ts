@@ -82,15 +82,19 @@ function mockFetchJson(responseJson: unknown): typeof globalThis.fetch {
 
 /**
  * Stub fetch answering `body` with `contentType`, for the pages the WAF
- * serves instead of API data.
+ * serves instead of API data; a null content type means the response
+ * carries no content-type header at all.
  */
 function mockFetchRaw(
-  body: string,
-  contentType: string,
+  body: BodyInit,
+  contentType: string | null,
 ): typeof globalThis.fetch {
   return mock(
     async (): Promise<Response> =>
-      new Response(body, { status: 200, headers: { "content-type": contentType } }),
+      new Response(body, {
+        status: 200,
+        headers: contentType === null ? {} : { "content-type": contentType },
+      }),
   ) as unknown as typeof globalThis.fetch;
 }
 
@@ -174,6 +178,25 @@ describe("wiki client page-instead-of-data guard", () => {
   it("reports a non-JSON body even when the content type claims JSON", async () => {
     globalThis.fetch = mockFetchRaw("<html>challenge</html>", "application/json");
     await expect(readPage("Endfield")).rejects.toThrow(/网页而非 API 数据/);
+  });
+
+  it("parses a JSON body that arrives with no content-type header", async () => {
+    // Body bytes, not a string: a string body would make some runtimes
+    // infer a text/plain content type, which would defeat the point.
+    globalThis.fetch = mockFetchRaw(
+      new TextEncoder().encode(
+        JSON.stringify({
+          query: {
+            searchinfo: { totalhits: 1 },
+            search: [{ title: "Endfield", snippet: "" }],
+          },
+        }),
+      ),
+      null,
+    );
+    const r = await searchWiki("Endfield");
+    expect(r.totalHits).toBe(1);
+    expect(r.results.map((x) => x.title)).toEqual(["Endfield"]);
   });
 });
 

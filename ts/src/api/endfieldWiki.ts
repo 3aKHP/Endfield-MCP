@@ -117,8 +117,9 @@ async function wikiGet(
     signal: AbortSignal.timeout(15_000),
   });
   if (!res.ok) throw new Error(`Endfield wiki API error: HTTP ${res.status}`);
-  const type = res.headers.get("content-type") ?? "";
-  if (!type.toLowerCase().includes("json")) throw new Error(PAGE_NOT_DATA);
+  const type = res.headers.get("content-type");
+  if (type && !type.toLowerCase().includes("json"))
+    throw new Error(PAGE_NOT_DATA);
   try {
     return await res.json();
   } catch {
