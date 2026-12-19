@@ -1,0 +1,205 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
+import { join } from "node:path";
+import { gunzipSync } from "node:zlib";
+import { loadStoryConfig } from "../../src/config.js";
+import {
+  FIXTURE_TAG,
+  buildPackage,
+  captureStderr,
+  copyFixture,
+  envSandbox,
+  fixtureManifest,
+  offlineReleases,
+  readPackage,
+  rmTemp,
+  selectedVariant,
+  tempDir,
+} from "./helpers.js";
+import { startReading } from "../../src/reading/runtime.js";
+import { GenerationStore, localPackage } from "../../src/reading/store.js";
+
+const env = envSandbox([
+  "EF_STORY_DB",
+  "EF_STORY_HOME",
+  "EF_STORY_AUTO_INSTALL",
+  "EF_STORY_UPDATE_HOURS",
+  "EF_STORY_PIN",
+  "EF_DATA_PATH",
+  "GITHUB_TOKEN",
+]);
+let root: string;
+let home: string;
+
+beforeEach(() => {
+  env.beforeEach();
+  root = tempDir("ef-runtime-");
+  home = join(root, "home");
+  process.env.EF_STORY_HOME = home;
+});
+afterEach(() => {
+  env.afterEach();
+  rmTemp(root);
+});
+
+describe("text snapshot runtime", () => {
+  test("an explicit database is read as-is and never installed into", async () => {
+    const pkg = copyFixture(join(root, "pkg"));
+    const path = join(root, "pinned", "endfield.sqlite");
+    mkdirSync(join(root, "pinned"));
+    writeFileSync(path, gunzipSync(readPackage(pkg)["endfield.sqlite.gz"]!));
+    const before = readFileSync(path);
+
+    process.env.EF_STORY_DB = path;
+    const runtime = await startReading(loadStoryConfig(), { background: true });
+    expect(runtime).toMatchObject({
+      state: "ready",
+      mode: "explicit",
+      databasePath: path,
+    });
+    expect(runtime.snapshot).toBe(fixtureManifest().snapshot);
+    expect(runtime.store).toBeNull();
+    expect(runtime.update).toBeNull();
+    expect(readFileSync(path).equals(before)).toBe(true);
+    expect(existsSync(home)).toBe(false);
+
+    process.env.EF_STORY_DB = join(root, "missing.sqlite");
+    const missing = await startReading(loadStoryConfig());
+    expect(missing.state).toBe("unavailable");
+    expect(missing.reason).toMatch(/EF_STORY_DB/);
+    expect(missing.retry).toBeNull();
+  });
+
+  test("without a generation there is either a bounded install or a retry command", async () => {
+    process.env.EF_STORY_AUTO_INSTALL = "0";
+    const off = await startReading(loadStoryConfig());
+    expect(off).toMatchObject({
+      state: "unavailable",
+      mode: "store",
+      retry: "endfield-mcp story install",
+    });
+    expect(off.reason).toMatch(/EF_STORY_AUTO_INSTALL/);
+
+    delete process.env.EF_STORY_AUTO_INSTALL;
+    const net = offlineReleases();
+    // The program carries no first-release anchor yet: nothing is downloaded.
+    const unanchored = await startReading(loadStoryConfig(), {
+      fetcher: net.fetcher,
+    });
+    expect(unanchored.state).toBe("unavailable");
+    expect(unanchored.reason).toMatch(/story import/);
+    expect(net.calls).toEqual([]);
+    expect(await new GenerationStore(home).list()).toEqual([]);
+  });
+
+  test("binds the installed generation and ignores the old data directory", async () => {
+    // Leftovers of the previous data system must never be read as a snapshot.
+    const old = join(root, "old-data");
+    for (const file of [
+      "tables/CharacterTable.json",
+      "story/index.json",
+      "endfield.sqlite",
+    ]) {
+      mkdirSync(join(old, file, ".."), { recursive: true });
+      writeFileSync(join(old, file), '{"stale": true}');
+    }
+    process.env.EF_DATA_PATH = old;
+    const manifest = buildPackage(join(root, "pkg"), {
+      selected: selectedVariant(3),
+    });
+    await new GenerationStore(home).install(localPackage(join(root, "pkg")));
+
+    const runtime = await startReading(loadStoryConfig(), {
+      background: false,
+    });
+    expect(runtime).toMatchObject({
+      state: "ready",
+      mode: "store",
+      snapshot: manifest.snapshot,
+      tag: FIXTURE_TAG,
+    });
+    expect(runtime.databasePath).toBe(
+      join(home, "generations", manifest.snapshot, "endfield.sqlite"),
+    );
+    expect(runtime.store?.home).toBe(home);
+    expect(runtime.update).toEqual({ enabled: true, hours: 24 });
+  });
+
+  test("a damaged current generation falls back at start and says so", async () => {
+    const store = new GenerationStore(home);
+    const first = await store.install(
+      localPackage(copyFixture(join(root, "a"))),
+    );
+    buildPackage(join(root, "b"), { selected: selectedVariant(4) });
+    const second = await store.install(localPackage(join(root, "b")));
+    writeFileSync(second.info.databasePath, Buffer.alloc(1024, 1));
+    let runtime!: Awaited<ReturnType<typeof startReading>>;
+    const output = await captureStderr(async () => {
+      runtime = await startReading(loadStoryConfig(), { background: false });
+    });
+    expect(runtime).toMatchObject({
+      state: "ready",
+      snapshot: first.info.snapshot,
+    });
+    expect(output).toMatch(/已改用/);
+  });
+
+  test("the background check installs a newer generation without switching this process", async () => {
+    const store = new GenerationStore(home);
+    const bound = await store.install(
+      localPackage(copyFixture(join(root, "a"))),
+    );
+    const newer = buildPackage(join(root, "b"), {
+      selected: selectedVariant(5),
+      res: "fixture_9_main_1",
+    });
+    const net = offlineReleases({
+      "reading-fixture_9_main_1-r1": join(root, "b"),
+    });
+    let runtime!: Awaited<ReturnType<typeof startReading>>;
+    const output = await captureStderr(async (output) => {
+      runtime = await startReading(loadStoryConfig(), {
+        background: true,
+        firstCheckDelayMs: 5,
+        fetcher: net.fetcher,
+      });
+      // The notice follows the pointer move by a moment; wait for the words.
+      for (let i = 0; i < 200 && !output().includes("重启服务后生效"); i++) {
+        await Bun.sleep(20);
+      }
+    });
+    expect((await store.current())?.tag).toBe("reading-fixture_9_main_1-r1");
+    expect(runtime.snapshot).toBe(bound.info.snapshot);
+    expect(output).toMatch(/重启服务后生效/);
+    // The generation this process still reads is not dropped.
+    expect(existsSync(bound.info.databasePath)).toBe(true);
+    expect(await store.prune()).toEqual([]);
+  });
+
+  test("a switched-off update period schedules nothing", async () => {
+    process.env.EF_STORY_UPDATE_HOURS = "0";
+    await new GenerationStore(home).install(
+      localPackage(copyFixture(join(root, "a"))),
+    );
+    buildPackage(join(root, "b"), {
+      selected: selectedVariant(6),
+      res: "fixture_9_main_1",
+    });
+    const net = offlineReleases({
+      "reading-fixture_9_main_1-r1": join(root, "b"),
+    });
+    const runtime = await startReading(loadStoryConfig(), {
+      background: true,
+      firstCheckDelayMs: 5,
+      fetcher: net.fetcher,
+    });
+    expect(runtime.update).toEqual({ enabled: false, hours: 0 });
+    await Bun.sleep(60);
+    expect(net.calls).toEqual([]);
+  });
+});

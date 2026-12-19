@@ -1,0 +1,80 @@
+/**
+ * Windows-only retries for the rename and removal operations of a generation
+ * store.
+ *
+ * On Windows a path cannot be renamed or removed while any handle to it is
+ * open: one whose close is still pending, or a virus scanner examining a file
+ * that was just written and closed. Such locks clear within moments, so on
+ * Windows only, an operation that fails with EBUSY, EPERM or ENOTEMPTY is
+ * retried with a short backoff for at most FS_RETRY_BUDGET_MS; when the
+ * retries run out the original error is thrown untouched. On other platforms
+ * the operation runs once and every error is thrown at once, so a genuine
+ * permission problem is never masked.
+ */
+
+/** Total time a Windows retry may spend before the original error surfaces. */
+export const FS_RETRY_BUDGET_MS = 10_000;
+/** First backoff step; each further attempt waits twice as long. */
+export const FS_RETRY_DELAY_MS = 50;
+
+const LOCKED_CODES = new Set(["EBUSY", "EPERM", "ENOTEMPTY"]);
+
+export interface FsRetryOptions {
+  /** Overrides the Windows-only switch; tests inject it. */
+  onWindows?: boolean;
+  /** Overrides {@link FS_RETRY_BUDGET_MS}; tests shorten it. */
+  budgetMs?: number;
+  /** Overrides {@link FS_RETRY_DELAY_MS}; tests shorten it. */
+  delayMs?: number;
+}
+
+function isLocked(err: unknown): boolean {
+  return LOCKED_CODES.has((err as NodeJS.ErrnoException).code ?? "");
+}
+
+/**
+ * Run `op`, retrying Windows file locks until it succeeds or the budget runs
+ * out. Resolves or throws exactly what `op` did — the error is never replaced.
+ */
+export async function withFsRetry<T>(
+  op: () => Promise<T>,
+  options: FsRetryOptions = {},
+): Promise<T> {
+  const onWindows = options.onWindows ?? process.platform === "win32";
+  if (!onWindows) return op();
+  const budget = options.budgetMs ?? FS_RETRY_BUDGET_MS;
+  const delay = options.delayMs ?? FS_RETRY_DELAY_MS;
+  const deadline = Date.now() + budget;
+  let wait = delay;
+  for (;;) {
+    try {
+      return await op();
+    } catch (err) {
+      if (!isLocked(err) || Date.now() >= deadline) throw err;
+      await Bun.sleep(Math.min(wait, deadline - Date.now()));
+      wait *= 2;
+    }
+  }
+}
+
+/** Synchronous form of {@link withFsRetry} for the store lock. */
+export function withFsRetrySync<T>(
+  op: () => T,
+  options: FsRetryOptions = {},
+): T {
+  const onWindows = options.onWindows ?? process.platform === "win32";
+  if (!onWindows) return op();
+  const budget = options.budgetMs ?? FS_RETRY_BUDGET_MS;
+  const delay = options.delayMs ?? FS_RETRY_DELAY_MS;
+  const deadline = Date.now() + budget;
+  let wait = delay;
+  for (;;) {
+    try {
+      return op();
+    } catch (err) {
+      if (!isLocked(err) || Date.now() >= deadline) throw err;
+      Bun.sleepSync(Math.min(wait, deadline - Date.now()));
+      wait *= 2;
+    }
+  }
+}

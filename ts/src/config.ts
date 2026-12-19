@@ -23,7 +23,7 @@
 
 import { existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // ---------------------------------------------------------------------------
@@ -69,20 +69,31 @@ export const BUNDLED_DATA_PATH = join(_PACKAGE_ROOT, "data", "endfield");
 /** Fixed volume mount-point inside the Docker image. */
 const DOCKER_VOLUME_PATH = "/data/endfield";
 
-function resolveDefaultDataPath(): string {
-  if (process.env["EF_MCP_ROOT"] === "/app") return DOCKER_VOLUME_PATH;
+function resolveDefaultBasePath(env: Record<string, string | undefined>): string {
+  if (env["EF_MCP_ROOT"] === "/app") return DOCKER_VOLUME_PATH;
 
   if (process.platform === "win32") {
-    const base =
-      process.env["LOCALAPPDATA"] ?? join(homedir(), "AppData", "Local");
-    return join(base, "endfield-mcp", "data");
+    return env["LOCALAPPDATA"] ?? join(homedir(), "AppData", "Local");
   }
-  const base =
-    process.env["XDG_DATA_HOME"] ?? join(homedir(), ".local", "share");
-  return join(base, "endfield-mcp", "data");
+  return env["XDG_DATA_HOME"] ?? join(homedir(), ".local", "share");
 }
 
-export const DEFAULT_DATA_PATH = resolveDefaultDataPath();
+const DEFAULT_BASE_PATH = resolveDefaultBasePath(process.env);
+const APP_DIR = join(DEFAULT_BASE_PATH, "endfield-mcp");
+
+export const DEFAULT_DATA_PATH = join(APP_DIR, "data");
+
+/**
+ * Directory of the text snapshot store when `EF_STORY_HOME` is not set. It
+ * sits beside the old data directory (inside the mounted volume on Docker),
+ * so nothing written there can be mistaken for a snapshot generation.
+ */
+export function defaultStoryHome(env: Record<string, string | undefined> = process.env): string {
+  if (env["EF_MCP_ROOT"] === "/app") return join(resolveDefaultBasePath(env), "reading");
+  return join(resolveDefaultBasePath(env), "endfield-mcp", "reading");
+}
+
+export const DEFAULT_STORY_HOME = defaultStoryHome();
 
 // ---------------------------------------------------------------------------
 // Transport selection
@@ -151,6 +162,52 @@ export function parseMirrors(raw: string): string[] {
     .map((m) => m.trim())
     .filter((m) => m.length > 0)
     .map((m) => m.replace(/\/+$/, ""));
+}
+
+// ---------------------------------------------------------------------------
+// Text snapshot store configuration
+// ---------------------------------------------------------------------------
+
+/** Interval between background checks for a newer text snapshot, in hours. */
+export const DEFAULT_STORY_UPDATE_HOURS = 24;
+
+export interface StoryConfig {
+  /** `EF_STORY_DB`: a database to read as-is. Never installed into or replaced. */
+  explicitDatabase: string | null;
+  /** `EF_STORY_HOME`: directory of the generation store. */
+  home: string;
+  /** False when `EF_STORY_AUTO_INSTALL=0` disables the bounded first install. */
+  autoInstall: boolean;
+  /** Hours between background checks; 0 switches them off. */
+  updateHours: number;
+  /** `EF_STORY_PIN`: release tag of the generation to stay on. */
+  pin: string | null;
+  /** `GITHUB_TOKEN`: raises the API rate limit of release discovery. */
+  githubToken: string | null;
+}
+
+function positiveNumber(raw: string, label: string): number {
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value < 0) throw Error(`${label} 必须是不小于 0 的数字`);
+  return value;
+}
+
+export function loadStoryConfig(env: Record<string, string | undefined> = process.env): StoryConfig {
+  const explicitDatabase = env["EF_STORY_DB"]?.trim();
+  const pin = env["EF_STORY_PIN"]?.trim();
+  if (pin && !/^reading-.+-r[1-9]\d*$/.test(pin)) {
+    throw Error("EF_STORY_PIN 必须是 reading-<资源版本>-r<修订> 形式的标签");
+  }
+  return {
+    explicitDatabase: explicitDatabase ? resolve(explicitDatabase) : null,
+    home: resolve(env["EF_STORY_HOME"]?.trim() || defaultStoryHome(env)),
+    autoInstall: env["EF_STORY_AUTO_INSTALL"]?.trim() !== "0",
+    updateHours: env["EF_STORY_UPDATE_HOURS"] === undefined
+      ? DEFAULT_STORY_UPDATE_HOURS
+      : positiveNumber(env["EF_STORY_UPDATE_HOURS"], "EF_STORY_UPDATE_HOURS"),
+    pin: pin || null,
+    githubToken: env["GITHUB_TOKEN"]?.trim() || null,
+  };
 }
 
 // ---------------------------------------------------------------------------

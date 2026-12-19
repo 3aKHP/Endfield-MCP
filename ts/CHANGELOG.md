@@ -6,7 +6,28 @@ versioning follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-No changes yet.
+### Added
+
+- **Text snapshot store.** Game text now arrives as verified, read-only SQLite
+  snapshots published by the data pipeline. Each installed snapshot is a
+  generation kept beside the previous one; the generation to start from is
+  switched by an atomic pointer move, so a failed or interrupted install never
+  touches the one in use and a damaged one falls back to the previous one.
+- **`endfield-mcp story` commands.** `status`, `install`, `update`,
+  `import <dir>` and `verify` install, inspect and re-verify text snapshots
+  explicitly and print a JSON report.
+- **Verified installation.** Before a snapshot becomes visible its manifest,
+  coverage statistics, archive and database are checked against the
+  `efdp-reading/v1` contract: sizes and SHA-256 digests, structure, identity,
+  row counts, languages, required resources and representative queries.
+- **Release discovery.** Updates are selected from the `reading-<resource
+  version>-r<N>` series of the pinned release repository by resource version
+  and numeric revision only — never by publish time or the Latest flag. A
+  pinned generation (`EF_STORY_PIN`) stops automatic updates.
+- **New settings.** `EF_STORY_DB` reads one database read-only and is never
+  installed into; `EF_STORY_HOME` relocates the store; `EF_STORY_AUTO_INSTALL=0`
+  disables the bounded first install; `EF_STORY_UPDATE_HOURS` sets the period
+  of the background check (`0` switches it off).
 
 ## [0.4.1] — 2026-12-17 — Dependency updates, memory budget & governance alignment
 
