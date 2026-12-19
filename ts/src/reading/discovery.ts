@@ -53,6 +53,19 @@ function compareRank(a: number[], b: number[]): number {
   return Math.sign(a.length - b.length);
 }
 
+/**
+ * Compare two canonical reading tags by resource version rank then revision.
+ * Returns -1, 0, 1, or `null` when either resource version cannot be ranked.
+ */
+export function compareReadingTags(a: ReadingTag, b: ReadingTag): number | null {
+  const rankA = rankResVersion(a.res);
+  const rankB = rankResVersion(b.res);
+  if (!rankA || !rankB) return null;
+  const cmp = compareRank(rankA, rankB);
+  if (cmp !== 0) return cmp;
+  return Math.sign(a.revision - b.revision);
+}
+
 /** Tag of the publication a manifest describes; also its canonical form. */
 export function tagForManifest(
   manifest: Pick<ReadingManifest, "versions" | "revision">,

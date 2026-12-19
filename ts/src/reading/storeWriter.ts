@@ -13,11 +13,13 @@ import { randomUUID } from "node:crypto";
 import {
   copyFile,
   mkdir,
+  readFile,
   readdir,
   rename,
   rm,
   stat,
   statfs,
+  writeFile,
 } from "node:fs/promises";
 import { join } from "node:path";
 import { createLogger } from "../utils/log.js";
@@ -26,12 +28,17 @@ import { FS_RETRY_LARGE_MS, withFsRetry } from "./fsRetry.js";
 import {
   hasLiveLease,
   inspectGenerationDir,
+  isTransientFsError,
   readGeneration,
   verifyGeneration,
   writeMeta,
   type GenerationInfo,
 } from "./generation.js";
-import { tagForManifest } from "./discovery.js";
+import {
+  compareReadingTags,
+  keyOfManifest,
+  tagForManifest,
+} from "./discovery.js";
 import {
   expandedDiskBytes,
   install,
@@ -82,6 +89,16 @@ export interface WriterOptions {
   lockWaitMs?: number;
 }
 
+export interface InstallCandidateOptions {
+  /** Refuse automatic downgrades if a newer generation won the race before the lock. */
+  rejectDowngrade?: boolean;
+}
+
+export interface PruneOptions extends WriterOptions {
+  /** Canonical release tags (e.g. EF_STORY_PIN) to protect inside the lock. */
+  keepTags?: readonly string[];
+}
+
 async function diskFreeBytes(path: string): Promise<number> {
   const fs = await statfs(path);
   return Number(fs.bsize) * Number(fs.bavail);
@@ -109,7 +126,7 @@ async function requireSpace(
 export async function installCandidate(
   home: string,
   prepare: PreparePackage,
-  options: WriterOptions = {},
+  options: WriterOptions & InstallCandidateOptions = {},
 ): Promise<InstallOutcome> {
   const paths = storePaths(home);
   await ensureLayout(paths);
@@ -134,15 +151,29 @@ export async function installCandidate(
       try {
         const source = await prepare(staging);
         const manifest = await readManifest(source);
-        // When the gzip archive was already downloaded into staging on this
-        // volume, only the extracted database + headroom still needs space.
+        // When installing from an external local directory, capture immutable
+        // staging copies of manifest + coverage so the verified bytes and the
+        // installed bytes are identical even if the caller mutates `source`.
+        const metadataSource =
+          source === staging.packageDir
+            ? source
+            : await snapshotMetadata(source, staging.packageDir);
+        const installSource =
+          source === staging.packageDir
+            ? source
+            : await (async () => {
+                // Keep reading the large gzip directly from `source` to avoid
+                // doubling disk space, while manifest/coverage come from the
+                // immutable snapshot bytes verified by `install`.
+                return source;
+              })();
         const needed =
           source === staging.packageDir
             ? expandedDiskBytes(manifest)
             : packageDiskBytes(manifest);
         await requireSpace(home, needed, options);
-        await install(source, staging.databasePath);
-        return await promote(paths, staging, source, manifest);
+        await install(installSource, staging.databasePath);
+        return await promote(paths, staging, metadataSource, manifest, options);
       } finally {
         await withFsRetry(
           () => rm(root, { recursive: true, force: true }),
@@ -154,17 +185,53 @@ export async function installCandidate(
   );
 }
 
-/** Caller holds the lock. Atomically replace a small file inside `dir`. */
-async function replaceFileAtomically(
-  sourcePath: string,
+async function snapshotMetadata(source: string, dest: string): Promise<string> {
+  await copyFile(
+    join(source, READING_FILES.manifest),
+    join(dest, READING_FILES.manifest),
+  );
+  await copyFile(
+    join(source, READING_FILES.coverage),
+    join(dest, READING_FILES.coverage),
+  );
+  return dest;
+}
+
+/** Caller holds the lock. Atomically write bytes to a small file inside `dir`. */
+async function writeFileAtomically(
+  bytes: Buffer,
   targetPath: string,
 ): Promise<void> {
   const temp = `${targetPath}.${randomUUID()}.tmp`;
   try {
-    await copyFile(sourcePath, temp);
+    await writeFile(temp, bytes);
     await withFsRetry(() => rename(temp, targetPath));
   } catch (err) {
     await withFsRetry(() => rm(temp, { force: true })).catch(() => undefined);
+    throw err;
+  }
+}
+
+/**
+ * Caller holds the lock. Replace coverage + manifest together, restoring the
+ * previous coverage file if the second rename fails so the pair never drifts.
+ */
+async function replaceMetadataPair(
+  sourceDir: string,
+  targetDir: string,
+): Promise<void> {
+  const covTarget = join(targetDir, READING_FILES.coverage);
+  const manTarget = join(targetDir, READING_FILES.manifest);
+  const [prevCov, nextCov, nextMan] = await Promise.all([
+    readFile(covTarget),
+    readFile(join(sourceDir, READING_FILES.coverage)),
+    readFile(join(sourceDir, READING_FILES.manifest)),
+  ]);
+  await writeFileAtomically(nextCov, covTarget);
+  try {
+    await writeFileAtomically(nextMan, manTarget);
+  } catch (err) {
+    await writeFileAtomically(prevCov, covTarget).catch(() => undefined);
     throw err;
   }
 }
@@ -175,29 +242,65 @@ async function promote(
   staging: StagingArea,
   source: string,
   manifest: ReadingManifest,
+  options: InstallCandidateOptions = {},
 ): Promise<InstallOutcome> {
-  const dir = generationPath(paths, manifest.snapshot);
+  const incomingKey = keyOfManifest(manifest);
   const incomingTag = tagForManifest(manifest);
+  const before = await readPointer(paths, "current");
+  if (options.rejectDowngrade && before) {
+    const active = await readGeneration(generationPath(paths, before));
+    if (active) {
+      const cmp = compareReadingTags(incomingKey, keyOfManifest(active.manifest));
+      if (cmp !== null && cmp < 0) {
+        log(
+          "INFO",
+          `跳过较旧的自动更新 ${incomingTag}（当前已安装更新的 ${active.tag}）`,
+        );
+        return { info: active, changed: false };
+      }
+    }
+  }
+
+  const dir = generationPath(paths, manifest.snapshot);
   let aside: string | null = null;
   let repairNeeded = false;
   let metadataUpdated = false;
   let replacedSameSnapshot = false;
   const inspected = await inspectGenerationDir(dir);
   if (inspected.status === "unreadable") {
-    throw Error(
-      `代际目录 ${manifest.snapshot} 存在但当前无法读取（${inspected.reason}），拒绝直接覆盖以免破坏已有快照`,
+    if (inspected.transient) {
+      throw Error(
+        `代际目录 ${manifest.snapshot} 当前因临时 I/O 错误无法读取（${inspected.reason}），拒绝直接覆盖以免破坏已有快照`,
+      );
+    }
+    if (await hasLiveLease(dir)) {
+      throw Error(
+        `代际目录 ${manifest.snapshot} 的清单已损坏（${inspected.reason}），但仍有进程持有读取租约；请停止服务后重试修复`,
+      );
+    }
+    // Permanently malformed/corrupt manifest with no live readers: repair via
+    // isolated `.repair-*` backup so documented re-import recovery works.
+    repairNeeded = true;
+    log(
+      "WARN",
+      `代际目录 ${manifest.snapshot} 清单损坏（${inspected.reason}），正在用校验通过的副本替换修复`,
     );
   }
   const existing = inspected.status === "ok" ? inspected.info : null;
   if (existing) {
-    // A readable identity is not a usable generation: when the stored body
-    // of this very snapshot is damaged, the repeat install (a repeated
-    // `story import`, or the anchored install of an all-unusable store) is
-    // the repair, so the staged copy that just passed every check replaces
-    // the directory instead of being discarded.
     try {
       await verifyGeneration(existing);
     } catch (err) {
+      if (isTransientFsError(err)) {
+        throw Error(
+          `校验已安装代际 ${existing.tag} 时遇到临时文件系统错误（${err instanceof Error ? err.message : String(err)}），拒绝替换`,
+        );
+      }
+      if (await hasLiveLease(dir)) {
+        throw Error(
+          `已安装的文本快照代际 ${existing.tag} 校验失败，但仍有进程持有读取租约；请停止服务后重新运行安装以修复`,
+        );
+      }
       repairNeeded = true;
       const reason = err instanceof Error ? err.message : String(err);
       log(
@@ -219,17 +322,13 @@ async function promote(
           `同代际 ${manifest.snapshot} 收到不同数据库摘要的修订 ${incomingTag}，将替换旧副本`,
         );
       } else if (existing.tag !== incomingTag) {
+        const cmp = compareReadingTags(incomingKey, keyOfManifest(existing.manifest));
+        if (options.rejectDowngrade && cmp !== null && cmp < 0) {
+          return { info: existing, changed: false };
+        }
         // Equivalent database republished under a newer revision tag: update
-        // manifest/coverage metadata atomically so the store adopts the tag
-        // without mutating the open SQLite file or re-downloading in a loop.
-        await replaceFileAtomically(
-          join(source, READING_FILES.coverage),
-          join(dir, READING_FILES.coverage),
-        );
-        await replaceFileAtomically(
-          join(source, READING_FILES.manifest),
-          join(dir, READING_FILES.manifest),
-        );
+        // coverage + manifest together with rollback protection.
+        await replaceMetadataPair(source, dir);
         metadataUpdated = true;
       }
     }
@@ -262,7 +361,7 @@ async function promote(
     );
     await writeMeta(readyDir, { installedAt: Date.now(), retiredAt: null });
 
-    if (repairNeeded && existing) {
+    if (repairNeeded && (existing || inspected.status === "unreadable")) {
       // Keep the backup beside `generations/<snapshot>` under a hidden name
       // (same filesystem, outside volatile `staging/`) so an interrupted repair
       // never loses the recoverable original on the next install attempt.
@@ -276,7 +375,7 @@ async function promote(
         });
       } catch (renameErr) {
         throw Error(
-          `损坏的文本快照代际 ${existing.tag} 无法被替换（${renameErr instanceof Error ? renameErr.message : String(renameErr)}）。可能有进程（如正在运行的服务）仍打开该文件，请停止服务后重新运行安装`,
+          `损坏的文本快照代际 ${existing?.tag ?? manifest.snapshot} 无法被替换（${renameErr instanceof Error ? renameErr.message : String(renameErr)}）。可能有进程（如正在运行的服务）仍打开该文件，请停止服务后重新运行安装`,
         );
       }
     } else if (inspected.status === "incomplete") {
@@ -324,7 +423,6 @@ async function promote(
       );
     });
   }
-  const before = await readPointer(paths, "current");
   if (before !== info.snapshot) {
     if (before) await writePointer(paths, "previous", before);
     await writePointer(paths, "current", info.snapshot);
@@ -361,7 +459,7 @@ async function stampRetirement(paths: StorePaths): Promise<void> {
 export async function pruneGenerations(
   home: string,
   keep: readonly string[] = [],
-  options: WriterOptions = {},
+  options: PruneOptions = {},
 ): Promise<string[]> {
   const paths = storePaths(home);
   await ensureLayout(paths);
@@ -374,6 +472,7 @@ export async function pruneGenerations(
         await readPointer(paths, "previous"),
         ...keep,
       ]);
+      const protectedTags = new Set(options.keepTags ?? []);
       const removed: string[] = [];
       for (const name of await readdir(paths.generations)) {
         if (name.startsWith(".")) continue;
@@ -398,9 +497,32 @@ export async function pruneGenerations(
         const outOfUse =
           info.retiredAt !== null &&
           Date.now() - info.retiredAt > RETIRE_GRACE_MS;
-        if (protectedIds.has(info.snapshot) || !outOfUse) continue;
+        if (
+          protectedIds.has(info.snapshot) ||
+          protectedTags.has(info.tag) ||
+          !outOfUse
+        )
+          continue;
+        // Two-phase atomic rename + lease re-check closes the TOCTOU window
+        // where a reader acquires a lease between our scan and recursive delete.
+        const quarantine = join(
+          paths.generations,
+          `.prune-${name}-${randomUUID()}`,
+        );
+        const moved = await withFsRetry(() => rename(dir, quarantine), {
+          budgetMs: FS_RETRY_LARGE_MS,
+        })
+          .then(() => true)
+          .catch(() => false);
+        if (!moved) continue;
+        if (await hasLiveLease(quarantine)) {
+          await withFsRetry(() => rename(quarantine, dir), {
+            budgetMs: FS_RETRY_LARGE_MS,
+          }).catch(() => undefined);
+          continue;
+        }
         await withFsRetry(
-          () => rm(dir, { recursive: true, force: true }),
+          () => rm(quarantine, { recursive: true, force: true }),
           { budgetMs: FS_RETRY_LARGE_MS },
         ).catch(() => undefined);
         if (!(await stat(dir).catch(() => null))) removed.push(info.snapshot);

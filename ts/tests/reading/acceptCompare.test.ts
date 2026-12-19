@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   compareBaseline,
+  inspectDatabaseBranches,
   loadApproval,
   readDatabaseBranches,
   validateStrictBaseline,
@@ -302,8 +303,22 @@ describe("acceptance comparison", () => {
     const cmpMissing = compareBaseline(missingVoices as Baseline, baseline());
     expect(cmpMissing.hardFailures.some((f) => f.includes("character voices"))).toBe(true);
 
-    // Full branch inventory includes both dlg_tmain1_1 and sns_tmain1_1 and
-    // catches a compensated successor swap (n3 -> n4) with identical counts.
+    // Missing required catalog scope (e.g. chat) fails strict baseline validation.
+    const missingChatScope = structuredClone(baseline({
+      keySets: {
+        mainScenes: ["dlg_1"],
+        mainSources: ["src_1"],
+        branches: { "dlg_1#n1": ["n2", "n3"] },
+      },
+      words: { CN: { total: 10, nonEmpty: 10, blank: 0 } },
+    }));
+    delete missingChatScope.catalog.chat;
+    expect(
+      validateStrictBaseline(missingChatScope).some((m) => m.includes("required catalog scope chat")),
+    ).toBe(true);
+
+    // Full branch inventory includes dlg_pref_1::entry, dlg_tmain1_1#n1, and sns_tmain1_1#2,
+    // catches compensated successor swaps, AND rejects dangling SNS choice destinations.
     const tmp = mkdtempSync(join(tmpdir(), "ef-branches-"));
     try {
       const pkg = join(tmp, "pkg");
@@ -313,7 +328,10 @@ describe("acceptance comparison", () => {
         dbPath,
         Bun.gunzipSync(new Uint8Array(readFileSync(join(pkg, READING_FILES.gzip)))),
       );
-      const b1 = readDatabaseBranches(dbPath);
+      const audit1 = inspectDatabaseBranches(dbPath);
+      expect(audit1.integrityErrors).toEqual([]);
+      const b1 = audit1.branches;
+      expect("dlg_pref_1::entry" in b1).toBe(true);
       expect(Object.keys(b1).some((k) => k.startsWith("dlg_tmain1_1#"))).toBe(true);
       expect(Object.keys(b1).some((k) => k.startsWith("sns_tmain1_1#"))).toBe(true);
 
@@ -323,8 +341,17 @@ describe("acceptance comparison", () => {
         .get("dlg_tmain1_1")!;
       const mutated = row.data.replaceAll('"n3"', '"n4"');
       rw.query("update graph set data=? where id=?").run(mutated, "dlg_tmain1_1");
+      const snsRow = rw
+        .query<{ data: string }, [string]>("select data from sns where id=?")
+        .get("sns_tmain1_1")!;
+      const snsData = JSON.parse(snsRow.data) as { nodes: Record<string, { choices?: Array<{ to: unknown }> }> };
+      snsData.nodes["2"]!.choices![1]!.to = "nonexistent_node_999";
+      rw.query("update sns set data=? where id=?").run(JSON.stringify(snsData), "sns_tmain1_1");
       rw.close();
-      const b2 = readDatabaseBranches(dbPath);
+
+      const audit2 = inspectDatabaseBranches(dbPath);
+      expect(audit2.integrityErrors.some((e) => e.includes("nonexistent_node_999"))).toBe(true);
+      const b2 = audit2.branches;
       const baseSummary = baseline({
         keySets: { mainScenes: ["dlg_tmain1_1"], mainSources: ["s1"], branches: b1 },
       });

@@ -137,7 +137,7 @@ const TRANSIENT_FS_ERRNOS = new Set([
   "EAGAIN",
 ]);
 
-function isTransientFsError(err: unknown): boolean {
+export function isTransientFsError(err: unknown): boolean {
   const code = (err as NodeJS.ErrnoException | null)?.code;
   return typeof code === "string" && TRANSIENT_FS_ERRNOS.has(code);
 }
@@ -274,25 +274,25 @@ export async function hasLiveLease(dir: string): Promise<boolean> {
       return true;
     }
     const recent = Date.now() - mtimeMs < LEASE_GRACE_MS;
-    let owner: {
-      pid?: unknown;
-      startTime?: unknown;
-      bootId?: unknown;
-      pidNs?: unknown;
-    };
+    let parsed: unknown;
     try {
-      owner = JSON.parse(await readFile(path, "utf8")) as {
-        pid?: unknown;
-        startTime?: unknown;
-        bootId?: unknown;
-        pidNs?: unknown;
-      };
+      parsed = JSON.parse(await readFile(path, "utf8"));
     } catch (err) {
       // Fresh empty/partial/contended leases keep their grace-period protection;
       // transient OS read errors also preserve conservatively.
       if (recent || isTransientFsError(err)) return true;
       continue;
     }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      if (recent) return true;
+      continue;
+    }
+    const owner = parsed as {
+      pid?: unknown;
+      startTime?: unknown;
+      bootId?: unknown;
+      pidNs?: unknown;
+    };
     const hasNs =
       typeof owner.bootId === "string" || typeof owner.pidNs === "string";
     const sameNs =
@@ -301,10 +301,11 @@ export async function hasLiveLease(dir: string): Promise<boolean> {
       owner.bootId === currentNs.bootId &&
       owner.pidNs === currentNs.pidNs;
     if (hasNs && !sameNs) {
-      // Lease belongs to a different boot or PID namespace (e.g. sibling
-      // container sharing a snapshot volume): PIDs are not comparable here.
-      if (recent) return true;
-      continue;
+      // Lease belongs to a different boot or PID namespace (e.g. a sibling
+      // container sharing a snapshot volume). PIDs cannot be verified across
+      // namespaces, so retain conservatively until that process exits and
+      // removes its lease file.
+      return true;
     }
     if (typeof owner.pid === "number" && processAlive(owner.pid)) {
       if (sameNs && typeof owner.startTime === "string") {

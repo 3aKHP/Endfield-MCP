@@ -217,8 +217,9 @@ export async function update(
   if (!chosen)
     return { chosen: null, installed: null, changed: false, skipped };
   const sources = releaseSources(chosen);
-  const outcome = await store.install((staging) =>
-    downloadPackage(sources, staging, options),
+  const outcome = await store.install(
+    (staging) => downloadPackage(sources, staging, options),
+    { rejectDowngrade: !options.pin },
   );
   return { chosen, installed: outcome.info, changed: outcome.changed, skipped };
 }

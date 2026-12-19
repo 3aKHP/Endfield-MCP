@@ -128,7 +128,7 @@
       "DialogTextTable/dlg_tmain1_2_1"
     ],
     "branches": {
-      "dlg_pref_1#entry": [
+      "dlg_pref_1::entry": [
         "p2",
         "p3"
       ],

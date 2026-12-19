@@ -255,13 +255,15 @@ describe("lease lifecycle, namespace safety & pruning protection", () => {
     await release();
     expect(await hasLiveLease(dir)).toBe(false);
 
-    // Fresh empty or partially-written lease keeps its grace-period protection.
+    // Fresh empty, partial, or JSON-null lease keeps its grace-period protection.
     const emptyLease = join(dir, "lease-99999-empty");
     writeFileSync(emptyLease, "");
     expect(await hasLiveLease(dir)).toBe(true);
     writeFileSync(emptyLease, '{"pid":');
     expect(await hasLiveLease(dir)).toBe(true);
-    // Once older than LEASE_GRACE_MS, unparseable junk is no longer live.
+    writeFileSync(emptyLease, "null");
+    expect(await hasLiveLease(dir)).toBe(true);
+    // Once older than LEASE_GRACE_MS, unparseable/null junk is no longer live.
     const old = new Date(Date.now() - 25 * 60 * 60_000);
     utimesSync(emptyLease, old, old);
     expect(await hasLiveLease(dir)).toBe(false);
@@ -287,18 +289,20 @@ describe("lease lifecycle, namespace safety & pruning protection", () => {
       expect(await hasLiveLease(dir)).toBe(false);
       expect(existsSync(stalePath)).toBe(false);
 
-      // Different PID namespace (e.g. sibling container sharing volume) => preserved.
+      // Different PID namespace (e.g. sibling container sharing volume) => preserved
+      // even past 24 hours because PID cannot be checked across namespaces.
       const foreignPath = join(dir, `lease-${process.pid}-foreign`);
       writeFileSync(
         foreignPath,
         JSON.stringify({
           pid: process.pid,
-          at: Date.now(),
+          at: Date.now() - 48 * 60 * 60_000,
           startTime: `${curStart}999`,
           bootId: ns!.bootId,
           pidNs: "pid:[9999999999]",
         }),
       );
+      utimesSync(foreignPath, old, old);
       expect(await hasLiveLease(dir)).toBe(true);
       expect(existsSync(foreignPath)).toBe(true);
     }
