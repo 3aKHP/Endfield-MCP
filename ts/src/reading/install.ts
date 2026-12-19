@@ -22,7 +22,7 @@ import {
   type ReadingManifest,
 } from "./contract.js";
 import { readCoverage, readSmallFile } from "./coverage.js";
-import { withFsRetry } from "./fsRetry.js";
+import { FS_RETRY_LARGE_MS, withFsRetry } from "./fsRetry.js";
 import { verifyDatabase } from "./verifyDatabase.js";
 
 export { verifyManifest };
@@ -91,7 +91,9 @@ export async function install(
       throw err;
     }
     verifyDatabase(temporary, manifest, coverage);
-    await withFsRetry(() => rename(temporary, target));
+    await withFsRetry(() => rename(temporary, target), {
+      budgetMs: FS_RETRY_LARGE_MS,
+    });
     return manifest;
   } finally {
     // On success the destination is already in place, so cleanup trouble

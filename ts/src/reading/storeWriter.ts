@@ -22,7 +22,7 @@ import {
 import { join } from "node:path";
 import { createLogger } from "../utils/log.js";
 import { READING_FILES, type ReadingManifest } from "./contract.js";
-import { withFsRetry } from "./fsRetry.js";
+import { FS_RETRY_LARGE_MS, withFsRetry } from "./fsRetry.js";
 import {
   hasLiveLease,
   readGeneration,
@@ -108,7 +108,10 @@ export async function installCandidate(
     home,
     async () => {
       // The lock proves no live install owns a staging directory.
-      await withFsRetry(() => rm(paths.staging, { recursive: true, force: true }));
+      await withFsRetry(
+        () => rm(paths.staging, { recursive: true, force: true }),
+        { budgetMs: FS_RETRY_LARGE_MS },
+      );
       await ensureLayout(paths);
       const root = join(paths.staging, randomUUID());
       const packageDir = join(root, "package");
@@ -125,7 +128,10 @@ export async function installCandidate(
         await install(source, staging.databasePath);
         return await promote(paths, staging, source, manifest);
       } finally {
-        await withFsRetry(() => rm(root, { recursive: true, force: true }));
+        await withFsRetry(
+          () => rm(root, { recursive: true, force: true }),
+          { budgetMs: FS_RETRY_LARGE_MS },
+        );
       }
     },
     { waitMs: options.lockWaitMs },
@@ -173,8 +179,9 @@ async function promote(
     // An interrupted install may have left a directory without its files.
     await withFsRetry(() => rm(dir, { recursive: true, force: true }));
     await mkdir(dir, { recursive: true });
-    await withFsRetry(() =>
-      rename(staging.databasePath, join(dir, READING_FILES.database)),
+    await withFsRetry(
+      () => rename(staging.databasePath, join(dir, READING_FILES.database)),
+      { budgetMs: FS_RETRY_LARGE_MS },
     );
     await copyFile(
       join(source, READING_FILES.manifest),
@@ -189,7 +196,9 @@ async function promote(
     if (!info) throw Error("安装后的代际目录无法读取");
   }
   if (aside !== null) {
-    await rm(aside, { recursive: true, force: true }).catch(() => undefined);
+    await withFsRetry(() => rm(aside, { recursive: true, force: true }), { budgetMs: FS_RETRY_LARGE_MS }).catch(
+      () => undefined,
+    );
   }
   const before = await readPointer(paths, "current");
   if (before !== info.snapshot) {
@@ -255,8 +264,9 @@ export async function pruneGenerations(
           (await hasLiveLease(dir))
         )
           continue;
-        await withFsRetry(() =>
-          rm(dir, { recursive: true, force: true }),
+        await withFsRetry(
+          () => rm(dir, { recursive: true, force: true }),
+          { budgetMs: FS_RETRY_LARGE_MS },
         ).catch(() => undefined);
         if (!(await stat(dir).catch(() => null))) removed.push(info.snapshot);
       }

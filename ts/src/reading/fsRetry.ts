@@ -16,6 +16,12 @@ import { rm } from "node:fs/promises";
 
 /** Total time a Windows retry may spend before the original error surfaces. */
 export const FS_RETRY_BUDGET_MS = 10_000;
+/**
+ * The same budget for paths that hold a whole library: a virus scanner needs
+ * seconds to release a file of hundreds of megabytes, and an install must
+ * not fail while the scan is still running.
+ */
+export const FS_RETRY_LARGE_MS = 60_000;
 /** First backoff step; each further attempt waits twice as long. */
 export const FS_RETRY_DELAY_MS = 50;
 
