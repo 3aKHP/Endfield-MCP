@@ -1,5 +1,4 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { rmSync } from "node:fs";
 import {
   REGEX_BUDGET_MS,
   REGEX_CONCURRENCY,
@@ -9,7 +8,7 @@ import {
 } from "../../src/reading/regexSearch.js";
 import { SnapshotReader } from "../../src/reading/reader.js";
 import { searchWords } from "../../src/reading/words.js";
-import { openPackage, tempDir } from "./helpers.js";
+import { openPackage, rmTemp, tempDir } from "./helpers.js";
 import { CATASTROPHIC_BODY, K, synthetic } from "./synthetic.js";
 
 // The regex search runs in a worker under a time budget. Bun's regex engine
@@ -21,7 +20,7 @@ const r: SnapshotReader = (await openPackage(dir, { mutate: synthetic }))
   .reader;
 afterAll(() => {
   r.close();
-  rmSync(dir, { recursive: true, force: true });
+  rmTemp(dir);
 });
 
 const scan = (

@@ -5,18 +5,17 @@ import {
   mkdirSync,
   readFileSync,
   renameSync,
-  rmSync,
   statSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
 import { LockBusyError, withLock } from "../../src/reading/lock.js";
-import { tempDir } from "./helpers.js";
+import { rmTemp, tempDir } from "./helpers.js";
 
 const dirs: string[] = [];
 afterEach(() => {
-  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+  for (const d of dirs.splice(0)) rmTemp(d);
 });
 
 function sandbox(): string {
@@ -176,7 +175,7 @@ describe("store lock", () => {
         await Bun.sleep(5);
       }
     }
-    rmSync(taken, { recursive: true, force: true });
+    rmTemp(taken);
     mkdirSync(successor);
     writeFileSync(
       join(successor, "owner"),
@@ -190,7 +189,7 @@ describe("store lock", () => {
     releaseA();
     await a;
     expect(ownerOf(home).token).toBe("successor");
-    rmSync(successor, { recursive: true, force: true });
+    rmTemp(successor);
   });
 
   test("a stale lock is taken over even when the caller does not wait", async () => {

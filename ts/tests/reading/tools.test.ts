@@ -6,7 +6,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -22,7 +22,7 @@ import { SEARCH_REFERENCES } from "../../src/reading/queries/search.js";
 import { readingBinding } from "../../src/reading/story.js";
 import { dialogue } from "../../src/reading/storyDialog.js";
 import { TOOL_NAMES, registerTools } from "../../src/tools/index.js";
-import { FIXTURE_TAG, openPackage } from "./helpers.js";
+import { FIXTURE_TAG, openPackage, rmTemp } from "./helpers.js";
 import { synthetic } from "./synthetic.js";
 
 interface CallResult {
@@ -136,7 +136,7 @@ beforeAll(async () => {
 
 afterAll(() => {
   access.close();
-  rmSync(root, { recursive: true, force: true });
+  rmTemp(root);
 });
 
 describe("tool surface", () => {

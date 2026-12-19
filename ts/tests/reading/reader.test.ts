@@ -1,5 +1,4 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { rmSync } from "node:fs";
 import { route, type Graph } from "../../src/reading/dialog/route.js";
 import { playback } from "../../src/reading/dialog/playback.js";
 import { discover, resolveStory } from "../../src/reading/discover.js";
@@ -24,7 +23,7 @@ import {
 import { timeline, timelinePage } from "../../src/reading/timeline.js";
 import { SnapshotReader } from "../../src/reading/reader.js";
 import { searchWords, translationsOf } from "../../src/reading/words.js";
-import { openPackage, tempDir } from "./helpers.js";
+import { openPackage, rmTemp, tempDir } from "./helpers.js";
 import { CATASTROPHIC_BODY, K, synthetic } from "./synthetic.js";
 
 // Data-free tests of the reading rules over an invented snapshot.
@@ -34,7 +33,7 @@ const r: SnapshotReader = (await openPackage(dir, { mutate: synthetic }))
   .reader;
 afterAll(() => {
   r.close();
-  rmSync(dir, { recursive: true, force: true });
+  rmTemp(dir);
 });
 
 describe("dialogue routing", () => {

@@ -7,20 +7,20 @@
  */
 
 import { afterAll, describe, expect, test } from "bun:test";
-import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { GenerationStore } from "../../src/reading/store.js";
 import { runSyncSmoke } from "../../scripts/smoke-sync.js";
 import {
   buildPackage,
   offlineReleases,
+  rmTemp,
   selectedVariant,
   tempDir,
 } from "./helpers.js";
 
 describe("smoke-sync", () => {
   const root = tempDir("ef-smoke-sync-test-");
-  afterAll(() => rmSync(root, { recursive: true, force: true }));
+  afterAll(() => rmTemp(root));
 
   test("installs the newest published generation into the store", async () => {
     const r1 = buildPackage(join(root, "r1"));

@@ -5,10 +5,11 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadBaseline } from "../../scripts/reading-accept.js";
+import { rmTemp } from "./helpers.js";
 
 let root: string;
 
@@ -38,7 +39,7 @@ beforeAll(() => {
 });
 
 afterAll(() => {
-  rmSync(root, { recursive: true, force: true });
+  rmTemp(root);
 });
 
 describe("gate baseline loading", () => {
