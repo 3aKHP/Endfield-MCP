@@ -202,6 +202,7 @@ server.tool(
 - 本地化键里的 int64 标识超出 JS 安全整数范围；生产端按十进制字符串写入快照，消费侧 `JsonStore.readJsonInt64Safe()` 原样返回字符串，不做数值转换。
 - 多语言正文在快照的 `words` 表按 `(lang, key)` 索引。消费侧固定的语言代码集合见 `data/languages.ts`（能力假设）；安装校验按快照自带的覆盖统计逐语言核对行数，不假设具体语言集合。
 - 资源路径约定是契约的一部分：正斜杠、无前导 `/`、无 `..` 段。
+- Windows 上文件刚写入并关闭后可能短暂仍被锁，句柄未关的文件则完全无法重命名或删除（POSIX 无此限制，Linux 上不可见）：快照 store 的重命名与删除一律经 `reading/fsRetry.ts` 的重试包装，测试清理用 `tests/reading/helpers.ts` 的 `rmTemp()`；不要在测试里 shell 出 `rm`，也不要在关闭数据库后立刻 `unlink`。
 
 ### 网络与快照发布下载
 
