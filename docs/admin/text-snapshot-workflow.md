@@ -88,6 +88,15 @@ store 目录（`EF_STORY_HOME` 可覆盖；默认在平台数据目录下的 `en
   重试。
 - 接管的残留边界：被接管的旧写者不会被取消，仍可能把自己的安装做完；但它释放时删不掉后继者的
   锁，指针写入始终是原子改名，最坏结果只是两个代际并存、留待下次安装清理，已安装的代际不受损。
+- 磁盘预算：安装前检查剩余空间，需要「压缩包 + 解包库 + 64 MiB 余量」（`install.ts` 的
+  `packageDiskBytes`），不足即拒绝、不落盘。当前候选包压缩包 132,517,924 B（约 126 MiB）、
+  解包库 365,023,232 B（约 348 MiB）。store 长期保留 current 与 previous 两代（约 700 MiB），
+  安装期间 staging 还要同时容纳压缩包与解包库（峰值约 474 MiB）——为一次更新预留约 1.2 GiB
+  空间是稳妥口径。
+- 回到上一代没有专门命令：把旧三件套目录用 `endfield-mcp story import <目录>` 重新导入即可
+  （导入只受 `EF_STORY_PIN` 一致性约束，不受「只向前」规则限制）；或在更新前就设 `EF_STORY_PIN`
+  停在旧代。清理永远保留当前、上一可用、锁定与在用四类代际，其余退役满 24 小时后在下一次
+  安装或更新时删除——更新后磁盘占用不会立刻回落。
 - 管理命令：`endfield-mcp story status | install | update | import <目录> | verify`，每条命令
   输出一份 JSON 到 stdout，诊断走 stderr。
 
@@ -97,7 +106,11 @@ store 目录（`EF_STORY_HOME` 可覆盖；默认在平台数据目录下的 `en
 
 1. **上游发布与受纳**。生产端发布 `reading-<资源版本>-r<N>`；维护者取得三件套目录后跑验收门禁
    （见下）。首个发布被受纳时，把它的 tag 与清单 SHA-256 填入 `anchor.ts` 的首发锚点并提交——
-   这是自动首装能工作的前提。
+   这是自动首装能工作的前提。两个字段都非空锚点才算就绪（`anchorReady()`）：`tag` 填发布 tag，
+   `manifestSha256` 填清单文件的 64 位小写十六进制摘要。计算命令：Linux
+   `sha256sum endfield.sqlite.manifest.json`；macOS `shasum -a 256 endfield.sqlite.manifest.json`；
+   Windows PowerShell `(Get-FileHash endfield.sqlite.manifest.json -Algorithm SHA256).Hash.ToLower()`。
+   锚点未填充时自动首装保持关闭，用户路径是 `story import`。
 2. **版本提交**。按 `docs/dev/WORKFLOW.md` 的发布路径：`ts/package.json` 去掉 `-dev` 后缀，
    同步 `ts/CHANGELOG.md`、`STATUS.md`、`ROADMAP.md`；tag 必须与包版本逐字相等
    （`scripts/release-refs.ts` 是 CD 的 tag 闸门，`v0.5.0` 配 `0.5.0-dev.0` 会被拒绝）。
@@ -111,10 +124,12 @@ store 目录（`EF_STORY_HOME` 可覆盖；默认在平台数据目录下的 `en
    再与随仓基线比较。比较是默认行为且不可静默失败：基线缺失、不可读或格式不对时，门禁在安装
    开始前以 `1` 退出；`--no-baseline` 是唯一跳过比较的方式。退出码：`0` 通过；`1` 检查或比较
    失败；`2` 用法错误。stdout 恰好一份 JSON 摘要，进度全在 stderr。整类归零、断链或错序、
-   关键样例失败为致命；计数增减与样例列表变化记入 notes，不阻塞。
+   关键样例失败为致命；计数增减与样例列表变化记入 notes，不阻塞。`EF_BIN` 可指定被测可执行
+   文件；默认跑源码入口（无需构建），验收打包产物时把它指向安装后的 `endfield-mcp` bin。
 4. **基线再生成**。`ts/tests/reading/baseline.json` 只含计数、标识与三件摘要。切换到新的受纳
-   代际且门禁零失败时，用 `--write-baseline` 显式重建并随版本提交一起入库；比较失败绝不顺手写
-   基线。合成夹具的基线 `baseline-fixture.json` 用 `--fixture --write-baseline` 再生。
+   代际且门禁零失败时，用 `--write-baseline` 显式重建；比较失败绝不顺手写基线。写完基线后，
+   必须再用默认比较模式跑一遍门禁，确认对新基线 `exit 0` 后才随版本提交入库。合成夹具的基线
+   `baseline-fixture.json` 用 `--fixture --write-baseline` 再生，同样再以 `--fixture` 比较一遍。
 5. **打 tag 发版**。`v*` tag 推送触发 CD：verify（tag 闸门 + typecheck/test + 打包检查）→
    `publish-npm.ts`（OIDC Trusted Publishing，重跑安全）→ GitHub Release 附上同一个经检查的
    tarball。CI 永不 publish。
