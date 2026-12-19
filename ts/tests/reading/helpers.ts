@@ -14,6 +14,7 @@ import {
   rmSync,
   unlinkSync,
   writeFileSync,
+  type RmSyncOptions,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -26,6 +27,7 @@ import {
   type CountedTable,
   type ReadingManifest,
 } from "../../src/reading/contract.js";
+import { withFsRetrySync } from "../../src/reading/fsRetry.js";
 
 export const FIXTURE = join(import.meta.dir, "..", "fixtures", "reading");
 export const ZERO = "0".repeat(64);
@@ -62,6 +64,23 @@ export function fixtureManifest(): ReadingManifest {
 
 export function tempDir(prefix = "ef-reading-"): string {
   return mkdtempSync(join(tmpdir(), prefix));
+}
+
+/**
+ * Remove a test's temporary path. On Windows the removal is retried while a
+ * leftover handle (a virus scanner, a database whose close is still pending)
+ * holds the path, and a final failure is tolerated: a leftover temporary
+ * directory is harmless there and must not fail a test that passed. On other
+ * platforms this is exactly `rmSync(path, options)`.
+ */
+export function rmTemp(path: string, options: RmSyncOptions = {}): void {
+  try {
+    withFsRetrySync(() =>
+      rmSync(path, { recursive: true, force: true, ...options }),
+    );
+  } catch (err) {
+    if (process.platform !== "win32") throw err;
+  }
 }
 
 /** Copy the shared fixture into a fresh package directory. */
@@ -169,7 +188,7 @@ export function buildPackage(
     return manifest;
   } finally {
     db.close();
-    rmSync(work, { force: true });
+    rmTemp(work);
   }
 }
 

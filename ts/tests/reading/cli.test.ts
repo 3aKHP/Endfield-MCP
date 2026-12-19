@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
 import {
@@ -11,6 +11,7 @@ import {
   fixtureManifest,
   offlineReleases,
   readPackage,
+  rmTemp,
   selectedVariant,
   tempDir,
 } from "./helpers.js";
@@ -34,7 +35,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   env.afterEach();
-  for (const r of roots.splice(0)) rmSync(r, { recursive: true, force: true });
+  for (const r of roots.splice(0)) rmTemp(r);
 });
 
 function io() {

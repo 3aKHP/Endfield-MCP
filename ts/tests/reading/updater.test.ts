@@ -1,11 +1,12 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { readdirSync, rmSync } from "node:fs";
+import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import {
   FIXTURE_TAG,
   buildPackage,
   copyFixture,
   readPackage,
+  rmTemp,
   selectedVariant,
   sha256,
   tempDir,
@@ -66,7 +67,7 @@ function fakeGitHub(listing: Listing[], options: { order?: "reverse" } = {}) {
 
 const dirs: string[] = [];
 afterEach(() => {
-  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+  for (const d of dirs.splice(0)) rmTemp(d);
 });
 function sandbox(): { dir: string; store: GenerationStore } {
   const dir = tempDir("ef-updater-");

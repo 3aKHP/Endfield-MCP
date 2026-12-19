@@ -3,7 +3,6 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
-  rmSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
@@ -12,6 +11,7 @@ import {
   FIXTURE_TAG,
   buildPackage,
   copyFixture,
+  rmTemp,
   selectedVariant,
   tempDir,
 } from "./helpers.js";
@@ -24,7 +24,7 @@ import {
 
 const dirs: string[] = [];
 afterEach(() => {
-  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+  for (const d of dirs.splice(0)) rmTemp(d);
 });
 function sandbox(): { dir: string; home: string; store: Store } {
   const dir = tempDir("ef-store-");

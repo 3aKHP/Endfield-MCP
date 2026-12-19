@@ -3,7 +3,6 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
-  rmSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
@@ -18,6 +17,7 @@ import {
   fixtureManifest,
   offlineReleases,
   readPackage,
+  rmTemp,
   selectedVariant,
   tempDir,
 } from "./helpers.js";
@@ -44,7 +44,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   env.afterEach();
-  rmSync(root, { recursive: true, force: true });
+  rmTemp(root);
 });
 
 describe("text snapshot runtime", () => {

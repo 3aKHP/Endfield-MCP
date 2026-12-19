@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import {
   downloadAsset,
   listReleases,
   openAsset,
   readAsset,
 } from "../../src/api/readingRelease.js";
+import { rmTemp } from "./helpers.js";
 
 // Every request goes to an in-process stub: these tests never touch the network.
 interface Call {
@@ -44,7 +45,7 @@ const API = "https://api.example";
 
 const SCRATCH = "/tmp/ef-release-client-test";
 beforeEach(() => mkdirSync(SCRATCH, { recursive: true }));
-afterEach(() => rmSync(SCRATCH, { recursive: true, force: true }));
+afterEach(() => rmTemp(SCRATCH));
 
 describe("release listing", () => {
   test("reads every page and sends the token to the API only", async () => {

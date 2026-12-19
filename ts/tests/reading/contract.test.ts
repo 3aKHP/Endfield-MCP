@@ -7,7 +7,6 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
-  rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -25,6 +24,7 @@ import {
   selectReadingRelease,
 } from "../../src/reading/discovery.js";
 import { install, verifyManifest } from "../../src/reading/install.js";
+import { rmTemp } from "./helpers.js";
 
 // Cross-repository contract test for efdp-reading/v1. The fixture under
 // tests/fixtures/reading is byte-identical to the copy kept by the producer.
@@ -188,7 +188,7 @@ describe("reading contract: install", () => {
       }
       expect(readdirSync(join(dir, "generations", "active"))).toEqual(["endfield.sqlite"]);
     } finally {
-      rmSync(dir, { recursive: true, force: true });
+      rmTemp(dir);
     }
   });
 
@@ -225,7 +225,7 @@ describe("reading contract: install", () => {
         db.close();
       }
     } finally {
-      rmSync(dir, { recursive: true, force: true });
+      rmTemp(dir);
     }
   });
 
