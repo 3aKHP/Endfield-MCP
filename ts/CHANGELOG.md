@@ -4,6 +4,27 @@ All notable changes to Endfield-MCP (TypeScript implementation) are recorded
 here. Format follows [Keep a Changelog](https://keepachangelog.com/),
 versioning follows [Semantic Versioning](https://semver.org/).
 
+## [0.5.2] — 2026-12-19 — Strict acceptance baseline keySets and blanked-text detection
+
+### Fixed
+
+- **Blanked text body detection in `accept:reading`.** Records per-language
+  `words` completeness counts (`total`, `nonEmpty`, `blank`, no text bodies)
+  from the verified SQLite snapshot using the shared blank-character set
+  (` \t\r\n\v\f\u00a0\u3000`). `compareBaseline` fails when a language
+  disappears, `total` or `nonEmpty` drops, `blank` increases (including when a
+  blanked line is offset by an added non-empty line), or required `words` /
+  `keySets` sub-fields are missing.
+- **Strict baseline enforcement and `r1` baseline completion.**
+  `--strict-baseline` now requires complete `keySets` (`mainScenes`,
+  `mainSources`, `branches`) and valid per-language `words` integrity counts
+  (`nonEmpty + blank === total`) in addition to a valid 64-hex
+  `package.snapshot`. Regenerated `tests/reading/baseline.json` (r1) and
+  `tests/reading/baseline-fixture.json` to include `keySets` and `words`; all
+  previously committed fields in `baseline.json` are unchanged.
+- **Local `Set` tracking in `collectKeySets`.** Uses local `Set` instances for
+  O(N) deduplication while preserving insertion order.
+
 ## [0.5.1] — 2026-12-19 — Default text continuation and cross-generation gate hardening
 
 ### Fixed

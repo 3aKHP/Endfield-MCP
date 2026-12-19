@@ -226,6 +226,38 @@ describe("acceptance comparison", () => {
     expect(r2.hardFailures).toContain("catalog scope chat is empty");
   });
 
+  test("blanked text body fails even when key, row count, and other languages match", () => {
+    const base = baseline({
+      words: {
+        CN: { total: 100, nonEmpty: 100, blank: 0 },
+        EN: { total: 100, nonEmpty: 100, blank: 0 },
+      },
+    });
+    const blanked = structuredClone(base);
+    blanked.words!.EN = { total: 100, nonEmpty: 99, blank: 1 };
+    const r = compareBaseline(base, blanked);
+    expect(r.hardFailures).toEqual([]);
+    expect(r.reviewFailures).toContain("words EN non-empty dropped: 100 → 99");
+    expect(r.reviewFailures).toContain("words EN blank increased: 0 → 1");
+
+    const droppedLang = structuredClone(base);
+    delete droppedLang.words!.EN;
+    const r2 = compareBaseline(base, droppedLang);
+    expect(r2.hardFailures).toContain("words language EN disappeared");
+
+    const missingWords = structuredClone(base);
+    delete missingWords.words;
+    const r3 = compareBaseline(base, missingWords);
+    expect(r3.reviewFailures).toContain(
+      "candidate summary is missing words integrity counts required by baseline",
+    );
+
+    const compensated = structuredClone(base);
+    compensated.words!.EN = { total: 101, nonEmpty: 100, blank: 1 };
+    const r4 = compareBaseline(base, compensated);
+    expect(r4.reviewFailures).toEqual(["words EN blank increased: 0 → 1"]);
+  });
+
   test("approval waives exact review findings only for matching generations and blocks reuse", () => {
     const base = baseline();
     const candidate = baseline();
