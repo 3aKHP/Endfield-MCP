@@ -160,6 +160,16 @@ versioning follows [Semantic Versioning](https://semver.org/).
 - **The integrity failure reason stays readable on heavy damage.** When
   `pragma quick_check` reports page damage across many rows, the reason
   carries the first rows plus a total instead of quoting every row.
+- **Windows installs failed on file locks.** On Windows a file or directory
+  cannot be renamed or removed while any handle to it is open — a virus
+  scanner examining a file that was just written and closed, or a close that
+  is still pending — and the store's renames and removals hit this on every
+  install. On Windows only, those operations (installer, store writer and
+  single-writer lock) are now retried while the error is `EBUSY`, `EPERM` or
+  `ENOTEMPTY`, with a short backoff: up to 10 s for small files and up to
+  60 s for the paths that hold a whole library and its staging area; when
+  the retries run out the original error surfaces. Other platforms run each
+  operation once and throw at once, unchanged.
 
 ### Known issues
 
