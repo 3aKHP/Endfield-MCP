@@ -12,7 +12,6 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
-  unlinkSync,
   writeFileSync,
   type RmSyncOptions,
 } from "node:fs";
@@ -77,11 +76,16 @@ export function tempDir(prefix = "ef-reading-"): string {
  */
 export function rmTemp(path: string, options: RmSyncOptions = {}): void {
   try {
-    withFsRetrySync(() =>
-      rmSync(path, { recursive: true, force: true, ...options }),
+    // Below Bun's five-second hook timeout, so a path that stays locked can
+    // never fail the hook of a test that passed.
+    withFsRetrySync(
+      () => rmSync(path, { recursive: true, force: true, ...options }),
+      { budgetMs: 3_000 },
     );
   } catch (err) {
     if (process.platform !== "win32") throw err;
+    // The message names the entry that stayed locked.
+    console.error(`rmTemp: leaving a locked path behind: ${err instanceof Error ? err.message : String(err)}`);
   }
 }
 
@@ -156,7 +160,6 @@ export function buildPackage(
       .all();
     db.close();
     const plain = readFileSync(work);
-    unlinkSync(work);
     const gz = gzipSync(plain);
     const coverage = Buffer.from(
       JSON.stringify({
