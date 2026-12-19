@@ -1,8 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import {
-  DEFAULT_DATA_PATH,
+  LEGACY_DATA_PATH,
   DEFAULT_STORY_HOME,
+  MAX_STORY_UPDATE_HOURS,
   loadStoryConfig,
 } from "../../src/config.js";
 
@@ -19,8 +20,8 @@ describe("text snapshot configuration", () => {
       pin: null,
       githubToken: null,
     });
-    expect(dirname(cfg.home)).toBe(dirname(DEFAULT_DATA_PATH));
-    expect(basename(cfg.home)).not.toBe(basename(DEFAULT_DATA_PATH));
+    expect(dirname(cfg.home)).toBe(dirname(LEGACY_DATA_PATH));
+    expect(basename(cfg.home)).not.toBe(basename(LEGACY_DATA_PATH));
   });
 
   test("EF_DATA_PATH and mirror settings never move the store", () => {
@@ -74,5 +75,16 @@ describe("text snapshot configuration", () => {
     expect(() => loadStoryConfig({ EF_STORY_PIN: "reading-a-r0" })).toThrow(
       "EF_STORY_PIN",
     );
+  });
+
+  test("a huge update period is clamped to what a timer can schedule", () => {
+    // Past 2^31 - 1 ms setInterval overflows and would fire immediately.
+    expect(loadStoryConfig({ EF_STORY_UPDATE_HOURS: "600000" }).updateHours).toBe(
+      MAX_STORY_UPDATE_HOURS,
+    );
+    expect(loadStoryConfig({ EF_STORY_UPDATE_HOURS: "596" }).updateHours).toBe(
+      596,
+    );
+    expect(loadStoryConfig({ EF_STORY_UPDATE_HOURS: "0" }).updateHours).toBe(0);
   });
 });

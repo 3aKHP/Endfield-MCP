@@ -11,13 +11,15 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   rmSync,
+  statSync,
   unlinkSync,
   writeFileSync,
   type RmSyncOptions,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 import {
   COUNTED_TABLES,
@@ -28,6 +30,8 @@ import {
   type ReadingManifest,
 } from "../../src/reading/contract.js";
 import { withFsRetrySync } from "../../src/reading/fsRetry.js";
+import { install } from "../../src/reading/install.js";
+import { SnapshotReader } from "../../src/reading/reader.js";
 
 export const FIXTURE = join(import.meta.dir, "..", "fixtures", "reading");
 export const ZERO = "0".repeat(64);
@@ -75,12 +79,52 @@ export function tempDir(prefix = "ef-reading-"): string {
  */
 export function rmTemp(path: string, options: RmSyncOptions = {}): void {
   try {
-    withFsRetrySync(() =>
-      rmSync(path, { recursive: true, force: true, ...options }),
+    // Below Bun's five-second hook timeout, so a path that stays locked can
+    // never fail the hook of a test that passed.
+    withFsRetrySync(
+      () => rmSync(path, { recursive: true, force: true, ...options }),
+      { budgetMs: 3_000 },
     );
   } catch (err) {
     if (process.platform !== "win32") throw err;
+    // The note names the entries that stayed locked.
+    const locked = lockedEntries(path);
+    console.error(
+      `rmTemp: leaving a locked path behind (${path}): ${locked.join(", ") || (err instanceof Error ? err.message : String(err))}`,
+    );
   }
+}
+
+/** Windows diagnosis: the files under `path` that still refuse removal. */
+function lockedEntries(path: string): string[] {
+  const locked: string[] = [];
+  const walk = (dir: string): void => {
+    let names: string[];
+    try {
+      names = readdirSync(dir);
+    } catch {
+      return;
+    }
+    for (const name of names) {
+      const entry = join(dir, name);
+      let directory = false;
+      try {
+        directory = statSync(entry).isDirectory();
+      } catch {
+        continue;
+      }
+      if (directory) walk(entry);
+      else {
+        try {
+          unlinkSync(entry);
+        } catch {
+          locked.push(relative(path, entry));
+        }
+      }
+    }
+  };
+  walk(path);
+  return locked;
 }
 
 /** Copy the shared fixture into a fresh package directory. */
@@ -113,8 +157,8 @@ export interface PackageOptions {
   selected?: string;
   revision?: number;
   res?: string;
-  /** Applied to a working copy of the fixture database. */
-  mutate?: (db: Database) => void;
+  /** Applied to a working copy of the fixture database; `snapshot` is the identity the package will carry. */
+  mutate?: (db: Database, snapshot: string) => void;
 }
 
 /**
@@ -133,7 +177,6 @@ export function buildPackage(
   );
   const db = new Database(work);
   try {
-    options.mutate?.(db);
     const selected = options.selected ?? base.inputs.selected;
     const revision = options.revision ?? base.revision;
     const snapshot = deriveSnapshot({
@@ -141,6 +184,7 @@ export function buildPackage(
       region: base.region,
       selected,
     });
+    options.mutate?.(db, snapshot);
     db.run("update snapshot set id=?", [snapshot]);
     db.run("update provenance set selected=?", [selected]);
     const counts = Object.fromEntries(
@@ -154,7 +198,6 @@ export function buildPackage(
       .all();
     db.close();
     const plain = readFileSync(work);
-    unlinkSync(work);
     const gz = gzipSync(plain);
     const coverage = Buffer.from(
       JSON.stringify({
@@ -207,6 +250,18 @@ export function readTextOrNull(path: string): string | null {
   } catch {
     return null;
   }
+}
+
+/** Rewrite a generation's metadata so that it left use `hours` ago. */
+export function retireAgo(home: string, snapshot: string, hours = 25): void {
+  const path = join(home, "generations", snapshot, "meta.json");
+  const meta = JSON.parse(readFileSync(path, "utf8")) as {
+    installedAt: number;
+  };
+  writeFileSync(
+    path,
+    JSON.stringify({ ...meta, retiredAt: Date.now() - hours * 60 * 60_000 }),
+  );
 }
 
 /**
@@ -279,5 +334,28 @@ export function envSandbox(keys: string[]): {
         else process.env[k] = saved[k];
       }
     },
+  };
+}
+
+/**
+ * Build a package with the given content, install it through the production
+ * installer into a private directory and open it. Returns the reader and
+ * everything needed to clean up.
+ */
+export async function openPackage(
+  dir: string,
+  options: PackageOptions,
+): Promise<{
+  reader: SnapshotReader;
+  snapshot: string;
+  manifest: ReadingManifest;
+}> {
+  const manifest = buildPackage(join(dir, "package"), options);
+  const database = join(dir, "installed", "endfield.sqlite");
+  await install(join(dir, "package"), database);
+  return {
+    reader: SnapshotReader.open(database),
+    snapshot: manifest.snapshot,
+    manifest,
   };
 }

@@ -3,282 +3,155 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Runtime: Bun](https://img.shields.io/badge/runtime-Bun-000000)](https://bun.sh)
 
-**Language / 语言：** [English](#english) | [中文](#中文)
+面向《[明日方舟：终末地](https://endfield.hypergryph.com/)》同人创作的 MCP Server。为任何 MCP 兼容客户端（Claude Desktop、Claude Code、Chatbox 等）提供两类能力：
 
----
+- **本地游戏文本**：安装一份经校验的文本快照（`efdp-reading/v1`）后即可离线检索与连续阅读——主线与邀约剧情、任务时间线、干员档案与语音、游戏内文献与百科，支持十四种语言（默认中文）。
+- **在线 Wiki**：实时检索 [Endfield Talos Wiki](https://endfield.wiki.gg)（英文，内容由调用方 LLM 桥接语言）。
 
-<a id="english"></a>
+本项目是 [PRTS-MCP](https://github.com/3aKHP/prts-mcp) 的姊妹项目，单一 TypeScript 实现（`ts/` 目录），一套代码同时覆盖本地 stdio 传输与远程 Streamable HTTP（stateless）传输。
 
-## English
+> 从 0.4.x 升级：工具面从 19 个收敛为 8 个，游戏文本改为本地文本快照。请先读[迁移指南](docs/migration-0.5.md)。
 
-An MCP Server for [*Arknights: Endfield*](https://endfield.hypergryph.com/) fan creation. It gives any MCP-compatible client — Claude Desktop, Claude Code, Chatbox, and more — live access to Endfield lore, character info, and world-building entries via the [Endfield Talos Wiki](https://endfield.wiki.gg).
-
-This is the sibling project of [PRTS-MCP](https://github.com/3aKHP/prts-mcp) (for the original *Arknights*). Same architecture philosophy, modernized to a single TypeScript implementation on Bun — one codebase covers both the local stdio transport (Claude Desktop) and the remote Streamable HTTP transport (shared servers).
-
-### Current Status (`0.4.1`)
-
-19 tools across four domains — 6 Wiki, 5 Character, 4 Story, 4 Worldview — all end-to-end working and verified. GameData (characters, story, worldview) is served from `3aKHP/EndFieldGameData` with auto-sync + bundled offline fallback.
-
-| Tool | Description |
-|------|-------------|
-| `ef_search_wiki(query, limit?)` | Search Endfield Talos Wiki by keyword |
-| `ef_read_wiki_page(page_title, section_index?)` | Fetch plain-text content of a wiki page |
-| `ef_list_wiki_sections(page_title)` | Section table of contents for a page |
-| `ef_get_wiki_categories(page_title)` | Category tags for a page |
-| `ef_get_wiki_links(page_title, direction?, limit?)` | Outbound links or inbound backlinks |
-| `ef_get_wiki_template(page_title)` | Structured template data (key-value pairs) |
-| `ef_list_characters(lang?)` | List all characters with resolved names/profession/rarity |
-| `ef_search_characters(pattern, max_results?, lang?)` | Regex search across character fields |
-| `ef_get_character_archives(char_id)` | Character background-story text (3 sections) |
-| `ef_get_character_voices(char_id)` | Character voice lines with trigger conditions |
-| `ef_get_character_basic_info(char_id)` | Character numeric info (profession/rarity/CV/etc.) |
-| `ef_list_story_chapters()` | Story chapter list (364 chapters) |
-| `ef_list_stories(chapter_id)` | Scenes within a story chapter |
-| `ef_read_story(story_key)` | Full dialogue scene text |
-| `ef_search_stories(pattern, max_results?)` | Full-text search across 9271 story scenes |
-| `ef_list_lore_categories()` | Browse in-game PRTS archive and encyclopedia category trees |
-| `ef_search_lore(pattern, max_results?)` | Regex full-text search across PRTS archive documents |
-| `ef_read_lore_document(doc_id)` | Read full body text of a PRTS archive document (with reverse wiki links) |
-| `ef_get_wiki_entry(entry_id)` | Read an in-game encyclopedia entry and its linked PRTS document ID |
-
-Wiki content is in English (the wiki's primary language). Tool descriptions are in Chinese. The calling LLM bridges the content language as needed.
-
-### Data Sources
-
-- **Endfield Talos Wiki** (`https://endfield.wiki.gg/api.php`) — lore articles, faction info, world-building entries. Live HTTP requests with browser-style headers (the wiki's WAF blocks bare bots).
-- **Self-hosted GameData mirror** ([`3aKHP/EndFieldGameData`](https://github.com/3aKHP/EndFieldGameData)) — text-only JSON bundles (`endfield-tables.zip`, `endfield-story-CN.zip`, `endfield-worldview.zip`) derived from [`Variante/endfield_research_kit`](https://github.com/Variante/endfield_research_kit) exports; no binary assets redistributed.
-
-#### Why these sources
-
-During v0.1 planning we evaluated every candidate Endfield wiki / data source and selected on technical merit:
-
-| Candidate | Verdict | Reason |
-|-----------|---------|--------|
-| `endfield.wiki.gg` | ✅ Selected | Standard MediaWiki 1.43.6, `api.php` usable with browser-style headers. Largest English Endfield wiki. |
-| `endfield.prts.chat` | ❌ Rejected | Not a wiki — it's an AI RAG query tool. Custom FastAPI backend with no public API; all probed endpoints 404. |
-| `endfield.games` (END Wiki) | ❌ Rejected | Pure SPA, no MediaWiki, no machine-readable API. |
-| `Variante/endfield_research_kit` | ⚠️ Indirect | Local export toolkit, not a data source. Its output contract (`export_full/structured/StreamingAssets/Table/*.json`) defines the schema our mirror will follow. Explicitly forbids redistribution of proprietary content. |
-| `daydreamer-json/ak-endfield-api-archive` | ⚠️ Future option | Archives official API responses every 5 min. Possible alternative for v0.3+ if mirror maintenance becomes a burden. |
-
-The selection rationale is documented so future contributors don't re-litigate it. If you're proposing a new source, read this table first.
-
-### Quick Start
-
-**Prerequisites:** [Bun](https://bun.sh) ≥ 1.2.
+## 安装
 
 ```bash
-git clone https://github.com/3aKHP/Endfield-MCP.git
-cd Endfield-MCP/ts
-bun install
+npm install -g endfield-mcp
 ```
 
-**Local stdio (Claude Desktop / Claude Code):**
+运行要求 [Bun](https://bun.sh) **>= 1.2**：包的入口 `dist/server.js` 带 `#!/usr/bin/env bun` 解释器声明，`package.json` 的 `engines` 要求 `bun >= 1.2`；运行时不使用 Node.js。
 
-```bash
-bun run src/server.ts
-```
-
-Or add to your MCP client config (paths use forward slashes on all platforms; on Windows you can also use backslashes):
+MCP 客户端配置（全局安装后直接用命令名；`bun` 须在 `PATH` 上）：
 
 ```json
 {
   "mcpServers": {
     "endfield": {
-      "command": "bun",
-      "args": ["run", "/absolute/path/to/Endfield-MCP/ts/src/server.ts"]
+      "command": "endfield-mcp"
     }
   }
 }
 ```
 
-**Remote HTTP server:**
+从源码运行（开发者）：克隆仓库后在 `ts/` 目录执行 `bun install`，再 `bun run src/server.ts`。
+
+## 首次运行
+
+游戏文本不随包分发。首次启动时本地还没有任何快照，服务会**自动进行首次安装**：启动至多等待 8 秒，装完即直接可用；未装完则安装继续在后台进行，本次启动以「不可用」状态照常运行，装好的快照在**下次启动**时生效；若安装在这 8 秒内就失败，服务会如实报告失败原因和当下可用的重试命令——锚点未填充时是 `endfield-mcp story import <数据包目录>`，填充后是 `endfield-mcp story install`（Wiki 工具不受影响）。
+
+- **规模与耗时**：快照发布于 [`3aKHP/endfield-data-pipeline`](https://github.com/3aKHP/endfield-data-pipeline) 的 GitHub Releases，解包后的查询库约 350 MB。安装与校验（摘要、结构、抽样查询）实测约 10 秒；下载时间取决于网络。每次启动会对所选代际做一次 SQLite 结构完整性检查（`quick_check`，当前规模约 0.6 秒），结构损坏的代际会被跳过并回退到上一可用代际。该检查不覆盖每一个字节，逐字节的 SHA-256 校验在下载与安装时进行（边界见 [`STATUS.md`](STATUS.md) 已知遗留）。
+- **首份快照从哪来**：全新安装的第一份快照不参与自动发现，它由内置的首发锚点固定（发布 tag 与清单 SHA-256，写死在代码里）；后续更新按发布标签里的数字只向前选择。机制细节见[文本快照工作流](docs/admin/text-snapshot-workflow.md)。
+- **显式预取**（推荐：先装好再启动客户端）：
+
+  ```bash
+  endfield-mcp story install
+  ```
+
+- **离线导入**：拿不到外网时，把受信任的三件套（`endfield.sqlite.manifest.json`、`endfield.sqlite.coverage.json`、`endfield.sqlite.gz`）放进一个目录，然后：
+
+  ```bash
+  endfield-mcp story import <数据包目录>
+  ```
+
+  导入与下载走同一套完整校验，任何一步失败都不改动已安装的代际；存在计数为 0 的数据表、或缺少契约要求索引的包，会在安装时被直接拒绝。
+- **失败之后**：看启动 stderr 或本地工具返回的中文原因；用 `endfield-mcp story status` 查看安装状态；已安装代际全部不可用时，`endfield-mcp story install` 会经首发锚点重新下载修复（锚点未填充时改用 `endfield-mcp story import <数据包目录>`，重复导入同一受信任包也会先校验已装代际、损坏则替换）；`endfield-mcp story verify` 对当前代际重跑完整校验。
+
+## 八个工具
+
+| 工具 | 解决的问题 | 主要参数 |
+|------|------------|----------|
+| `ef_search` | 全文检索游戏内文本，命中可直接打开 | `scope`（资料域或 `all`）、`query`（连续原文或正则）、`mode`（`literal`/`regex`）、`lang`、`speaker`、`offset` |
+| `ef_catalog` | 浏览可读资料的目录：任务、通讯、干员、文献、百科，以及主线/邀约的范围清单 | `scope`、`parent`（lore/wiki 逐级下钻）、`query`（定位任务、筛选干员）、`offset` |
+| `ef_story` | 定位剧情并连续阅读：主线、邀约、单个任务、通讯、对话树 | `kind`、`target`、`cursor`（续读）、`guide`（导读）、`appendix`（其余分支文本）、`choices`（分支路径）、`lang`（仅 `kind=scene`，其余阅读只有中文） |
+| `ef_timeline` | 查任务步骤、场景归属及其依据 | `kind`、`target`、`section`（`primary`/`unplaced`）、`offset` |
+| `ef_character` | 查干员：基本信息、档案、语音、相关任务 | `name`、`section`（`basic`/`archives`/`voices`/`stories`）、`lang`、`offset` |
+| `ef_document` | 按标识读资料：游戏内文献、百科条目、场景的原始记录、某个本地化键的全部译文与引用 | `kind`（`lore`/`wiki`/`scene`/`text`）、`target`、`lang`、`offset` |
+| `ef_wiki_search` | 在线搜索英文 Wiki 页面，返回标题与摘要 | `query`、`mode`（`text`/`title`）、`limit`、`filter_technical` |
+| `ef_wiki_page` | 读取英文 Wiki 页面的正文、章节、链接、分类或模板数据 | `title`、`action`（`read`/`sections`/`links`/`categories`/`template`）、`section`、`direction`、`limit` |
+
+列表类回答都用 `continue`/`next`/`offset` 分页；剧情用 `cursor` 续读，游标绑定数据代际，被拒绝时会附带从首页重新开始的完整调用参数。默认返回文本（Markdown 或 JSON）；设 `EF_STRUCTURED=1` 后同时返回 `structuredContent`。参数的完整定义以 `ts/src/tools/` 里各工具的 schema 与描述为准。
+
+## 传输
+
+**stdio（默认）**：本地客户端直接使用，无需额外配置。
+
+**Streamable HTTP（stateless）**：远程或共享部署：
 
 ```bash
-EF_TRANSPORT=http PORT=3000 bun run src/server.ts
-# MCP endpoint: http://localhost:3000/mcp  (POST only, stateless)
-# Health check:  http://localhost:3000/health
+EF_TRANSPORT=http PORT=3000 HOST=0.0.0.0 endfield-mcp
+# MCP 端点：  http://localhost:3000/mcp   （仅 POST；GET 返回 405）
+# 健康检查：  http://localhost:3000/health （已绑定快照 200；未绑定 503，附原因与重试命令）
 ```
 
-### Configuration (Environment Variables)
+无状态模式下每个请求独立处理，跨请求续读只靠游标本身，不依赖服务端记忆。
 
-| Variable | Default | Allowed | Purpose |
-|----------|---------|---------|---------|
-| `EF_TRANSPORT` | `stdio` | `stdio` \| `http` | Transport selection |
-| `EF_DATA_PATH` | per-user data dir | absolute path | GameData location (setting this disables auto-sync) |
-| `EF_WIKI_ENDPOINT` | `https://endfield.wiki.gg/api.php` | URL | Wiki API URL override |
-| `EF_WIKI_UA` | Chrome-style UA | string | User-Agent for wiki requests (WAF may reject bare bots) |
-| `EF_WIKI_REFERER` | `https://endfield.wiki.gg/` | URL | Referer for wiki requests |
-| `PORT` | `3000` | port number | HTTP listen port (`http` transport only) |
-| `HOST` | `0.0.0.0` | hostname | HTTP listen host (`http` transport only) |
-| `GITHUB_MIRRORS` | (unset) | comma-separated URLs | ghproxy-style mirror URLs for asset downloads (no trailing slash) |
-| `EF_PERF_LOG` | (unset) | `1` \| `true` | Enable per-call latency, memory, and cache summary logging to stderr |
-| `EF_MEMORY_BUDGET_MB` | `384` | number (`0` disables) | RSS threshold (MiB) above which rebuildable caches are evicted |
+注意：`/mcp` 与 `/health` 没有任何鉴权，能访问到端口的客户端都能调用全部工具。`HOST` 默认即 `0.0.0.0`（监听所有网卡）——只在本机使用时请显式设 `HOST=127.0.0.1`，需要对外时把它放到带鉴权的反向代理后面。
 
-### Verification
+## 配置（环境变量）
+
+| 变量 | 默认值 | 用途 |
+|------|--------|------|
+| `EF_TRANSPORT` | `stdio` | 传输方式；`http`（或 `streamable-http`）启用 Stateless Streamable HTTP |
+| `PORT` | `3000` | HTTP 监听端口（仅 `http`） |
+| `HOST` | `0.0.0.0` | HTTP 监听地址（仅 `http`） |
+| `EF_STORY_DB` | （未设置） | 直接只读打开指定的快照数据库，不安装、不更新；设置后 `story update`/`story import` 会拒绝执行，`story install` 只报告该数据库就绪并照常退出 `0`，不安装任何代际 |
+| `EF_STORY_HOME` | 平台数据目录下的 `endfield-mcp/reading` | 代际 store 目录 |
+| `EF_STORY_AUTO_INSTALL` | 开启 | 设为 `0` 关闭自动首装 |
+| `EF_STORY_UPDATE_HOURS` | `24` | 后台检查快照更新的间隔（小时）；`0` 关闭，最大 `596` |
+| `EF_STORY_PIN` | （未设置） | 锁定的发布标签（`reading-<资源版本>-r<修订>` 形式）：首次安装装它，定时后台检查整体停用，代际变更只经 `story install`/`story update`，导入其他标签被拒绝；格式不对启动即报错 |
+| `GITHUB_TOKEN` | （未设置） | 仅用于提高发布发现 API 的速率上限，绝不随快照下载发送 |
+| `EF_STRUCTURED` | （未设置） | 设为 `1` 时每个工具在文本之外再返回 `structuredContent` |
+| `EF_PERF_LOG` | （未设置） | `1` 或 `true` 时在 stderr 输出每次调用的耗时与内存摘要 |
+| `EF_WIKI_ENDPOINT` | `https://endfield.wiki.gg/api.php` | Wiki API 地址覆盖 |
+| `EF_WIKI_UA` | `endfield-mcp/<版本> (+https://github.com/3aKHP/EndField-MCP)` | Wiki 请求的 User-Agent |
+| `EF_WIKI_REFERER` | `https://endfield.wiki.gg/` | Wiki 请求的 Referer |
+
+默认 store 目录：Linux/macOS 在 `XDG_DATA_HOME`（或 `~/.local/share`）下，Windows 在 `%LOCALAPPDATA%` 下；容器镜像内（`EF_MCP_ROOT=/app`）固定为 `/data/endfield/reading`。
+
+## 快照管理命令（`endfield-mcp story …`)
 
 ```bash
-cd ts
-bun run typecheck                          # TypeScript zero errors
-bun test                                   # unit tests (no network)
-bun run scripts/smoke-live.ts              # live WAF-bypass check (hits the real wiki — run manually, not in CI)
+endfield-mcp story status              # 安装状态、代际清单、锁定与配置
+endfield-mcp story install             # 确保已安装一代快照（执行首次安装规则）
+endfield-mcp story update              # 检查并安装更新的代际（重启后生效）
+endfield-mcp story import <数据包目录>  # 导入受信任的三件套
+endfield-mcp story verify              # 对当前代际重跑完整结构校验
 ```
 
-Or use the all-in-one audit:
+五条命令各向 stdout 输出一份 JSON，诊断走 stderr；退出码 `0` 成功、`1` 失败、`2` 用法错误（不带子命令的 `story` 与 `story help` 打印的用法文本除外）。`install` 与 `update` 支持 `--timeout <分钟>` 限定整体耗时。安装或更新只会移动 store 的指针，正在运行的服务继续读取启动时绑定的那一代，重启后生效；安装或更新成功后，退役的旧代际会被自动清理——退役代际要在闲置满 24 小时后、于下一次安装或更新时才真正删除，当前代际、上一可用代际、被 `EF_STORY_PIN` 锁定的代际和正被进程读取的代际始终保留。
 
-```powershell
-.\scripts\check-runtime.ps1 -Full          # Windows
-./scripts/check-runtime.sh --full          # Unix
-```
-
-### Related Projects
-
-- [PRTS-MCP](https://github.com/3aKHP/prts-mcp) — sibling MCP Server for the original *Arknights*. Architecture blueprint for this project.
-- [Variante/endfield_research_kit](https://github.com/Variante/endfield_research_kit) — local Endfield data export toolkit. Defines the schema our GameData mirror will follow.
-- [Endfield Talos Wiki](https://endfield.wiki.gg) — primary wiki data source.
-
----
-
-<a id="中文"></a>
-
-## 中文
-
-面向《[明日方舟：终末地](https://endfield.hypergryph.com/)》同人创作的 MCP Server。为 MCP 客户端（Claude Desktop、Claude Code、Chatbox 等）提供终末地世界观、角色资料和阵营设定的实时检索能力。
-
-本项目是 [PRTS-MCP](https://github.com/3aKHP/prts-mcp)（明日方舟本体的姊妹项目）的兄弟项目。相同的架构哲学，但简化为基于 Bun 的单 TypeScript 实现——一套代码同时覆盖本地 stdio 传输（Claude Desktop）和远程 Streamable HTTP 传输（共享服务器）。
-
-### 当前状态（`0.4.1`）
-
-19 个工具覆盖四个域——6 个 Wiki、5 个角色、4 个剧情、4 个世界观——全部端到端跑通并验证。GameData（角色 / 剧情 / 世界观）由 [`3aKHP/EndFieldGameData`](https://github.com/3aKHP/EndFieldGameData) 镜像提供，支持自动同步 + bundled 离线兜底。
-
-| 工具 | 说明 |
-|------|------|
-| `ef_search_wiki(query, limit?)` | 关键词搜索 endfield.wiki.gg 词条 |
-| `ef_read_wiki_page(page_title, section_index?)` | 读取指定词条的纯文本内容 |
-| `ef_list_wiki_sections(page_title)` | 列出词条的章节目录 |
-| `ef_get_wiki_categories(page_title)` | 获取词条的分类标签 |
-| `ef_get_wiki_links(page_title, direction?, limit?)` | 获取词条的出链或入链 |
-| `ef_get_wiki_template(page_title)` | 提取词条中的结构化模板数据 |
-| `ef_list_characters(lang?)` | 列出全部角色（含名称/职业/稀有度） |
-| `ef_search_characters(pattern, max_results?, lang?)` | 跨角色字段正则搜索 |
-| `ef_get_character_archives(char_id)` | 角色背景故事文本（3 段档案） |
-| `ef_get_character_voices(char_id)` | 角色语音台词（含触发条件） |
-| `ef_get_character_basic_info(char_id)` | 角色数值信息（职业/稀有度/CV 等） |
-| `ef_list_story_chapters()` | 剧情章节列表（364 章） |
-| `ef_list_stories(chapter_id)` | 章节内的剧情场景列表 |
-| `ef_read_story(story_key)` | 完整剧情对话场景文本 |
-| `ef_search_stories(pattern, max_results?)` | 跨 9271 个剧情场景全文检索 |
-| `ef_list_lore_categories()` | 浏览游戏内 PRTS 档案与百科分类结构 |
-| `ef_search_lore(pattern, max_results?)` | 跨全部 PRTS 档案文档正文正则检索 |
-| `ef_read_lore_document(doc_id)` | 读取单个 PRTS 档案文档全文（附关联百科条目） |
-| `ef_get_wiki_entry(entry_id)` | 读取游戏内百科条目及关联 PRTS 文档 ID |
-
-Wiki 内容以英文为主（站点的主语言），工具描述使用中文。内容由调用方 LLM 负责桥接语言。
-
-### 数据源
-
-- **Endfield Talos Wiki**（`https://endfield.wiki.gg/api.php`）—— 世界观词条、阵营设定、剧情线索。实时 HTTP 请求，需带浏览器风格请求头（站点 WAF 会拦截裸 bot）。
-- **自建 GameData 镜像**（[`3aKHP/EndFieldGameData`](https://github.com/3aKHP/EndFieldGameData)）—— 纯文本 JSON 打包资产（`endfield-tables.zip`、`endfield-story-CN.zip`、`endfield-worldview.zip`），参照 [`Variante/endfield_research_kit`](https://github.com/Variante/endfield_research_kit) 的导出契约生成，不发布二进制资产。
-
-#### 为什么选这些源
-
-v0.1 规划阶段我们评估了每个候选的终末地 wiki / 数据源，按技术可行性筛选：
-
-| 候选 | 结论 | 理由 |
-|------|------|------|
-| `endfield.wiki.gg` | ✅ 选用 | 标准 MediaWiki 1.43.6，带浏览器风格请求头后 `api.php` 可用。最大的英文终末地 wiki。 |
-| `endfield.prts.chat` | ❌ 排除 | 不是 wiki——是个 AI RAG 查询工具。FastAPI 后端无公开 API，探测的所有端点都 404。 |
-| `endfield.games`（END Wiki） | ❌ 排除 | 纯 SPA，非 MediaWiki，无可机读 API。 |
-| `Variante/endfield_research_kit` | ⚠️ 间接使用 | 本地导出工具包，非数据源。其导出契约（`export_full/structured/StreamingAssets/Table/*.json`）定义了我们镜像将遵循的 schema。明确禁止再分发游戏内容。 |
-| `daydreamer-json/ak-endfield-api-archive` | ⚠️ 未来选项 | 每 5 分钟归档一次官方 API 响应。若镜像维护成为负担，可作为 v0.3+ 的备选方案。 |
-
-选型理由记录在此，避免未来贡献者重复讨论。如果你要提议新数据源，请先读这张表。
-
-### 快速开始
-
-**前置条件：** [Bun](https://bun.sh) ≥ 1.2。
-
-```bash
-git clone https://github.com/3aKHP/Endfield-MCP.git
-cd Endfield-MCP/ts
-bun install
-```
-
-**本地 stdio（Claude Desktop / Claude Code）：**
-
-```bash
-bun run src/server.ts
-```
-
-或添加到 MCP 客户端配置（路径在所有平台上都用正斜杠；Windows 上也可以用反斜杠）：
-
-```json
-{
-  "mcpServers": {
-    "endfield": {
-      "command": "bun",
-      "args": ["run", "/绝对路径/Endfield-MCP/ts/src/server.ts"]
-    }
-  }
-}
-```
-
-**远程 HTTP 服务：**
-
-```bash
-EF_TRANSPORT=http PORT=3000 bun run src/server.ts
-# MCP 端点：http://localhost:3000/mcp  （仅 POST，无状态）
-# 健康检查：http://localhost:3000/health
-```
-
-### 配置（环境变量）
-
-| 变量 | 默认值 | 取值 | 用途 |
-|------|--------|------|------|
-| `EF_TRANSPORT` | `stdio` | `stdio` \| `http` | 传输方式选择 |
-| `EF_DATA_PATH` | 用户目录 | 绝对路径 | GameData 路径（设置后禁用自动同步） |
-| `EF_WIKI_ENDPOINT` | `https://endfield.wiki.gg/api.php` | URL | Wiki API 地址覆盖 |
-| `EF_WIKI_UA` | Chrome 风格 UA | 字符串 | Wiki 请求的 User-Agent（WAF 可能拒绝裸 bot） |
-| `EF_WIKI_REFERER` | `https://endfield.wiki.gg/` | URL | Wiki 请求的 Referer |
-| `PORT` | `3000` | 端口号 | HTTP 监听端口（仅 `http` 模式） |
-| `HOST` | `0.0.0.0` | 主机名 | HTTP 监听地址（仅 `http` 模式） |
-| `GITHUB_MIRRORS` | （未设置） | 逗号分隔的 URL | ghproxy 风格镜像 URL（不带尾部斜杠） |
-| `EF_PERF_LOG` | （未设置） | `1` \| `true` | 开启每调用耗时、内存与缓存摘要日志（输出至 stderr） |
-| `EF_MEMORY_BUDGET_MB` | `384` | 数值（`0` 禁用） | 进程 RSS 预算上限（MiB），超出时按优先级淘汰可重建缓存 |
-
-### 验证
+## 验证与冒烟
 
 ```bash
 cd ts
-bun run typecheck                          # TypeScript 零错误
-bun test                                   # 单元测试（无网络）
-bun run scripts/smoke-live.ts              # 实测 WAF 绕过（真实访问 Wiki——手动运行，不进 CI）
+bun run typecheck                     # TypeScript 零错误
+bun test                              # 单元测试（零网络）
+bun run build                         # 构建 dist/
+
+# 冒烟脚本（手动运行，不进 bun test）
+bun run scripts/smoke-live.ts         # endfield.wiki.gg 实测（真实网络）
+bun run scripts/smoke-sync.ts         # 快照发布发现、下载与安装实测（临时 store，用完即删）
+bun run scripts/smoke-fixture.ts      # 零网络：合成夹具包经被测 bin 走全部八个工具
+bun run scripts/smoke-stdio.ts        # 零网络：需 EF_STORY_DB=<数据库> 或 EF_STORY_HOME=<store>
+bun run scripts/smoke-http.ts         # 零网络：同上，测 HTTP 传输与 /health
 ```
 
-或用一键审计脚本：
+发版侧的 `bun run pack:check`（打包检查）与 `bun run accept:reading -- <三件套目录>`（快照验收门禁）见 [`AGENTS.md`](AGENTS.md) 与[文本快照工作流](docs/admin/text-snapshot-workflow.md)。
 
-```powershell
-.\scripts\check-runtime.ps1 -Full          # Windows
-./scripts/check-runtime.sh --full          # Unix
-```
+## 文档导航
 
-### 相关项目
+- [从 0.4.x 迁移到 0.5.0](docs/migration-0.5.md) —— 19 → 8 工具映射、行为变化与不再提供的能力
+- [文本快照消费侧工作流](docs/admin/text-snapshot-workflow.md) —— 发布发现、信任边界、安装校验与代际切换
+- [`STATUS.md`](STATUS.md) —— 当前版本状态与验收记录
+- [`ROADMAP.md`](ROADMAP.md) —— 路线图与 1.0 兼容契约
+- [`ts/CHANGELOG.md`](ts/CHANGELOG.md) —— 按版本的用户可感知变更
+- [`AGENTS.md`](AGENTS.md) / [`CLAUDE.md`](CLAUDE.md) —— 协作者运行环境与核心边界
+- [`docs/dev/`](docs/dev) —— 开发规范、工作流与[架构决策记录](docs/dev/adr/README.md)
+
+## 相关项目
 
 - [PRTS-MCP](https://github.com/3aKHP/prts-mcp) —— 明日方舟本体的姊妹 MCP Server，本项目架构蓝本。
-- [Variante/endfield_research_kit](https://github.com/Variante/endfield_research_kit) —— 终末地本地数据导出工具包，定义了我们 GameData 镜像将遵循的 schema。
+- [3aKHP/endfield-data-pipeline](https://github.com/3aKHP/endfield-data-pipeline) —— 文本快照的生产端仓库，打包契约的唯一事实源。
 - [Endfield Talos Wiki](https://endfield.wiki.gg) —— 本项目 Wiki 数据来源。
-
-### 开发文档
-
-- [`CLAUDE.md`](CLAUDE.md) —— AI 协作者总纲与核心边界
-- [`AGENTS.md`](AGENTS.md) —— Agent 运行环境、验证命令与已知陷阱
-- [`docs/dev/WORKFLOW.md`](docs/dev/WORKFLOW.md) —— 变更分级、双轨 CR 与开发工作流
-- [`docs/dev/STYLE.md`](docs/dev/STYLE.md) —— 代码规范与架构硬原则
-- [`docs/dev/DOCUMENTING.md`](docs/dev/DOCUMENTING.md) —— 公开文档职责与写作规范
-- [`docs/dev/adr/README.md`](docs/dev/adr/README.md) —— 架构决策记录（ADR）
-- [`STATUS.md`](STATUS.md) —— 项目现状与工具清单
-- [`ROADMAP.md`](ROADMAP.md) —— 路线图与版本规划
-
----
 
 ## License
 

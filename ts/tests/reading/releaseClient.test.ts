@@ -161,6 +161,20 @@ describe("release listing", () => {
     ).rejects.toThrow("重定向");
     expect(redirected.calls).toHaveLength(1);
   });
+
+  test("a 200 answer that is not JSON reports a readable refusal", async () => {
+    const portal = stub(() => new Response("<html>sign in</html>"));
+    await expect(
+      listReleases("o/r", { fetcher: portal.fetcher, apiBase: API }),
+    ).rejects.toThrow("不是合法的 JSON");
+  });
+
+  test("a metadata body beyond the cap is cut instead of buffered", async () => {
+    const huge = stub(() => new Response("[".repeat(17 * 2 ** 20)));
+    await expect(
+      listReleases("o/r", { fetcher: huge.fetcher, apiBase: API }),
+    ).rejects.toThrow("大小上限");
+  });
 });
 
 describe("asset download", () => {

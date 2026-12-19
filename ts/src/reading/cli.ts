@@ -19,7 +19,11 @@ import { FIRST_RELEASE, anchorReady } from "./anchor.js";
 import { parseReadingTag, tagForManifest } from "./discovery.js";
 import { inspectDatabase } from "./generation.js";
 import { readManifest } from "./install.js";
-import { FIRST_INSTALL_TIMEOUT_MS, startReading } from "./runtime.js";
+import {
+  FIRST_INSTALL_TIMEOUT_MS,
+  pruneAfterInstall,
+  startReading,
+} from "./runtime.js";
 import { GenerationStore, localPackage } from "./store.js";
 import { update } from "./updater.js";
 
@@ -111,6 +115,10 @@ async function status(io: CliIo): Promise<number> {
 async function install(io: CliIo, run: Run): Promise<number> {
   const runtime = await startReading(loadStoryConfig(), {
     background: false,
+    // The command exists to install, so the switch does not stop it and it
+    // waits out another process's install up to its own budget.
+    autoInstall: true,
+    lockWaitMs: run.timeoutMs ?? FIRST_INSTALL_TIMEOUT_MS,
     ...run,
   });
   emit(io, {
@@ -139,6 +147,7 @@ async function upgrade(io: CliIo, run: Run): Promise<number> {
     pin: config.pin ? parseReadingTag(config.pin) : null,
     signal: AbortSignal.timeout(run.timeoutMs ?? FIRST_INSTALL_TIMEOUT_MS),
   });
+  if (result.installed) await pruneAfterInstall(runtime.store!, config.pin);
   emit(io, {
     chosen: result.chosen?.tag ?? null,
     installed: result.installed?.tag ?? null,
@@ -162,9 +171,9 @@ async function importPackage(io: CliIo, folder: string): Promise<number> {
       `数据包属于 ${tag}，与 EF_STORY_PIN 锁定的 ${config.pin} 不一致，已拒绝导入`,
     );
   }
-  const outcome = await new GenerationStore(config.home).install(
-    localPackage(dir),
-  );
+  const store = new GenerationStore(config.home);
+  const outcome = await store.install(localPackage(dir));
+  await pruneAfterInstall(store, config.pin);
   emit(io, {
     snapshot: outcome.info.snapshot,
     tag: outcome.info.tag,

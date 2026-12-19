@@ -37,7 +37,7 @@ import { readCoverage } from "./coverage.js";
 import { withFsRetry } from "./fsRetry.js";
 import { readManifest } from "./install.js";
 import { tagForManifest } from "./discovery.js";
-import { verifyDatabase } from "./verifyDatabase.js";
+import { READING_INDEXES, verifyDatabase } from "./verifyDatabase.js";
 
 /** A lease younger than this keeps its generation even if its pid is gone. */
 const LEASE_GRACE_MS = 24 * 60 * 60_000;
@@ -99,6 +99,19 @@ export function inspectDatabase(path: string): {
       >("select name from sqlite_master where type='table'")
       .all();
     const present = new Set(rows.map((r) => r.name));
+    // Both entry paths refuse a library that lost a contract index: queries
+    // over it would silently degrade to full-table scans.
+    const indexNames = new Set(
+      db
+        .query<{ name: string }, []>(
+          "select name from sqlite_master where type='index'",
+        )
+        .all()
+        .map((r) => r.name),
+    );
+    for (const index of READING_INDEXES) {
+      if (!indexNames.has(index)) throw Error(`缺少索引 ${index}`);
+    }
     return { snapshot, missing: READING_TABLES.filter((t) => !present.has(t)) };
   } finally {
     db.close();

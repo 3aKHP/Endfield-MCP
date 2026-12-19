@@ -23,6 +23,28 @@ interface Provenance {
   indexes: string;
 }
 
+/** Indexes of the contract DDL (§5); without one, its queries become scans. */
+export const READING_INDEXES = [
+  "bykey",
+  "byscene",
+  "bymission",
+  "reverseLinks",
+  "scene",
+] as const;
+
+/**
+ * The refusal for a quick_check report that is not a single "ok". The first
+ * lines carry the damage; a long report (real damage lists every never-used
+ * page, and a driver may deliver the whole report as one multi-line row) is
+ * capped with the total, so the reason stays one short line.
+ */
+export function quickCheckFailure(report: string[]): Error {
+  const lines = report.flatMap((row) => row.split("\n"));
+  const head = lines.slice(0, 5).join("；");
+  const more = lines.length > 5 ? `；共 ${lines.length} 行` : "";
+  return Error(`数据库完整性检查（quick_check）未通过（${head}${more}）`);
+}
+
 function parseJson(text: string, label: string): unknown {
   try {
     return JSON.parse(text);
@@ -46,11 +68,21 @@ function checkIdentity(db: Database, manifest: ReadingManifest): void {
     .query<{ user_version: number }, []>("pragma user_version")
     .get();
   if (version?.user_version !== 1) throw Error("数据库的 user_version 不是 1");
-  const check = db
-    .query<{ quick_check: string }, []>("pragma quick_check")
-    .get();
-  if (check?.quick_check !== "ok")
-    throw Error("数据库完整性检查（quick_check）未通过");
+  let report: string[];
+  try {
+    report = db
+      .query<{ quick_check: string }, []>("pragma quick_check")
+      .all()
+      .map((row) => row.quick_check);
+  } catch (err) {
+    // A damaged library can make the pragma itself throw; keep the reason.
+    throw Error(
+      `数据库完整性检查（quick_check）未通过（${err instanceof Error ? err.message : String(err)}）`,
+    );
+  }
+  // The pragma reports page damage across several rows instead of only
+  // "ok"; the reason keeps the leading rows of the diagnosis.
+  if (report.length !== 1 || report[0] !== "ok") throw quickCheckFailure(report);
 
   const ids = db.query<{ id: string }, []>("select id from snapshot").all();
   if (ids.length !== 1 || ids[0]?.id !== manifest.snapshot) {
@@ -92,7 +124,23 @@ function checkTables(db: Database, coverage: ReadingCoverage): void {
   for (const table of READING_TABLES) {
     if (!present.has(table)) throw Error(`缺少数据表 ${table}`);
   }
+  const indexNames = new Set(
+    db
+      .query<{ name: string }, []>(
+        "select name from sqlite_master where type='index'",
+      )
+      .all()
+      .map((r) => r.name),
+  );
+  for (const index of READING_INDEXES) {
+    if (!indexNames.has(index)) throw Error(`缺少索引 ${index}`);
+  }
   for (const table of COUNTED_TABLES) {
+    // Contract §9: an empty counted table means the whole content class is
+    // missing, even when coverage and the library agree about it.
+    if (coverage.counts[table] === 0) {
+      throw Error(`数据表 ${table} 为空，该类内容整体缺失`);
+    }
     const row = db
       .query<{ n: number }, []>(`select count(*) n from ${table}`)
       .get();

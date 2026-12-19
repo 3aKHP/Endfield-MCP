@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
 import {
+  chmodSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -7,20 +9,35 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { gunzipSync } from "node:zlib";
 import {
   FIXTURE_TAG,
   buildPackage,
+  captureStderr,
   copyFixture,
+  fixtureManifest,
+  readPackage,
   rmTemp,
   selectedVariant,
   tempDir,
 } from "./helpers.js";
+import { READING_FILES } from "../../src/reading/contract.js";
+import { readCoverage } from "../../src/reading/coverage.js";
 import { LockBusyError } from "../../src/reading/lock.js";
+import {
+  checkDatabaseIdentity,
+  inspectDatabase,
+} from "../../src/reading/generation.js";
+import { install } from "../../src/reading/install.js";
 import {
   GenerationStore,
   localPackage,
   type GenerationStore as Store,
 } from "../../src/reading/store.js";
+import {
+  quickCheckFailure,
+  verifyDatabase,
+} from "../../src/reading/verifyDatabase.js";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -116,6 +133,121 @@ describe("generation store", () => {
     expect(resolution.rejected[newer.info.snapshot]).toBeTruthy();
   });
 
+  test("damage past the identity fields fails the integrity check at bind", async () => {
+    const { dir, store } = sandbox();
+    await store.install(localPackage(copyFixture(join(dir, "a"))));
+    buildPackage(join(dir, "b"), { selected: selectedVariant(2) });
+    const newer = await store.install(localPackage(join(dir, "b")));
+    // Flip a page header well inside the library: `user_version` and the
+    // snapshot row still read fine, so only the integrity check catches it.
+    const bytes = readFileSync(newer.info.databasePath);
+    for (let i = 0; i < 32; i++) bytes[8192 + i] ^= 0xff;
+    writeFileSync(newer.info.databasePath, bytes);
+    expect(() => checkDatabaseIdentity(newer.info.databasePath)).not.toThrow();
+
+    const resolution = await store.resolve();
+    expect(resolution.info?.tag).toBe(FIXTURE_TAG);
+    expect(resolution.fellBackFrom).toBe(newer.info.snapshot);
+    expect(resolution.rejected[newer.info.snapshot]).toMatch(
+      /malformed|quick_check/,
+    );
+  });
+
+  test("a quick_check that reports instead of throwing keeps the diagnosis", async () => {
+    const { dir, store } = sandbox();
+    await store.install(localPackage(copyFixture(join(dir, "a"))));
+    buildPackage(join(dir, "b"), { selected: selectedVariant(2) });
+    const newer = await store.install(localPackage(join(dir, "b")));
+    // This page damage makes the pragma report several rows instead of
+    // throwing; the recorded reason must carry them, not just the first.
+    const bytes = readFileSync(newer.info.databasePath);
+    for (let i = 0; i < 32; i++) bytes[20480 + i] ^= 0xff;
+    writeFileSync(newer.info.databasePath, bytes);
+    expect(() => checkDatabaseIdentity(newer.info.databasePath)).not.toThrow();
+
+    const resolution = await store.resolve();
+    expect(resolution.info?.tag).toBe(FIXTURE_TAG);
+    const reason = resolution.rejected[newer.info.snapshot]!;
+    expect(reason).toMatch(/btreeInitPage\(\) returns error code 11/);
+    expect(reason).toMatch(/wrong # of entries in index/);
+    expect(reason).not.toMatch(/共 \d+ 行/);
+
+    // The install-time verifier reports the same rows for the same damage.
+    const damaged = join(dir, "damaged.sqlite");
+    const pkg = copyFixture(join(dir, "pkg"));
+    const plain = gunzipSync(readPackage(pkg)[READING_FILES.gzip]!);
+    for (let i = 0; i < 32; i++) plain[20480 + i] ^= 0xff;
+    writeFileSync(damaged, plain);
+    const coverage = await readCoverage(pkg, fixtureManifest());
+    expect(() =>
+      verifyDatabase(damaged, fixtureManifest(), coverage),
+    ).toThrow(/wrong # of entries in index/);
+
+    // A long report (real damage lists every never-used page) is capped:
+    // the leading lines survive and the total is stated.
+    const long = Array.from(
+      { length: 101 },
+      (_, i) => `Page ${i + 3}: never used`,
+    );
+    const capped = quickCheckFailure(long).message;
+    expect(capped).toMatch(/共 101 行/);
+    expect(capped.length).toBeLessThan(400);
+    expect(quickCheckFailure(long.slice(0, 4)).message).not.toMatch(/共/);
+
+    // The real library delivers the whole report as one row with embedded
+    // newlines; the cap counts lines, so that form is capped as well.
+    const oneRow = quickCheckFailure([
+      "*** in database main ***\nTree 3 page 3: btreeInitPage() returns error code 11\n" +
+        Array.from({ length: 99 }, (_, i) => `Page ${i + 18}: never used`).join(
+          "\n",
+        ),
+    ]).message;
+    expect(oneRow).toMatch(/btreeInitPage\(\) returns error code 11/);
+    expect(oneRow).toMatch(/共 101 行/);
+    expect(oneRow).not.toMatch(/Page 30/);
+    expect(oneRow.length).toBeLessThan(400);
+    expect(oneRow).not.toMatch(/\n/);
+  });
+
+  test("a repeated install replaces a damaged generation and keeps a healthy one", async () => {
+    const { dir, home, store } = sandbox();
+    const pkg = copyFixture(join(dir, "a"));
+    await store.install(localPackage(pkg));
+    const snapshot = (await store.current())!.snapshot;
+    const dbPath = join(home, "generations", snapshot, READING_FILES.database);
+    const metaPath = join(home, "generations", snapshot, "meta.json");
+    const pristine = readFileSync(dbPath);
+    const metaBefore = readFileSync(metaPath, "utf8");
+
+    // A healthy generation is trusted as it is: same report, bytes and
+    // metadata untouched.
+    const healthy = await captureStderr(async () => {
+      const outcome = await store.install(localPackage(pkg));
+      expect(outcome.changed).toBe(false);
+    });
+    expect(readFileSync(dbPath).equals(pristine)).toBe(true);
+    expect(readFileSync(metaPath, "utf8")).toBe(metaBefore);
+    expect(healthy).not.toMatch(/替换/);
+
+    // Damage past the identity fields: the identity reads fine, so the
+    // repeat install is the only repair — it must replace the directory
+    // with the copy it just verified. The pointer already names this
+    // snapshot, so `changed` stays false and the WARN line is the record.
+    const bytes = Buffer.from(pristine);
+    for (let i = 0; i < 32; i++) bytes[8192 + i] ^= 0xff;
+    writeFileSync(dbPath, bytes);
+    const output = await captureStderr(async () => {
+      const outcome = await store.install(localPackage(pkg));
+      expect(outcome.changed).toBe(false);
+    });
+    expect(output).toMatch(/校验失败/);
+    expect(output).toMatch(/替换/);
+    expect(readFileSync(dbPath).equals(pristine)).toBe(true);
+    expect(listing(join(home, "staging"))).toEqual([]);
+    expect((await store.resolve()).info?.snapshot).toBe(snapshot);
+    await store.verify();
+  });
+
   test("a held lock blocks a second writer and a stale lock is taken over", async () => {
     const { home, store } = sandbox();
     const dir = tempDir("ef-store-pkg-");
@@ -183,6 +315,71 @@ describe("generation store", () => {
     expect(outcome.info.snapshot).toBe(a.snapshot);
     expect(listing(join(home, "staging"))).toEqual([]);
     expect((await store.resolve()).info?.snapshot).toBe(a.snapshot);
+  });
+
+  test("a package with an empty counted table is refused and the store keeps", async () => {
+    const { dir, home, store } = sandbox();
+    await store.install(localPackage(copyFixture(join(dir, "a"))));
+    const before = await store.pointers();
+    // Digests, identity and row counts all agree — only one counted table
+    // is empty, which contract §9 makes a package the consumer refuses.
+    buildPackage(join(dir, "empty"), {
+      mutate: (db) => db.run("delete from sns"),
+    });
+    await expect(
+      store.install(localPackage(join(dir, "empty"))),
+    ).rejects.toThrow(/counts\.sns/);
+    expect(await store.pointers()).toEqual(before);
+    expect(listing(join(home, "staging"))).toEqual([]);
+    expect((await store.resolve()).info?.tag).toBe(FIXTURE_TAG);
+  });
+
+  // Needs a directory that refuses writes; Windows ignores the mode bits.
+  test.skipIf(process.platform === "win32")(
+    "a write error names the state instead of a bare errno",
+    async () => {
+      const { dir } = sandbox();
+      const pkg = copyFixture(join(dir, "a"));
+      // A destination that cannot be written makes the pipeline fail with a
+      // bare errno (EACCES here, EFBIG on a full disk); the message must say
+      // what to do instead.
+      mkdirSync(join(dir, "ro"), { mode: 0o500 });
+      try {
+        await expect(
+          install(pkg, join(dir, "ro", "endfield.sqlite")),
+        ).rejects.toThrow(/写入临时文件失败/);
+      } finally {
+        chmodSync(join(dir, "ro"), 0o700);
+      }
+    },
+  );
+
+  test("a package whose library lost a contract index is refused", async () => {
+    const { dir, home, store } = sandbox();
+    await store.install(localPackage(copyFixture(join(dir, "a"))));
+    const before = await store.pointers();
+    buildPackage(join(dir, "noindex"), {
+      mutate: (db) => db.exec("drop index byscene"),
+    });
+    await expect(
+      store.install(localPackage(join(dir, "noindex"))),
+    ).rejects.toThrow(/缺少索引 byscene/);
+    expect(await store.pointers()).toEqual(before);
+    expect(listing(join(home, "staging"))).toEqual([]);
+    expect((await store.resolve()).info?.tag).toBe(FIXTURE_TAG);
+  });
+
+  test("the explicit-database path refuses a library that lost an index", async () => {
+    const { dir } = sandbox();
+    const dest = join(dir, "explicit", "endfield.sqlite");
+    await install(copyFixture(join(dir, "a")), dest);
+    expect(inspectDatabase(dest).snapshot).toBe(
+      fixtureManifest().snapshot,
+    );
+    const db = new Database(dest);
+    db.exec("drop index reverseLinks");
+    db.close();
+    expect(() => inspectDatabase(dest)).toThrow(/缺少索引 reverseLinks/);
   });
 
   test("insufficient disk space stops the install before anything is written", async () => {

@@ -3,11 +3,14 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { loadStoryConfig } from "../../src/config.js";
+import { FIRST_RELEASE } from "../../src/reading/anchor.js";
+import { READING_FILES } from "../../src/reading/contract.js";
 import {
   FIXTURE_TAG,
   buildPackage,
@@ -17,12 +20,18 @@ import {
   fixtureManifest,
   offlineReleases,
   readPackage,
+  retireAgo,
   rmTemp,
   selectedVariant,
+  sha256,
   tempDir,
 } from "./helpers.js";
 import { startReading } from "../../src/reading/runtime.js";
-import { GenerationStore, localPackage } from "../../src/reading/store.js";
+import {
+  GenerationStore,
+  localPackage,
+  type GenerationInfo,
+} from "../../src/reading/store.js";
 
 const env = envSandbox([
   "EF_STORY_DB",
@@ -77,13 +86,31 @@ describe("text snapshot runtime", () => {
 
   test("without a generation there is either a bounded install or a retry command", async () => {
     process.env.EF_STORY_AUTO_INSTALL = "0";
+    // The anchor is unfilled: the install command could only repeat the
+    // failure, so the hint names the import form instead.
     const off = await startReading(loadStoryConfig());
     expect(off).toMatchObject({
       state: "unavailable",
       mode: "store",
-      retry: "endfield-mcp story install",
+      retry: "endfield-mcp story import <数据包目录>",
     });
     expect(off.reason).toMatch(/EF_STORY_AUTO_INSTALL/);
+
+    // With an anchor the hint is the install command, which overrides the
+    // switch because a person asked.
+    const dir = copyFixture(join(root, "pkg"));
+    const saved = { ...FIRST_RELEASE };
+    FIRST_RELEASE.tag = FIXTURE_TAG;
+    FIRST_RELEASE.manifestSha256 = sha256(
+      readPackage(dir)[READING_FILES.manifest]!,
+    );
+    try {
+      const anchored = await startReading(loadStoryConfig());
+      expect(anchored.retry).toBe("endfield-mcp story install");
+      expect(anchored.reason).toMatch(/EF_STORY_AUTO_INSTALL/);
+    } finally {
+      Object.assign(FIRST_RELEASE, saved);
+    }
 
     delete process.env.EF_STORY_AUTO_INSTALL;
     const net = offlineReleases();
@@ -93,8 +120,109 @@ describe("text snapshot runtime", () => {
     });
     expect(unanchored.state).toBe("unavailable");
     expect(unanchored.reason).toMatch(/story import/);
+    expect(unanchored.retry).toBe("endfield-mcp story import <数据包目录>");
     expect(net.calls).toEqual([]);
     expect(await new GenerationStore(home).list()).toEqual([]);
+  });
+
+  test("a first install that fails inside the budget is reported as failed", async () => {
+    const refusing = (async () => {
+      throw Error("connect ECONNREFUSED 127.0.0.1:443");
+    }) as typeof fetch;
+
+    // Without an anchor the install throws at once: nothing is running, so
+    // the failure is reported and the retry names the import form.
+    let runtime!: Awaited<ReturnType<typeof startReading>>;
+    await captureStderr(async () => {
+      runtime = await startReading(loadStoryConfig(), {
+        fetcher: refusing,
+        firstInstallWaitMs: 5_000,
+      });
+    });
+    expect(runtime.state).toBe("unavailable");
+    expect(runtime.reason).toMatch(/自动安装文本快照失败/);
+    expect(runtime.reason).toMatch(/没有内置首发文本快照锚点/);
+    expect(runtime.reason).not.toMatch(/后台/);
+    expect(runtime.retry).toBe("endfield-mcp story import <数据包目录>");
+
+    // With an anchor the fetch failure is the reason and the hint is the
+    // install command, which will really retry the download.
+    const dir = copyFixture(join(root, "pkg"));
+    const saved = { ...FIRST_RELEASE };
+    FIRST_RELEASE.tag = FIXTURE_TAG;
+    FIRST_RELEASE.manifestSha256 = sha256(
+      readPackage(dir)[READING_FILES.manifest]!,
+    );
+    try {
+      await captureStderr(async () => {
+        runtime = await startReading(loadStoryConfig(), {
+          fetcher: refusing,
+          firstInstallWaitMs: 5_000,
+        });
+      });
+      expect(runtime.state).toBe("unavailable");
+      expect(runtime.reason).toMatch(/自动安装文本快照失败/);
+      expect(runtime.reason).toMatch(/ECONNREFUSED/);
+      expect(runtime.reason).not.toMatch(/后台/);
+      expect(runtime.retry).toBe("endfield-mcp story install");
+    } finally {
+      Object.assign(FIRST_RELEASE, saved);
+    }
+  });
+
+  test("a slow first install does not block startup and lands on the next start", async () => {
+    const dir = copyFixture(join(root, "pkg"));
+    const saved = { ...FIRST_RELEASE };
+    // The anchor is inert in this branch; fill it so the first install really
+    // downloads, and stall the archive so the budget runs out first.
+    FIRST_RELEASE.tag = FIXTURE_TAG;
+    FIRST_RELEASE.manifestSha256 = sha256(
+      readPackage(dir)[READING_FILES.manifest]!,
+    );
+    let openGate!: () => void;
+    const gate = new Promise<void>((resolve) => (openGate = resolve));
+    const net = offlineReleases({ [FIXTURE_TAG]: dir });
+    const stalled = (async (input: string | URL | Request) => {
+      if (String(input).endsWith(READING_FILES.gzip)) await gate;
+      return net.fetcher(input);
+    }) as typeof fetch;
+    try {
+      const t0 = Date.now();
+      const runtime = await startReading(loadStoryConfig(), {
+        fetcher: stalled,
+        firstInstallWaitMs: 300,
+      });
+      expect(Date.now() - t0).toBeLessThan(5_000);
+      expect(runtime).toMatchObject({
+        state: "unavailable",
+        mode: "store",
+        retry: "endfield-mcp story install",
+      });
+      expect(runtime.reason).toMatch(/后台/);
+      expect(runtime.reason).toMatch(/story install/);
+      // Nothing partial is visible while the download is stuck.
+      const store = runtime.store!;
+      expect(await store.list()).toEqual([]);
+
+      openGate();
+      // The generation list fills a moment before the pointer moves, so the
+      // poll must wait for the bind, not just for the directory.
+      for (
+        let i = 0;
+        i < 250 && (await store.current())?.tag !== FIXTURE_TAG;
+        i++
+      ) {
+        await Bun.sleep(20);
+      }
+      expect((await store.current())?.tag).toBe(FIXTURE_TAG);
+
+      const later = await startReading(loadStoryConfig(), {
+        background: false,
+      });
+      expect(later).toMatchObject({ state: "ready", tag: FIXTURE_TAG });
+    } finally {
+      Object.assign(FIRST_RELEASE, saved);
+    }
   });
 
   test("binds the installed generation and ignores the old data directory", async () => {
@@ -149,6 +277,32 @@ describe("text snapshot runtime", () => {
     expect(output).toMatch(/已改用/);
   });
 
+  test("with every generation unusable startup reports the reasons and true hints", async () => {
+    const store = new GenerationStore(home);
+    const only = await store.install(
+      localPackage(copyFixture(join(root, "a"))),
+    );
+    // Damage past the identity fields: the store has a generation, and it
+    // is not usable. Startup must say so instead of trying to install.
+    const bytes = readFileSync(only.info.databasePath);
+    for (let i = 0; i < 32; i++) bytes[8192 + i] ^= 0xff;
+    writeFileSync(only.info.databasePath, bytes);
+
+    let runtime!: Awaited<ReturnType<typeof startReading>>;
+    const output = await captureStderr(async () => {
+      runtime = await startReading(loadStoryConfig(), { background: false });
+    });
+    expect(runtime.state).toBe("unavailable");
+    expect(runtime.reason).toMatch(/没有可用的文本快照代际/);
+    // The anchor is unfilled, so the hint names verify first, then import.
+    expect(runtime.retry).toMatch(/story verify/);
+    expect(runtime.retry).toMatch(/story import/);
+    expect(output).toMatch(/跳过代际/);
+    // Nothing was installed over the damaged generation; it stays in place.
+    expect(await store.list()).toHaveLength(1);
+    expect(await store.pointers()).toMatchObject({ current: only.info.snapshot });
+  });
+
   test("the background check installs a newer generation without switching this process", async () => {
     const store = new GenerationStore(home);
     const bound = await store.install(
@@ -179,6 +333,126 @@ describe("text snapshot runtime", () => {
     // The generation this process still reads is not dropped.
     expect(existsSync(bound.info.databasePath)).toBe(true);
     expect(await store.prune()).toEqual([]);
+  });
+
+  test("an install prunes generations that nothing uses any more", async () => {
+    const store = new GenerationStore(home);
+    const oldest = buildPackage(join(root, "a"), {
+      selected: selectedVariant(1),
+    });
+    buildPackage(join(root, "b"), { selected: selectedVariant(2) });
+    buildPackage(join(root, "c"), {
+      selected: selectedVariant(3),
+      res: "fixture_9_main_1",
+    });
+    await store.install(localPackage(join(root, "a")));
+    await store.install(localPackage(join(root, "b")));
+    retireAgo(home, oldest.snapshot);
+    const net = offlineReleases({
+      "reading-fixture_9_main_1-r1": join(root, "c"),
+    });
+    const output = await captureStderr(async (output) => {
+      await startReading(loadStoryConfig(), {
+        background: true,
+        firstCheckDelayMs: 5,
+        fetcher: net.fetcher,
+      });
+      for (let i = 0; i < 200 && !output().includes("重启服务后生效"); i++) {
+        await Bun.sleep(20);
+      }
+    });
+    // The install that moved the pointers also dropped the stale generation.
+    expect((await store.list()).map((g) => g.tag)).toEqual([
+      "reading-fixture_9_main_1-r1",
+      FIXTURE_TAG,
+    ]);
+    expect(existsSync(join(home, "generations", oldest.snapshot))).toBe(false);
+    expect(output).toMatch(/重启服务后生效/);
+  });
+
+  test("with a pin the background check leaves the store alone", async () => {
+    const store = new GenerationStore(home);
+    await store.install(localPackage(copyFixture(join(root, "a"))));
+    buildPackage(join(root, "n"), {
+      selected: selectedVariant(5),
+      res: "fixture_9_main_1",
+    });
+    buildPackage(join(root, "p"), {
+      selected: selectedVariant(6),
+      res: "fixture_0_main_1",
+    });
+    // The pin names a lower-ranked generation than the one installed.
+    process.env.EF_STORY_PIN = "reading-fixture_0_main_1-r1";
+    const net = offlineReleases({
+      "reading-fixture_9_main_1-r1": join(root, "n"),
+      "reading-fixture_0_main_1-r1": join(root, "p"),
+    });
+    await startReading(loadStoryConfig(), {
+      background: true,
+      firstCheckDelayMs: 5,
+      fetcher: net.fetcher,
+    });
+    await Bun.sleep(60);
+    // Not even the listing is fetched: a pin stops the automatic update.
+    expect(net.calls).toEqual([]);
+    expect((await store.current())?.tag).toBe(FIXTURE_TAG);
+    expect((await store.list()).map((g) => g.tag)).toEqual([FIXTURE_TAG]);
+  });
+
+  test("without a pin the background check never moves current backwards", async () => {
+    const store = new GenerationStore(home);
+    await store.install(localPackage(copyFixture(join(root, "a"))));
+    buildPackage(join(root, "o"), {
+      selected: selectedVariant(6),
+      res: "fixture_0_main_1",
+      revision: 9,
+    });
+    const net = offlineReleases({
+      "reading-fixture_0_main_1-r9": join(root, "o"),
+    });
+    await startReading(loadStoryConfig(), {
+      background: true,
+      firstCheckDelayMs: 5,
+      fetcher: net.fetcher,
+    });
+    await Bun.sleep(60);
+    expect((await store.current())?.tag).toBe(FIXTURE_TAG);
+    expect(await store.list()).toHaveLength(1);
+  });
+
+  test("a generation removed between resolving and leasing is not fatal", async () => {
+    const first = buildPackage(join(root, "g1"), {
+      selected: selectedVariant(1),
+    });
+    buildPackage(join(root, "g2"), { selected: selectedVariant(2) });
+    const store = new GenerationStore(home);
+    await store.install(localPackage(join(root, "g1")));
+    await store.install(localPackage(join(root, "g2")));
+    // Startup would bind the current generation; a prune that scanned before
+    // the lease was written removes it right at that moment.
+    const lease = GenerationStore.prototype.lease;
+    let strikes = 1;
+    GenerationStore.prototype.lease = async function (
+      this: GenerationStore,
+      info: GenerationInfo,
+    ) {
+      if (strikes-- > 0) rmSync(info.dir, { recursive: true, force: true });
+      return lease.call(this, info);
+    };
+    try {
+      let runtime!: Awaited<ReturnType<typeof startReading>>;
+      const output = await captureStderr(async () => {
+        runtime = await startReading(loadStoryConfig(), { background: false });
+      });
+      // The bind resolved again and fell back to the older generation.
+      expect(runtime).toMatchObject({
+        state: "ready",
+        snapshot: first.snapshot,
+      });
+      expect(output).toMatch(/已改用/);
+    } finally {
+      GenerationStore.prototype.lease = lease;
+    }
   });
 
   test("a switched-off update period schedules nothing", async () => {

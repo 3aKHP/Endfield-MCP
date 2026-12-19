@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [main, dev]
 
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -38,8 +41,36 @@ jobs:
 
       - name: Test
         working-directory: ts
-        run: bun test
+        # On the Windows runner a virus scanner holds freshly written files
+        # for seconds; the store's retries wait that out inside the tests,
+        # which takes longer than Bun's default per-test timeout.
+        run: bun test ${{ runner.os == 'Windows' && '--timeout 60000' || '' }}
 
       - name: Build smoke (tsc emit)
         working-directory: ts
         run: bun run build
+
+  # Packaging gate, Linux only: packs a tarball, asserts its content list,
+  # installs it into a clean prefix and exercises the installed binary
+  # (fixture import + stdio handshake + smoke-http). Never publishes.
+  # The smoke-stdio leg needs a real snapshot database and therefore runs
+  # on release days from the maintainer machine (`--smoke-db`), not here.
+  package:
+    name: Package check (ubuntu-latest / Bun 1.3)
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.3"
+
+      - name: Install dependencies
+        working-directory: ts
+        run: bun install --frozen-lockfile
+
+      - name: Packaging check (build, pack, install, smoke)
+        working-directory: ts
+        run: bun run scripts/pack-check.ts

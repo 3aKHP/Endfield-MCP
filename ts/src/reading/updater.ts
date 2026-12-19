@@ -143,6 +143,36 @@ async function fetchManifest(
   return { manifest, bytes };
 }
 
+/** Errnos that mean the local disk refused a write, not the network. */
+const DISK_ERRNOS = new Set([
+  "ENOSPC",
+  "EFBIG",
+  "EDQUOT",
+  "EACCES",
+  "EPERM",
+  "EIO",
+]);
+
+/**
+ * Readable transfer failures: a raw fetch or filesystem error says nothing
+ * about what to do next, and since the store is only ever changed after
+ * verification, a failed transfer has left whatever is installed alone.
+ * Errors that already carry a Chinese message of this layer pass through.
+ */
+function transferFailure(err: unknown): unknown {
+  const reason = err instanceof Error ? err.message : String(err);
+  if (/[\u4e00-\u9fff]/.test(reason)) return err;
+  const code = (err as NodeJS.ErrnoException | null)?.code;
+  if (typeof code === "string" && DISK_ERRNOS.has(code)) {
+    return Error(
+      `写入下载的发布文件失败（${reason}）。磁盘可能已满或写入受限，已安装的文本快照不受影响`,
+    );
+  }
+  return Error(
+    `下载发布文件中断（${reason}）。已安装的文本快照不受影响，可重新运行安装或更新`,
+  );
+}
+
 /** Download the three files of one release into the staging package directory. */
 async function downloadPackage(
   sources: Sources,
@@ -150,18 +180,22 @@ async function downloadPackage(
   options: UpdaterOptions,
 ): Promise<string> {
   const transfer = { fetcher: options.fetcher, signal: options.signal };
-  const { manifest, bytes } = await fetchManifest(sources, transfer);
-  const file = (name: string) => join(staging.packageDir, name);
-  await writeFile(file(READING_FILES.manifest), bytes);
-  await downloadAsset(sources.coverage, file(READING_FILES.coverage), {
-    ...transfer,
-    maxBytes: manifest.coverage.bytes,
-  });
-  await downloadAsset(sources.gzip, file(READING_FILES.gzip), {
-    ...transfer,
-    maxBytes: manifest.gzip.bytes,
-  });
-  return staging.packageDir;
+  try {
+    const { manifest, bytes } = await fetchManifest(sources, transfer);
+    const file = (name: string) => join(staging.packageDir, name);
+    await writeFile(file(READING_FILES.manifest), bytes);
+    await downloadAsset(sources.coverage, file(READING_FILES.coverage), {
+      ...transfer,
+      maxBytes: manifest.coverage.bytes,
+    });
+    await downloadAsset(sources.gzip, file(READING_FILES.gzip), {
+      ...transfer,
+      maxBytes: manifest.gzip.bytes,
+    });
+    return staging.packageDir;
+  } catch (err) {
+    throw transferFailure(err);
+  }
 }
 
 /** Every release of the pinned repository, across all pages. */

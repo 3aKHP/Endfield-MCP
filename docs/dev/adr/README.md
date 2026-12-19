@@ -61,4 +61,8 @@
 
 | 编号 | 决策 | 状态 | 决策日期 |
 | --- | --- | --- | --- |
-| *(暂无)* | — | — | — |
+| [ADR-0001](ADR-0001-text-search-and-domain-readers.md) | 全局文本检索与分域阅读共享来源引用 | Accepted | 2026-12-18 |
+| [ADR-0002](ADR-0002-story-reading-order-and-coverage.md) | 剧情连续阅读的顺序依据与完整性 | Accepted | 2026-12-18 |
+| [ADR-0003](ADR-0003-text-coverage-and-regression-checks.md) | 文本覆盖与功能回归验证 | Accepted | 2026-12-18 |
+| [ADR-0004](ADR-0004-tool-surface.md) | 按调用任务组织 MCP 工具 | Accepted | 2026-12-18 |
+| [ADR-0005](ADR-0005-text-snapshots-and-artwork.md) | 文本快照与可选图片资产独立交付 | Accepted | 2026-12-18 |

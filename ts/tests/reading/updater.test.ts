@@ -220,6 +220,24 @@ describe("release orchestration", () => {
     expect(net.calls).toEqual([]);
   });
 
+  test("a broken download reports a readable failure and leaves the store alone", async () => {
+    const { dir, store } = sandbox();
+    const a = { dir: copyFixture(join(dir, "a")) };
+    const net = fakeGitHub([{ tag: A.tag, dir: a.dir }]);
+    const flaky = (async (input: string | URL | Request) => {
+      if (String(input).endsWith("endfield.sqlite.gz")) {
+        throw new Error("The socket connection was closed unexpectedly");
+      }
+      return net.fetcher(input);
+    }) as typeof fetch;
+    await expect(
+      update(store, { repo: REPO, fetcher: flaky }),
+    ).rejects.toThrow(/下载发布文件中断/);
+    expect(await store.list()).toEqual([]);
+    expect(await store.pointers()).toEqual({ current: null, previous: null });
+    expect(staging(dir)).toEqual([]);
+  });
+
   test("rejects a manifest from another tag, a missing asset and a wrong size", async () => {
     const { dir, store } = sandbox();
     const a = { dir: copyFixture(join(dir, "a")) };

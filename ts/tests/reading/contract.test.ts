@@ -23,7 +23,7 @@ import {
   readingTag,
   selectReadingRelease,
 } from "../../src/reading/discovery.js";
-import { install, verifyManifest } from "../../src/reading/install.js";
+import { discardTemporary, install, verifyManifest } from "../../src/reading/install.js";
 import { rmTemp } from "./helpers.js";
 
 // Cross-repository contract test for efdp-reading/v1. The fixture under
@@ -191,6 +191,26 @@ describe("reading contract: install", () => {
       rmTemp(dir);
     }
   });
+
+  // On Windows unlinking the directory reads as a lock and is retried in full.
+  test(
+    "a failing cleanup never rejects and is only reported",
+    async () => {
+      const dir = tempDir();
+      try {
+        // Unlinking a directory always fails (EISDIR or EPERM), on every
+        // platform, the way a stuck handle or a scanning antivirus can.
+        await expect(discardTemporary(dir)).resolves.toBeUndefined();
+        // The expected case after a successful rename is simply gone.
+        await expect(
+          discardTemporary(join(dir, "never-created.tmp")),
+        ).resolves.toBeUndefined();
+      } finally {
+        rmTemp(dir);
+      }
+    },
+    30_000,
+  );
 
   test("every rejection keeps the previous database readable", async () => {
     const dir = tempDir();

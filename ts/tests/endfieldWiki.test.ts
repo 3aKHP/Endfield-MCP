@@ -2,9 +2,9 @@
  * Endfield wiki client tests (mocked fetch).
  *
  * Two critical things to verify without hitting the network:
- *   1. Every request carries the WAF-bypass headers (browser UA + Referer
- *      + Accept: application/json). If these regress, every real call
- *      starts returning the wiki.gg "Blocked" stub.
+ *   1. Every request carries the configured User-Agent plus Referer +
+ *      Accept: application/json. If the UA header regresses, the WAF
+ *      answers every real call with an HTTP 403 challenge.
  *   2. The MediaWiki response shapes parse correctly into our typed
  *      result objects.
  *
@@ -80,6 +80,24 @@ function mockFetchJson(responseJson: unknown): typeof globalThis.fetch {
   ) as unknown as typeof globalThis.fetch;
 }
 
+/**
+ * Stub fetch answering `body` with `contentType`, for the pages the WAF
+ * serves instead of API data; a null content type means the response
+ * carries no content-type header at all.
+ */
+function mockFetchRaw(
+  body: BodyInit,
+  contentType: string | null,
+): typeof globalThis.fetch {
+  return mock(
+    async (): Promise<Response> =>
+      new Response(body, {
+        status: 200,
+        headers: contentType === null ? {} : { "content-type": contentType },
+      }),
+  ) as unknown as typeof globalThis.fetch;
+}
+
 beforeEach(() => {
   captured = [];
   originalFetch = globalThis.fetch;
@@ -93,7 +111,7 @@ afterEach(() => {
 });
 
 describe("wiki client WAF headers", () => {
-  it("searchWiki sends browser UA + Referer + Accept", async () => {
+  it("searchWiki sends the configured UA + Referer + Accept", async () => {
     globalThis.fetch = mockFetchJson({
       query: { searchinfo: { totalhits: 0 }, search: [] },
     });
@@ -144,6 +162,41 @@ describe("searchWiki parsing", () => {
     });
     const r = await searchWiki("x", 2, "text", false);
     expect(r.results.length).toBe(2);
+  });
+});
+
+describe("wiki client page-instead-of-data guard", () => {
+  it("reports an HTML challenge served as HTTP 200, not a JSON SyntaxError", async () => {
+    globalThis.fetch = mockFetchRaw(
+      "<html><body>Please complete the security check.</body></html>",
+      "text/html",
+    );
+    await expect(searchWiki("Endfield")).rejects.toThrow(/网页而非 API 数据/);
+    await expect(searchWiki("Endfield")).rejects.toThrow(/请稍后重试/);
+  });
+
+  it("reports a non-JSON body even when the content type claims JSON", async () => {
+    globalThis.fetch = mockFetchRaw("<html>challenge</html>", "application/json");
+    await expect(readPage("Endfield")).rejects.toThrow(/网页而非 API 数据/);
+  });
+
+  it("parses a JSON body that arrives with no content-type header", async () => {
+    // Body bytes, not a string: a string body would make some runtimes
+    // infer a text/plain content type, which would defeat the point.
+    globalThis.fetch = mockFetchRaw(
+      new TextEncoder().encode(
+        JSON.stringify({
+          query: {
+            searchinfo: { totalhits: 1 },
+            search: [{ title: "Endfield", snippet: "" }],
+          },
+        }),
+      ),
+      null,
+    );
+    const r = await searchWiki("Endfield");
+    expect(r.totalHits).toBe(1);
+    expect(r.results.map((x) => x.title)).toEqual(["Endfield"]);
   });
 });
 

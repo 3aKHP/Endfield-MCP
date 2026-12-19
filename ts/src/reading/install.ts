@@ -15,16 +15,19 @@ import { dirname, join, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { createGunzip } from "node:zlib";
 import { digestMeter } from "../utils/meter.js";
+import { createLogger } from "../utils/log.js";
 import {
   READING_FILES,
   verifyManifest,
   type ReadingManifest,
 } from "./contract.js";
 import { readCoverage, readSmallFile } from "./coverage.js";
-import { withFsRetry } from "./fsRetry.js";
+import { FS_RETRY_LARGE_MS, withFsRetry } from "./fsRetry.js";
 import { verifyDatabase } from "./verifyDatabase.js";
 
 export { verifyManifest };
+
+const log = createLogger("ef.reading");
 
 const MANIFEST_MAX_BYTES = 2 ** 20;
 
@@ -67,23 +70,46 @@ export async function install(
   await mkdir(dirname(target), { recursive: true });
   const temporary = `${target}.${randomUUID()}.tmp`;
   try {
-    await pipeline(
-      createReadStream(gzip),
-      digestMeter(manifest.gzip, "压缩包"),
-      createGunzip(),
-      digestMeter(manifest.database, "数据库"),
-      createWriteStream(temporary, { flags: "wx" }),
-    );
+    try {
+      await pipeline(
+        createReadStream(gzip),
+        digestMeter(manifest.gzip, "压缩包"),
+        createGunzip(),
+        digestMeter(manifest.database, "数据库"),
+        createWriteStream(temporary, { flags: "wx" }),
+      );
+    } catch (err) {
+      // The write side surfaces bare errno strings ("EFBIG: file too
+      // large, write"); name the state and the way out. Digest and
+      // structure failures already carry readable messages and pass
+      // through unchanged.
+      if (typeof (err as NodeJS.ErrnoException | null)?.code === "string") {
+        throw Error(
+          `写入临时文件失败（${err instanceof Error ? err.message : String(err)}）。磁盘可能已满或写入受限，已安装的文本快照不受影响`,
+        );
+      }
+      throw err;
+    }
     verifyDatabase(temporary, manifest, coverage);
-    await withFsRetry(() => rename(temporary, target));
+    await withFsRetry(() => rename(temporary, target), {
+      budgetMs: FS_RETRY_LARGE_MS,
+    });
     return manifest;
   } finally {
-    await withFsRetry(() => unlink(temporary)).catch(
-      (err: NodeJS.ErrnoException) => {
-        if (err.code !== "ENOENT") throw err;
-      },
-    );
+    // On success the destination is already in place, so cleanup trouble
+    // (ENOENT after the rename, say, or a scanning antivirus elsewhere) must
+    // be reported, not turned into a failed install that discards it.
+    await discardTemporary(temporary);
   }
+}
+
+/** Best-effort removal of the temporary database; never rejects. */
+export async function discardTemporary(path: string): Promise<void> {
+  await withFsRetry(() => unlink(path)).catch((err: NodeJS.ErrnoException) => {
+    // Gone because the rename moved it: the expected case, stay silent.
+    if (err.code === "ENOENT") return;
+    log("WARN", `清理临时文件失败：${err.message ?? err}`);
+  });
 }
 
 const DISK_HEADROOM_BYTES = 64 * 2 ** 20;
