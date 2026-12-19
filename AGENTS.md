@@ -75,6 +75,7 @@ bun run pack:check               # 发布打包检查：重建 dist → npm pack
 
 - 直接 `bun run` 运行 `.ts` 脚本时，若同一模块通过不同解析路径被加载多次，模块级单例状态（如 `endfieldWiki.ts` 的 `bound` 配置）可能失效。需要跨模块共享状态的独立脚本应在入口显式绑定配置（服务入口 `ts/src/server.ts` 启动时统一调用 `bindWikiConfig`）。
 - `bun test` 默认输出不含堆栈，排查失败时使用 `bun test --loglevel=debug`。
+- `ts/tests` 与 `ts/scripts` 不在 `tsc` 检查范围内（包内 `tsconfig.json` 只 include `src`），测试里「用了但没 import」的名字要到该测试真正运行时才失败。一次性排查：写一个临时 tsconfig `extends` 包内配置、include `src` + `tests` + `scripts` 后跑 `tsc`——tests 里会有既有 strict 报错，只需找 TS2304 "Cannot find name"。
 - Windows `cmd.exe` 默认代码页为 GBK，容易把 UTF-8 中文显示成乱码；验证内容请使用 UTF-8 终端或重定向到文件查看。
 
 ### `endfield.wiki.gg` API 与 WAF
@@ -91,3 +92,7 @@ bun run pack:check               # 发布打包检查：重建 dist → npm pack
 ### 跨平台脚本
 
 - `scripts/check-runtime.sh`（Unix）与 `scripts/check-runtime.ps1`（Windows）必须保持功能对等，修改一边时同步更新另一边。
+
+### Windows 文件锁定
+
+- Windows 上文件刚写入并关闭后可能仍被短暂锁定（杀毒软件扫描、关闭尚在排队），句柄未关的路径则完全无法重命名或删除；POSIX 无此限制，Linux 上不可见，只在 Windows CI 上暴露。store 的重命名与删除一律经 `ts/src/reading/fsRetry.ts` 的重试包装（仅 Windows 对 `EBUSY`/`EPERM`/`ENOTEMPTY` 退避重试），测试清理一律用 `ts/tests/reading/helpers.ts` 的 `rmTemp()`；不要在测试里 shell 出 `rm`，也不要在关闭数据库后立刻 `unlink`。
