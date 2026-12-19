@@ -1,4 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
+import { rmSync } from "node:fs";
 import { route, type Graph } from "../../src/reading/dialog/route.js";
 import { playback } from "../../src/reading/dialog/playback.js";
 import { discover, resolveStory } from "../../src/reading/discover.js";
@@ -33,7 +34,7 @@ const r: SnapshotReader = (await openPackage(dir, { mutate: synthetic }))
   .reader;
 afterAll(() => {
   r.close();
-  Bun.spawnSync(["rm", "-rf", dir]);
+  rmSync(dir, { recursive: true, force: true });
 });
 
 describe("dialogue routing", () => {

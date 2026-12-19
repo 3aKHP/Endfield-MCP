@@ -1,4 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
+import { rmSync } from "node:fs";
 import {
   REGEX_BUDGET_MS,
   REGEX_CONCURRENCY,
@@ -20,7 +21,7 @@ const r: SnapshotReader = (await openPackage(dir, { mutate: synthetic }))
   .reader;
 afterAll(() => {
   r.close();
-  Bun.spawnSync(["rm", "-rf", dir]);
+  rmSync(dir, { recursive: true, force: true });
 });
 
 const scan = (

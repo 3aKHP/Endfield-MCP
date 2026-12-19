@@ -164,8 +164,19 @@ describe("store lock", () => {
     // What a stale-taking writer does: rename the lock away and create the
     // successor's own directory with a different token.
     const successor = join(home, "lock");
-    renameSync(successor, `${successor}.taken`);
-    rmSync(`${successor}.taken`, { recursive: true, force: true });
+    const taken = `${successor}.taken`;
+    // Windows refuses to rename a directory while a file inside it is open,
+    // and the holder's beat holds one for a moment in every interval.
+    for (let attempt = 0; ; attempt++) {
+      try {
+        renameSync(successor, taken);
+        break;
+      } catch (err) {
+        if (attempt >= 40) throw err;
+        await Bun.sleep(5);
+      }
+    }
+    rmSync(taken, { recursive: true, force: true });
     mkdirSync(successor);
     writeFileSync(
       join(successor, "owner"),
