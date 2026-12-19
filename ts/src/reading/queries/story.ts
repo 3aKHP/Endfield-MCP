@@ -142,7 +142,6 @@ function readScope(access: ReadingAccess, p: StoryParams): StoryResult {
     };
   }
   const scope = resolution.scopes[0]!;
-  const page: StoryParams & { scope: string } = { ...p, scope };
   {
     const result = readThrough(
       reader,
