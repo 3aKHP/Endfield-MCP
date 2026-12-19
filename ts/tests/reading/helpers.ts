@@ -73,7 +73,7 @@ export function fixtureManifest(): ReadingManifest {
 /** Anchor values a test can apply to `FIRST_RELEASE` for its duration. */
 type AnchorValues = Pick<FirstReleaseAnchor, "tag" | "manifestSha256">;
 
-/** The anchor values of the committed, unfilled first release. */
+/** The anchor values of an unfilled first release. */
 export const ANCHOR_EMPTY: AnchorValues = { tag: null, manifestSha256: null };
 
 /** The anchor values of the shared fixture release. */

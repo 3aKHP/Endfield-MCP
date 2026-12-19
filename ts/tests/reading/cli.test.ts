@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
 import {
   ANCHOR_EMPTY,
+  ANCHOR_FIXTURE,
   FIXTURE_TAG,
   buildPackage,
   captureStderr,
@@ -80,8 +81,8 @@ async function story(args: string[], fetcher?: typeof fetch) {
 
 describe("story commands", () => {
   test("status describes an empty store and the configuration in force", async () => {
-    // The status names the anchor in force; this test pins the empty one.
-    const restore = useAnchor(ANCHOR_EMPTY);
+    // The status names the anchor in force, so each half states its own.
+    const restoreEmpty = useAnchor(ANCHOR_EMPTY);
     try {
       const r = await story(["status"]);
       expect(r.code).toBe(0);
@@ -99,7 +100,20 @@ describe("story commands", () => {
       });
       expect(String(r.json.releaseRepository)).toMatch(/^[\w.-]+\/[\w.-]+$/);
     } finally {
-      restore();
+      restoreEmpty();
+    }
+    // A filled anchor is reported as ready to install from, by its tag.
+    const restoreFixture = useAnchor(ANCHOR_FIXTURE);
+    try {
+      const r = await story(["status"]);
+      expect(r.code).toBe(0);
+      expect(r.json).toMatchObject({
+        state: "unavailable",
+        current: null,
+        anchor: { tag: FIXTURE_TAG, ready: true },
+      });
+    } finally {
+      restoreFixture();
     }
   });
 
