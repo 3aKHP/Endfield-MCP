@@ -4,10 +4,15 @@
  * Ported from PRTS-MCP's `ts/src/api/prtsWiki.ts`. Two substantive
  * differences from the PRTS client:
  *
- *   1. WAF handling — wiki.gg blocks bare/curl-like User-Agents. Every
- *      request carries a browser UA + Referer + Accept header. These are
- *      pulled from the loaded Config so they can be overridden per-deployment
- *      (EF_WIKI_UA / EF_WIKI_REFERER / EF_WIKI_ENDPOINT).
+ *   1. WAF handling — endfield.wiki.gg sits behind a WAF whose rules have
+ *      changed over time. As of 2026-12 a browser-like User-Agent is answered
+ *      with an HTTP 403 JavaScript challenge on every api.php action, while
+ *      a descriptive bot User-Agent passes. Every request therefore carries
+ *      the configured bot UA plus Referer + Accept headers, all pulled from
+ *      the loaded Config so they can be overridden per-deployment
+ *      (EF_WIKI_UA / EF_WIKI_REFERER / EF_WIKI_ENDPOINT). A challenge that
+ *      slips through as HTTP 200 with an HTML body is reported as a Chinese
+ *      "page instead of data" error, not a JSON SyntaxError.
  *
  *   2. Content language — endfield.wiki.gg is primarily English. Snippets
  *      and page text come back in English by default; the calling LLM is
@@ -75,6 +80,13 @@ async function rateLimit(): Promise<void> {
 // Request helper (WAF headers live here)
 // ---------------------------------------------------------------------------
 
+/**
+ * Headers every wiki request sends. The User-Agent is the configured bot UA
+ * (default `endfield-mcp/<version> (+<project URL>)`, EF_WIKI_UA to
+ * override); the Referer is configurable (EF_WIKI_REFERER) but currently
+ * makes no measurable difference to the WAF. What clears the WAF has
+ * changed over time — keep adjusting defaults here, not at call sites.
+ */
 function defaultHeaders(): Record<string, string> {
   const c = cfg();
   return {
@@ -83,6 +95,13 @@ function defaultHeaders(): Record<string, string> {
     "Accept": "application/json",
   };
 }
+
+/**
+ * A WAF challenge served as HTTP 200 with an HTML body, or any other
+ * non-JSON body, reads as this error instead of a bare JSON SyntaxError.
+ */
+const PAGE_NOT_DATA =
+  "endfield.wiki.gg 返回了网页而非 API 数据（可能触发了防护页），请稍后重试。";
 
 async function wikiGet(
   params: Record<string, string | number>,
@@ -98,7 +117,14 @@ async function wikiGet(
     signal: AbortSignal.timeout(15_000),
   });
   if (!res.ok) throw new Error(`Endfield wiki API error: HTTP ${res.status}`);
-  return res.json();
+  const type = res.headers.get("content-type");
+  if (type && !type.toLowerCase().includes("json"))
+    throw new Error(PAGE_NOT_DATA);
+  try {
+    return await res.json();
+  } catch {
+    throw new Error(PAGE_NOT_DATA);
+  }
 }
 
 // ---------------------------------------------------------------------------

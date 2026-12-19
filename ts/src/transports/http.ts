@@ -4,40 +4,54 @@
  * Uses the SDK's WebStandard variant (standard Request → Response) which
  * pairs natively with Bun.serve. Stateless mode (sessionIdGenerator:
  * undefined) means no session tracking — every request is handled
- * independently, which is ideal for "simple API-style servers" per the
- * SDK docs and lets any number of clients hit the same endpoint without
- * session-eviction concerns.
- *
- * This is the single-binary equivalent of what PRTS-MCP's ts/ achieves
- * with express + session state. We skip session state on purpose: the
- * Endfield MCP has no per-session state (no cursors, no partial sync),
- * so stateless is strictly simpler with no capability loss.
+ * independently, which lets any number of clients share one endpoint.
+ * Continuation across requests therefore never relies on server memory:
+ * cursors carry everything they need.
  *
  * Endpoints:
  *   POST /mcp    — MCP JSON-RPC over Streamable HTTP
  *   GET  /mcp    — SSE stream (stateless mode returns 405; clients use POST)
- *   GET  /health — liveness probe
+ *   GET /health  — readiness: 200 once a text snapshot is bound, 503 otherwise
  */
 
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { createLogger } from "../utils/log.js";
 
+export interface HealthReport {
+  /** HTTP status: 200 when the local data can be served, 503 otherwise. */
+  status: 200 | 503;
+  /** JSON body describing the state. */
+  body: Record<string, unknown>;
+}
+
 export interface HttpOptions {
   port: number;
   host: string;
+  /** Evaluated for every request so the answer reflects the current state. */
+  health?: () => HealthReport;
 }
 
 const log = createLogger("ef.http");
+
+const json = (
+  body: unknown,
+  status: number,
+  headers: Record<string, string> = {},
+) =>
+  new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json", ...headers },
+  });
 
 /**
  * Build a fresh transport+server pair for one request.
  *
  * In stateless mode the SDK does not retain anything between requests, so
  * we create a new transport per inbound POST. The McpServer instance is
- * also created per-request: tool registration is cheap (pure schema
- * attachment, no I/O), and per-request isolation guarantees no shared
- * mutable state across callers.
+ * also per-request: tool registration is pure schema attachment with no
+ * I/O, and per-request isolation guarantees no shared mutable state between
+ * callers other than the read-only snapshot.
  */
 function createServerFactory(
   serverFactory: () => McpServer,
@@ -55,16 +69,13 @@ function createServerFactory(
         "ERROR",
         `Request handling failed: ${err instanceof Error ? err.message : String(err)}`,
       );
-      return new Response(
-        JSON.stringify({
+      return json(
+        {
           jsonrpc: "2.0",
-          error: {
-            code: -32603,
-            message: "Internal error",
-          },
+          error: { code: -32603, message: "Internal error" },
           id: null,
-        }),
-        { status: 500, headers: { "content-type": "application/json" } },
+        },
+        500,
       );
     }
   };
@@ -75,12 +86,8 @@ export async function runHttp(
   opts: HttpOptions,
 ): Promise<void> {
   const handler = createServerFactory(serverFactory);
-
-  // Pre-bind a reusable health-check Response.
-  const healthResponse = () =>
-    new Response(JSON.stringify({ status: "ok" }), {
-      headers: { "content-type": "application/json" },
-    });
+  const healthy: () => HealthReport =
+    opts.health ?? (() => ({ status: 200, body: { status: "ok" } }));
 
   const routingServer = Bun.serve({
     port: opts.port,
@@ -89,29 +96,25 @@ export async function runHttp(
       const url = new URL(req.url);
 
       if (url.pathname === "/health") {
-        return healthResponse();
+        const report = healthy();
+        return json(report.body, report.status);
       }
 
       if (url.pathname === "/mcp") {
         // Stateless transport only supports POST. GET (SSE) would require
         // session state we explicitly don't keep.
         if (req.method !== "POST") {
-          return new Response(
-            JSON.stringify({
+          return json(
+            {
               jsonrpc: "2.0",
               error: {
                 code: -32000,
                 message: `Method ${req.method} not supported on /mcp in stateless mode. Use POST.`,
               },
               id: null,
-            }),
-            {
-              status: 405,
-              headers: {
-                "content-type": "application/json",
-                allow: "POST",
-              },
             },
+            405,
+            { allow: "POST" },
           );
         }
         return Promise.resolve(handler(req));

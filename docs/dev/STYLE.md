@@ -10,32 +10,34 @@
 
 ### 文件大小与职责
 
-- **单一职责**：一个文件只干一件事。`endfieldWiki.ts` 只做 MediaWiki API 调用和响应解析，不混进数据缓存；`sanitizer.ts` 只管 wikitext 清洗，不放任何 I/O；`stores.ts` 只做路径解析和读取，不知道 JSON 里装的是什么。
+- **单一职责**：一个文件只干一件事。`endfieldWiki.ts` 只做 MediaWiki API 调用和响应解析，不混进数据缓存；`sanitizer.ts` 只管 wikitext 清洗，不放任何 I/O；`stores.ts` 只定义 `JsonStore` 接口，不知道数据从哪来、JSON 里装的是什么。
 - **文件长度预警线**：源文件超过 ~300 行就要问"这能不能拆"。超过 ~500 行必须拆，没有例外。
-- **模块边界**：`data/` 只做数据读写和格式化，不发起 HTTP 请求；`api/` 只做外部 API 调用，不做业务逻辑；`tools/` 只做参数验证和委托，不做数据处理；`server.ts` 只做工具注册和启动编排。
+- **模块边界**：`data/` 只做数据读写和格式化，不发起 HTTP 请求；`reading/` 只做文本快照的契约校验、代际存储、查询与阅读编排，不注册工具，发布下载经由 `api/`；`api/` 只做外部 API 调用，不做业务逻辑；`tools/` 只做参数验证和委托，不做数据处理；`server.ts` 只做工具注册和启动编排。
 
 ### 分层纪律
 
 ```
-server.ts             ←  入口、工具注册分发、启动同步编排
+server.ts             ←  入口、工具注册分发、文本快照绑定与启动编排
 transports/            ←  stdio / http 传输适配
-api/                   ←  外部 HTTP 客户端（endfieldWiki.ts 等）
-data/                  ←  本地数据访问（stores + 各域 reader）
-data/stores.ts         ←  DirectoryStore / ZipStore / FallbackStore
-tools/                 ←  MCP 工具注册（每个数据域一个文件）
+api/                   ←  外部 HTTP 客户端（endfieldWiki.ts、readingRelease.ts）
+reading/               ←  文本快照层：契约校验、代际存储、安装器、查询与阅读
+data/                  ←  本地数据投影（JsonStore + 角色 / 文本 / 世界观）
+data/stores.ts         ←  JsonStore 接口（唯一实现：snapshotStore.ts，架在快照上）
+tools/                 ←  MCP 工具注册（storyTools / textTools / wikiTools + index）
 utils/                 ←  跨领域纯函数（wikitext 清洗等）
 config.ts              ←  env 解析、路径优先级
 ```
 
-**允许的依赖方向**：`server → transports, tools, api, data, config`；`tools → api, data, utils, config`；`data → stores, utils, config`；`api → utils, config`。
+**允许的依赖方向**：`server → transports, tools, api, data, reading, config`；`tools → api, data, reading, utils`；`reading → api（仅 readingRelease）、data、utils, config`（`reading/contract.ts` 是被 `data/` 引用的契约常量层）；`data → stores, utils, config`（仅 `snapshotStore.ts` 引用 `reading/contract.js` 的 schema 常量）；`api → utils, config`。
 
 **禁止的依赖方向**：`stores` 依赖 `data`（底层不能反向依赖上层）；`utils` 依赖 `api` 或 `data`（纯函数不能有副作用入口）；`config` 依赖任何其他业务模块（配置层是依赖链的终点）；`transports` 之间互相依赖（两个传输是平行的，不共享状态）；`tools` 之间互相依赖（每个工具域独立）。
 
 ### 抽象层
 
-- 所有本地数据读写必须经过 `data/stores.ts` 的 `JsonStore` 接口。不要直接在工具函数或 reader 里 `readFileSync()` / `open()` 读 JSON。
-- 新数据源先在 `data/datasets.ts` 加 dataset spec（路径、校验规则），再实现 reader，最后才注册工具。三步顺序不能跳。
-- 外部 HTTP 必须经过 `api/` 下对应的客户端封装，不能在 `data/` 或 `tools/` 里直接 `fetch()`。
+- 业务投影（角色、文本、世界观）只通过 `data/stores.ts` 的 `JsonStore` 接口读数据，唯一实现是文本快照上的 `data/snapshotStore.ts`。不要在投影或工具函数里 `readFileSync()` / `open()` 读 JSON。
+- SQLite 连接只在 `reading/` 打开（`SnapshotReader`）；投影拿到的都是已打开的只读库。文本快照的安装校验与代际切换也只在 `reading/`（`install.ts`、`storeWriter.ts`），`data/` 与 `tools/` 不直接管理快照文件。
+- 新数据能力先更新 `reading/contract.ts` 的消费侧契约（schema、提取规则修订、必需资源），安装校验随契约走，最后才注册工具。三步顺序不能跳。
+- 外部 HTTP 必须经过 `api/` 下对应的客户端封装（`endfieldWiki.ts`、`readingRelease.ts`），不能在 `data/`、`reading/` 的查询层或 `tools/` 里直接 `fetch()`。
 
 ### 抽取的触发条件
 
@@ -61,7 +63,7 @@ config.ts              ←  env 解析、路径优先级
 ### 错误处理
 
 - **缺失数据**：返回人类可读的中文错误消息作为工具的 text content，不要抛裸异常给 MCP 框架。调用方 LLM 能读懂中文错误并自我纠正。
-- **网络失败**：由 `api/` 客户端内的速率限制和 `data/sync.ts`（v0.2）的重试降级负责。工具函数不自己重试，不自己设超时——这些是客户端层的职责。
+- **网络失败**：由 `api/` 客户端的速率限制（wiki）与下载边界（快照发布的 HTTPS、重定向与大小上限）负责；快照安装失败或中断时 `reading/updater.ts` 保持现役代际不变。工具函数不自己重试，不自己设超时——这些是客户端层的职责。
 - **用户输入错误**：在工具函数入口用 zod schema 验证，schema 校验失败由 MCP 框架自动返回。语义层面的错误（如"页面不存在"）由工具函数捕获并返回中文提示。
 
 ### 公共 API 约束
@@ -129,7 +131,7 @@ function loadTable(): any {  // ❌
 
 ### 缓存
 
-- 模块级 `let` 变量做惰性加载缓存，配 `clearXxxCaches()` 函数供 sync 完成后调用。
+- 模块级 `let` 变量做惰性加载缓存，配 `clearXxxCaches()` 函数；`bindXxxStore()` 重新绑定 store 时先清缓存（测试里也用它隔离用例）。
 - 不要用 `Map` 做单条缓存（除非需要 LRU 或多 key 索引）。
 - `Config` 不缓存：`loadConfig()` 每次调用都重新读 env（启动时调一次即可，但不要把结果存到模块级再到处复用那次读 env 的快照——除非像 wiki client 那样有明确的 binding 语义）。
 
@@ -139,18 +141,18 @@ function loadTable(): any {  // ❌
 - 用 Bun 内置 `fetch`（Web 标准），不要引入 node-fetch / undici / axios。
 - 测试用 `bun:test`（`describe` / `it` / `expect`），不要引入 jest / vitest。
 - 脚本运行用 `bun run`，不要用 `tsx` / `ts-node`。
-- 注意 Bun 的 ESM 加载：直接运行 `.ts` 脚本时，相对 import 可能因模块解析差异产生多实例。需要跨模块共享状态的脚本（如 smoke test）应在脚本入口显式绑定（参考 `ts/scripts/smoke-live.ts` 调 `bindWikiConfig`）。
+- 注意 Bun 的 ESM 加载：直接运行 `.ts` 脚本时，相对 import 可能因模块解析差异产生多实例。需要跨模块共享状态的脚本（如 smoke test）应在脚本入口显式绑定（服务入口参考 `server.ts` 启动时的 `bindWikiConfig`）。
 
 ### MCP 工具注册模式
 
 ```typescript
 // tools/wikiTools.ts 中的模式：工具是薄包装
 server.tool(
-  "ef_search_wiki",
-  "搜索 endfield.wiki.gg 词条。返回标题和摘要列表。",
+  "ef_wiki_search",
+  "在线搜索英文 Wiki（endfield.wiki.gg）的页面，返回标题和摘要。",
   {
-    query: z.string().describe("搜索关键词，建议用英文。"),
-    limit: z.number().int().min(1).max(20).default(5).describe("返回数量上限。"),
+    query: z.string().describe("搜索关键词，建议用英文，如「Endfield」或角色英文名。"),
+    limit: z.number().int().min(1).max(20).default(5).describe("返回数量上限，默认 5。"),
   },
   async ({ query, limit }) => {
     const result = await searchWiki(query, limit);  // 委托给 api 层
@@ -160,7 +162,7 @@ server.tool(
 );
 ```
 
-要点：工具函数只做参数验证 + 委托 + 输出格式化；业务逻辑在 `api/` 或 `data/` 层；zod schema 的 `.describe()` 用中文；工具描述用中文。
+要点：工具函数只做参数验证 + 委托 + 输出格式化；业务逻辑在 `api/`、`reading/` 或 `data/` 层；zod schema 的 `.describe()` 用中文；工具描述用中文。
 
 ### 测试
 
@@ -168,8 +170,8 @@ server.tool(
 - 使用 `bun:test` 的 `describe` / `it` / `expect`。
 - **CI 测试零网络依赖**。涉及外部 API 的测试用 mock（参考 `tests/endfieldWiki.test.ts` 如何 stub `globalThis.fetch`）。
 - live 网络验证放 `ts/scripts/smoke-live.ts`，由人手动跑或单独的 CI job，不进 `bun test`。
-- 共享 fixture 放 `ts/tests/fixtures/`（v0.1 还不需要；v0.2 GameData 域接入后建立）。
-- 运行：`cd ts && bun test`。单个文件：`bun test tests/stores.test.ts`。
+- 共享 fixture 放 `ts/tests/fixtures/`（文本快照三件套在 `ts/tests/fixtures/reading/`；合成包由 `ts/tests/reading/synthetic.ts` 从共享夹具现场构造）。
+- 运行：`cd ts && bun test`。单个文件：`bun test tests/reading/store.test.ts`。
 
 ## 已知陷阱（踩过的坑）
 
@@ -185,8 +187,8 @@ server.tool(
 
 ### endfield.wiki.gg 特定
 
-- **WAF 会拦截裸 bot / curl 风格的 User-Agent**。所有请求必须带浏览器风格 UA + `Referer: https://endfield.wiki.gg/` + `Accept: application/json`。这套头集中在 `api/endfieldWiki.ts` 的 `defaultHeaders()`，**不要**在新的调用点重复构造——一律走 `wikiGet()`。
-- wiki.gg 的 `rest.php` 走的是另一条 WAF 规则，即使带了浏览器 UA 也可能被封。我们只用 `api.php`（MediaWiki 经典 API），不用 REST API。
+- **WAF 的 User-Agent 规则会变化，2026-12 实测：浏览器风格 UA 在所有 `api.php` action 上收到 `403` JS 质询，描述性 bot UA（`endfield-mcp/<版本> (+<项目 URL>)`）可用**。默认 UA 由 `config.ts` 的 `DEFAULT_WIKI_UA` 给出（版本取自 package.json），`EF_WIKI_UA` 可覆盖；`Referer: https://endfield.wiki.gg/` 仍随每个请求发送（当前实测有无均可）。这套头集中在 `api/endfieldWiki.ts`，**不要**在新的调用点重复构造——一律走 `wikiGet()`。
+- wiki.gg 的 `rest.php` 走的是另一条 WAF 规则，未在当前 UA 策略下验证，不使用。我们只用 `api.php`（MediaWiki 经典 API），不用 REST API。
 - Wiki 内容以英文为主。返回给用户时不翻译，由调用方 LLM 桥接。工具描述用中文。
 
 ### Bun / TypeScript 运行时
@@ -195,19 +197,18 @@ server.tool(
 - Windows cmd.exe 默认 codepage 是 GBK，会把 UTF-8 字符串显示成乱码。实际 JSON 字节是正确的，只是终端显示问题。验证内容时用 Windows Terminal 或重定向到文件用 UTF-8 查看。
 - `bun test` 默认输出不含堆栈，调试失败用 `bun test --loglevel=debug`。
 
-### 数据格式（v0.2 GameData 接入后补完）
+### 数据格式（文本快照）
 
-终末地具体的数据 schema 陷阱待镜像仓库建立后补充。参照 PRTS-MCP 的经验，预判会有：
+- 本地化键里的 int64 标识超出 JS 安全整数范围；生产端按十进制字符串写入快照，消费侧 `JsonStore.readJsonInt64Safe()` 原样返回字符串，不做数值转换。
+- 多语言正文在快照的 `words` 表按 `(lang, key)` 索引。消费侧固定的语言代码集合见 `data/languages.ts`（能力假设）；安装校验按快照自带的覆盖统计逐语言核对行数，不假设具体语言集合。
+- 资源路径约定是契约的一部分：正斜杠、无前导 `/`、无 `..` 段。
+- Windows 上文件刚写入并关闭后可能短暂仍被锁，句柄未关的文件则完全无法重命名或删除（POSIX 无此限制，Linux 上不可见）：快照 store 的重命名与删除一律经 `reading/fsRetry.ts` 的重试包装，测试清理用 `tests/reading/helpers.ts` 的 `rmTemp()`；不要在测试里 shell 出 `rm`，也不要在关闭数据库后立刻 `unlink`。
 
-- 表格 JSON 的顶层结构需确认（是 `{id: entry}` 还是 `{tableName: {id: entry}}`）。
-- 字符 ID 的命名约定（PRTS 用 `char_002_amiya`，终末地的命名规则待定）。
-- 多语言字段的结构（PRTS 的 `charword_table.json` 按 `charID_textKey` 索引，终末地可能不同）。
+### 网络与快照发布下载
 
-### 网络与同步（v0.2 GameData 接入后补完）
-
-- `GITHUB_MIRRORS` 代理 URL **不要带尾部斜杠**，否则拼接 asset URL 时会出现双斜杠导致 404。
-- GitHub API 匿名请求有严格限速（60/小时）。生产环境强烈建议配置 `GITHUB_TOKEN`。
-- 镜像源级联（cascade）顺序：直连 → 第一个镜像 → 第二个镜像。4xx 错误在直连阶段就 break（资源真的不存在，镜像救不了）；5xx 和网络错误才级联到下一个。
+- GitHub API 匿名请求有严格限速（60/小时）。生产环境建议配置 `GITHUB_TOKEN`：它只附加在发布仓库的元数据请求上，绝不随资产下载发送。
+- 快照资产下载只接受 HTTPS，重定向至多跟 3 跳且每跳都必须是 HTTPS；下载按大小上限流式截断，再由安装器按清单摘要校验，失败不落盘、不动现役代际。
+- `EF_STORY_PIN` 锁定代际后，更新停在锁定代，`story import` 导入与锁定不一致的包会被拒绝。
 
 ## CHANGELOG 规则
 
@@ -248,7 +249,7 @@ server.tool(
 | `STATUS.md` | 当前版本号 |
 | `ROADMAP.md` | 当前版本号 |
 
-tag 名**不带**实现前缀（本项目单实现，与 PRTS-MCP 的 `ts/v`/`python/v` 双 tag 模式不同）：`v0.3.4`。含 `-` 后缀的 tag 会被 CD workflow 识别为 prerelease，并打 `dev` dist-tag（不污染 `latest`）。Tag 必须打在 `main` 分支上。CD 的版本提取用 `${GITHUB_REF_NAME#v}`（不带 `ts/` 前缀剥离）。
+tag 名**不带**实现前缀（本项目单实现，与 PRTS-MCP 的 `ts/v`/`python/v` 双 tag 模式不同）：`v0.3.4`。Tag 必须打在 `main` 分支上。CD 的版本经 `ts/scripts/release-refs.ts` 校验并解析：tag 须为严格 SemVer（不带 build 元数据）且与 `ts/package.json` 逐字相等；含 `-` 后缀的 prerelease tag 不进 `latest`，npm dist-tag 取首个预发布标识（`0.5.0-dev.0` → `dev`，`1.0.0-rc.2` → `rc`）。
 
 ## Commit 规范
 

@@ -24,23 +24,12 @@
  *     one without.
  */
 
-import {
-  afterAll,
-  describe,
-  it,
-  expect,
-  beforeEach,
-} from "bun:test";
-import {
-  mkdtempSync,
-  mkdirSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { afterAll, describe, it, expect, beforeEach } from "bun:test";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DirectoryStore } from "../src/data/stores.js";
-import { bindTextStore, clearTextCaches } from "../src/data/texts.js";
+import { DirectoryStore } from "./helpers/directoryStore.js";
+import { bindTextStore } from "../src/data/texts.js";
 import {
   bindWorldviewStore,
   clearWorldviewCaches,
@@ -48,7 +37,6 @@ import {
   listLoreCategories,
   listLoreGroups,
   readLoreDocument,
-  searchWorldview,
   readWikiEntry,
   wikiEntriesForPrts,
 } from "../src/data/worldview.js";
@@ -206,7 +194,10 @@ function writeFixtures(): void {
   mkdirSync(join(TMP, "wiki"), { recursive: true });
   mkdirSync(join(TMP, "i18n"), { recursive: true });
 
-  writeFileSync(join(TMP, "RichContentTable.json"), JSON.stringify(RICH_CONTENT));
+  writeFileSync(
+    join(TMP, "RichContentTable.json"),
+    JSON.stringify(RICH_CONTENT),
+  );
   writeFileSync(join(TMP, "i18n", "CN.json"), JSON.stringify(I18N_CN));
   writeFileSync(
     join(TMP, "prts", "PrtsCategory.json"),
@@ -321,49 +312,6 @@ describe("readLoreDocument (RichContent bridge)", () => {
   });
 });
 
-describe("searchWorldview", () => {
-  it("finds documents by body keyword with a snippet", () => {
-    const hits = searchWorldview("塔卫二");
-    expect(hits).toHaveLength(1);
-    expect(hits[0]!.itemId).toBe("nar_doc_alpha");
-    expect(hits[0]!.title).toBe("阿尔法文档");
-    expect(hits[0]!.snippet).toContain("塔卫二");
-  });
-
-  it("finds documents by title keyword", () => {
-    const hits = searchWorldview("阿尔法");
-    expect(hits).toHaveLength(1);
-    expect(hits[0]!.itemId).toBe("nar_doc_alpha");
-  });
-
-  it("returns empty for no match", () => {
-    expect(searchWorldview("不存在的词")).toEqual([]);
-  });
-
-  it("degrades invalid regex to literal substring match", () => {
-    // "[" is an invalid regex — must not throw, must still match literally.
-    // The literal "[正文" does not appear in the corpus, but "正文" does —
-    // so we assert the escape works by confirming a bracketed fragment of
-    // real text still matches once the brackets are literalized.
-    const hits = searchWorldview("正文");
-    expect(hits.length).toBeGreaterThanOrEqual(1);
-    expect(hits[0]!.itemId).toBe("nar_doc_alpha");
-    // And an actually-invalid pattern must not throw.
-    expect(() => searchWorldview("[")).not.toThrow();
-  });
-
-  it("respects maxResults cap", () => {
-    const hits = searchWorldview(".", 1); // "." matches everything
-    expect(hits).toHaveLength(1);
-  });
-
-  it("excludes items with no title and no body from the corpus", () => {
-    // nar_media_no_body has a title but no body — it IS searchable by title.
-    const byTitle = searchWorldview("多媒体");
-    expect(byTitle.some((h) => h.itemId === "nar_media_no_body")).toBe(true);
-  });
-});
-
 describe("readWikiEntry", () => {
   it("resolves a wiki entry with its group name + prtsId cross-link", () => {
     const entry = readWikiEntry("wiki_eny_0001_linked");
@@ -426,7 +374,10 @@ describe("cache invalidation", () => {
     // Mutate the fixture: rename the entry id.
     const renamed = {
       ...WIKI_ENTRY_DATA,
-      wiki_eny_0002_renamed: { ...WIKI_ENTRY_DATA["wiki_eny_0002_plain"]!, id: "wiki_eny_0002_renamed" },
+      wiki_eny_0002_renamed: {
+        ...WIKI_ENTRY_DATA["wiki_eny_0002_plain"]!,
+        id: "wiki_eny_0002_renamed",
+      },
     };
     delete (renamed as Record<string, unknown>)["wiki_eny_0002_plain"];
     writeFileSync(

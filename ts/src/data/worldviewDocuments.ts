@@ -94,23 +94,10 @@ function firstLvCategoryIndex(): Map<string, string> {
   return map;
 }
 
-/** Reset the private caches. Called by the barrel orchestrator on sync. */
+/** Reset the private caches. Called by the barrel when a store is bound. */
 export function clearDocumentCaches(): void {
   _firstLvCategory = null;
   _wikiEntryData = null;
-}
-
-/** Read-only snapshot of worldview document caches (never triggers a load). */
-export function worldviewDocumentCacheStats(): {
-  firstLvCategoryLoaded: boolean;
-  wikiEntryDataLoaded: boolean;
-  wikiEntryCount: number;
-} {
-  return {
-    firstLvCategoryLoaded: _firstLvCategory !== null,
-    wikiEntryDataLoaded: _wikiEntryData !== null,
-    wikiEntryCount: _wikiEntryData?.size ?? 0,
-  };
 }
 
 function toView(item: PrtsItem): LoreDocumentView {
@@ -126,10 +113,6 @@ function toView(item: PrtsItem): LoreDocumentView {
     description: isEmptyLoc(item.desc) ? "" : resolveText(item.desc),
   };
 }
-
-// ---------------------------------------------------------------------------
-// Public API
-// ---------------------------------------------------------------------------
 
 /**
  * Read a single PRTS narrative item by id.
@@ -166,7 +149,7 @@ export function listItemsByGroup(firstLvId: string): LoreDocumentView[] {
  * Read a wiki entry by id, with its group name resolved.
  *
  * Returns `null` when the id is unknown. The `prtsId` cross-link is surfaced
- * verbatim so the caller can feed it to `ef_read_lore_document` for the
+ * verbatim so the caller can feed it to `ef_document` (kind `lore`) for the
  * associated lore text.
  */
 export function readWikiEntry(entryId: string): WikiEntryView | null {
@@ -193,7 +176,8 @@ export function readWikiEntry(entryId: string): WikiEntryView | null {
     // id === 0 is upstream's "no description" marker — treat as empty rather
     // than letting resolveText return the literal "0" as a fallback.
     description: isEmptyLoc(entry.desc) ? "" : resolveText(entry.desc),
-    refItemId: entry.refItemId && entry.refItemId.length > 0 ? entry.refItemId : null,
+    refItemId:
+      entry.refItemId && entry.refItemId.length > 0 ? entry.refItemId : null,
     refMonsterTemplateId:
       entry.refMonsterTemplateId && entry.refMonsterTemplateId.length > 0
         ? entry.refMonsterTemplateId
@@ -209,17 +193,28 @@ export function readWikiEntry(entryId: string): WikiEntryView | null {
  * rather than the string `"0"`. A strict `=== "0"` would miss the numeric
  * form — the same int64/coercion trap STYLE.md's "已知陷阱" warns about.
  */
-function isEmptyLoc(loc: { id: string | number; text: string } | undefined): boolean {
+function isEmptyLoc(
+  loc: { id: string | number; text: string } | undefined,
+): boolean {
   if (!loc) return true;
   return loc.text === "" && (String(loc.id) === "0" || loc.id === "");
+}
+
+/** Encyclopedia entry ids that belong to a group, in id order. */
+export function wikiEntriesInGroup(groupId: string): string[] {
+  const out: string[] = [];
+  for (const [entryId, entry] of readWikiEntryData()) {
+    if (entry.groupId === groupId) out.push(entryId);
+  }
+  return out.sort();
 }
 
 /**
  * Reverse-lookup: which wiki entries point at a given PRTS document?
  *
- * Used by `ef_read_lore_document` to surface "this document is referenced by
- * these wiki entries". Returns entry ids only (the caller can expand them
- * via `readWikiEntry` if needed).
+ * Used by `ef_document` to surface "this document is referenced by these
+ * wiki entries". Returns entry ids only (the caller can expand them via
+ * `readWikiEntry` if needed).
  */
 export function wikiEntriesForPrts(prtsId: string): string[] {
   const raw = readWikiEntryData();

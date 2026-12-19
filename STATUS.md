@@ -1,56 +1,50 @@
 # Endfield-MCP 项目状态
 
-_Last updated: 2026-12-17_
+_Last updated: 2026-12-19_
 
 ## 当前版本
 
 | 实现 | 版本 | 状态 |
 |------|------|------|
-| TypeScript（Bun） | 0.4.2 | 最新发布（全部 3 套数据集上游切至全自动脱手管线 `3aKHP/endfield-data-pipeline` / `efdp`），194 单测全绿 |
+| TypeScript（Bun） | 0.5.0 | 已发布（2026-12-19）——文本快照首个 minor：游戏文本改由本地文本快照（`efdp-reading/v1`）供数，工具面收敛为 8 个 `ef_*` 工具，226 单测全绿 |
 
-- 当前工具：19 个（6 Wiki + 5 Character + 4 Story + 4 Worldview）
+- 当前工具：8 个（6 快照 + 2 Wiki）
 - 单实现：仅 TypeScript / Bun（不搞双实现——TS 一套覆盖 stdio + HTTP）
-- 兼容性预期：1.0 前工具名/必填参数可变；1.0 后冻结（参考 PRTS-MCP 政策）
+- 兼容性预期：1.0 前工具名/必填参数可变；1.0 后冻结（参考 PRTS-MCP 政策）。本轮为破坏性切换：19 个旧工具不保留别名
 
 ## 当前分支
 
-- `main` — v0.4.2（将 Tables / Worldview / Story CN 三套数据集上游统一切换至全自动脱手数据管线 `3aKHP/endfield-data-pipeline`，tag `v0.4.2`，已发布 npm）
-- `dev` — 与 main 同步（v0.4.2 发布后），向前推进下一版本
+- `main` — v0.5.0（最新公开发布，8 工具 + 文本快照）
+- `dev` — 承载 `0.5.0` 的全部变更（文本快照 store 与安装器、8 工具工具面、验收门禁与打包检查发布链）；发布后合并 `main` 并推进到下一个 `-dev` 版本
 
 ## 数据源
 
 | 数据源 | 用途 | 接入方式 | 状态 |
 |--------|------|----------|------|
-| [endfield.wiki.gg](https://endfield.wiki.gg/api.php) | 世界观词条、阵营设定 | 实时 HTTP（浏览器 UA + Referer 绕 WAF） | ✅ v0.1 |
-| [3aKHP/endfield-data-pipeline](https://github.com/3aKHP/endfield-data-pipeline) `endfield-tables.zip` | 角色数值/敌人/装备/物品表格 + 5 语言本地化 | GitHub Release zip（自动同步 + 镜像级联 + bundled 兜底） | ✅ v0.4.2 |
-| [3aKHP/endfield-data-pipeline](https://github.com/3aKHP/endfield-data-pipeline) `endfield-story-CN.zip` | 剧情对话场景（全自动提取，CN 全文本） | GitHub Release zip（自动同步，按需读 conv 文件） | ✅ v0.4.2 |
-| [3aKHP/endfield-data-pipeline](https://github.com/3aKHP/endfield-data-pipeline) `endfield-worldview.zip` | 游戏内 PRTS 档案 + 百科（11 Prts + 4 Wiki 表 + RichContentTable） | GitHub Release zip（自动同步 + bundled 兜底） | ✅ v0.4.2 |
+| 文本快照三件套（`efdp-reading/v1`） | 剧情对话、干员档案/语音、文献与百科、通讯、时间线与全局检索等全部本地游戏文本 | 安装自 `3aKHP/endfield-data-pipeline` 的 `reading-<资源版本>-r<N>` 系列 GitHub Release；或 `endfield-mcp story import <数据包目录>` 导入受信任三件套；或 `EF_STORY_DB` 直读单个库 | ✅ 0.5.0 |
+| [endfield.wiki.gg](https://endfield.wiki.gg/api.php) | 世界观词条、页面（英文原文） | 实时 HTTP，默认描述性 bot UA（`endfield-mcp/<版本> (+<项目 URL>)`，`EF_WIKI_UA` 可覆盖） | ✅ 0.1 起；0.5.0 更换默认 UA |
 
-Wiki 内容以英文为主；调用方 LLM 负责桥接到用户语言。GameData 支持中文/英文/日文/繁中/韩文五种语言，工具描述与项目文档使用中文。
+当前消费口径：schema `efdp-reading/v1`、提取规则 `rules=2`、地区 `CN`。`0.5.0` 受纳候选为快照 `869ef717…`（365,023,232 B，tag `reading-initial_12641590-7_main_12641590-7-r1`）。该发布已受纳并正式发布，首发锚点（`ts/src/reading/anchor.ts`）指向它：清单 SHA-256 `0630a84a93ef50f3…f7ffd9aeec91`（1,481 B）；全新安装的第一份快照即由此锚定，不参与发现。
 
-## 工具清单（19 个，`v0.4.0`）
+快照生命周期：安装（`story install` / `update` / `import`）经单写者锁串行，全部校验通过后才原子移动指针，任何一步失败都不动现役代际；运行中的进程始终读取启动时绑定的那一代，新代际重启后生效；退役代际在安装或更新后自动清理，保留当前、上一可用、`EF_STORY_PIN` 锁定与在用代际。无快照且锚点就绪时，首次安装在后台进行，启动数秒内先以 `unavailable` 状态就绪；`EF_STORY_PIN` 锁定时后台更新不会改变下一次启动绑定的代际。发布发现、信任边界、安装校验与发版门禁见 [`docs/admin/text-snapshot-workflow.md`](docs/admin/text-snapshot-workflow.md)。
+
+Wiki 内容以英文为主；调用方 LLM 负责桥接到用户语言。快照按语言逐语言核对覆盖统计，工具描述与项目文档使用中文。
+
+## 工具清单（8 个，`v0.5.0`）
 
 | # | 工具 | 数据源 | 版本 |
 |---|------|--------|------|
-| 1 | `ef_search_wiki` | endfield.wiki.gg | 0.1.0 |
-| 2 | `ef_read_wiki_page` | endfield.wiki.gg | 0.1.0 |
-| 3 | `ef_list_wiki_sections` | endfield.wiki.gg | 0.1.0 |
-| 4 | `ef_get_wiki_categories` | endfield.wiki.gg | 0.1.0 |
-| 5 | `ef_get_wiki_links` | endfield.wiki.gg | 0.1.0 |
-| 6 | `ef_get_wiki_template` | endfield.wiki.gg | 0.1.0 |
-| 7 | `ef_get_character_archives` | EndFieldGameData tables | 0.3.0 |
-| 8 | `ef_get_character_voices` | EndFieldGameData tables | 0.3.0 |
-| 9 | `ef_get_character_basic_info` | EndFieldGameData tables | 0.3.0 |
-| 10 | `ef_list_characters` | EndFieldGameData tables | 0.2.0 |
-| 11 | `ef_search_characters` | EndFieldGameData tables | 0.2.0 |
-| 12 | `ef_list_story_chapters` | EndFieldGameData story | 0.3.0 |
-| 13 | `ef_list_stories` | EndFieldGameData story | 0.3.0 |
-| 14 | `ef_read_story` | EndFieldGameData story | 0.3.0 |
-| 15 | `ef_search_stories` | EndFieldGameData story | 0.3.0 |
-| 16 | `ef_list_lore_categories` | EndFieldGameData worldview | 0.4.0 |
-| 17 | `ef_search_lore` | EndFieldGameData worldview | 0.4.0 |
-| 18 | `ef_read_lore_document` | EndFieldGameData worldview | 0.4.0 |
-| 19 | `ef_get_wiki_entry` | EndFieldGameData worldview | 0.4.0 |
+| 1 | `ef_search` | 文本快照 | 0.5.0 |
+| 2 | `ef_catalog` | 文本快照 | 0.5.0 |
+| 3 | `ef_story` | 文本快照 | 0.5.0 |
+| 4 | `ef_timeline` | 文本快照 | 0.5.0 |
+| 5 | `ef_character` | 文本快照 | 0.5.0 |
+| 6 | `ef_document` | 文本快照 | 0.5.0 |
+| 7 | `ef_wiki_search` | endfield.wiki.gg | 0.5.0 |
+| 8 | `ef_wiki_page` | endfield.wiki.gg | 0.5.0 |
+
+- 19 个旧工具不保留别名；按调用任务组织的工具面决策见 [ADR-0004](docs/dev/adr/ADR-0004-tool-surface.md)。
+- `tools/list` 序列化字节数 **10,641**（实验版 5,836；差距主要为受保护的参数描述与枚举，参数 schema 实测 6,867 B，约 6.7 KB，是不削弱参数指引的地板）。该度量为 ADR-0004 要求记录的指标。
 
 ## 仓库结构
 
@@ -58,55 +52,37 @@ Wiki 内容以英文为主；调用方 LLM 负责桥接到用户语言。GameDat
 Endfield-MCP/
 ├── ts/                          # 唯一实现
 │   ├── src/
-│   │   ├── server.ts            # 入口：按 EF_TRANSPORT 选 stdio / http
-│   │   ├── config.ts            # env 解析、路径优先级
-│   │   ├── startupSync.ts       # 同步编排（单飞锁 + 重试退避）
+│   │   ├── server.ts            # 入口：快照运行时绑定 + 按 EF_TRANSPORT 选 stdio / http
+│   │   ├── config.ts            # env 解析（Wiki / transport / EF_STORY_* 与退役设置警告）
 │   │   ├── api/
-│   │   │   ├── endfieldWiki.ts  # MediaWiki 客户端（WAF 头 + 速率限制）
-│   │   │   └── parsetreeParser.ts # parsetree XML 解析（独立纯函数）
+│   │   │   ├── endfieldWiki.ts  # MediaWiki 客户端（描述性 bot UA + 速率限制）
+│   │   │   ├── parsetreeParser.ts # parsetree XML 解析（独立纯函数）
+│   │   │   └── readingRelease.ts # 快照发布下载客户端（HTTPS、有界重定向与大小）
 │   │   ├── data/
-│   │   │   ├── stores.ts        # JsonStore 抽象（含 int64-safe 解析）
-│   │   │   ├── sync.ts          # GitHub Release 同步（cascade + TTL + fallback）
-│   │   │   ├── datasets.ts      # 数据集 spec（10 表 + 5 语言）
-│   │   │   ├── texts.ts         # 本地化查询层（int64 哈希 → 实际文本）
-│   │   │   ├── characterTable.ts # 角色表 cache + resolver（bind/clear/resolve）
-│   │   │   ├── characterEnums.ts # 职业/属性/武器 中文名映射（纯数据）
-│   │   │   ├── characters.ts    # 角色 operations facade（list/get/search）
-│   │   │   ├── characterProfiles.ts # 角色档案 + 语音 reader
-│   │   │   ├── storyCore.ts     # 剧情 store 绑定 + 目录加载
-│   │   │   ├── storyChapters.ts # 章节推导 + 列表
-│   │   │   ├── storyScenes.ts   # 单场景按需读取 + 行归一化
-│   │   │   ├── storySearch.ts   # 全文检索（search.json 索引）
-│   │   │   ├── story.ts         # 剧情 barrel facade + 生命周期编排
-│   │   │   ├── storyTypes.ts    # 剧情 public 类型
-│   │   │   ├── worldviewCore.ts # 世界观 store 绑定 + RichContent 桥
-│   │   │   ├── worldviewCategories.ts # PRTS / 百科分类与分组
-│   │   │   ├── worldviewDocuments.ts # PRTS 文档与百科条目读取
-│   │   │   ├── worldviewSearch.ts # 世界观全文正则搜索
-│   │   │   ├── worldview.ts     # 世界观 barrel facade + 缓存失效
-│   │   │   └── worldviewTypes.ts # 世界观 public 类型
-│   │   ├── tools/
-│   │   │   ├── wikiTools.ts     # 6 个 ef_ Wiki 工具注册
-│   │   │   ├── gamedataTools.ts # 5 个 ef_ GameData 工具注册（角色档案/语音/数值/list/search）
-│   │   │   ├── storyTools.ts    # 4 个 ef_ Story 工具注册
-│   │   │   ├── worldviewTools.ts # 4 个 ef_ Worldview 工具注册
-│   │   │   └── toolRuntime.ts   # 共享错误处理（withGracefulError）
+│   │   │   ├── stores.ts        # JsonStore 抽象
+│   │   │   ├── snapshotStore.ts # JsonStore 在文本快照上的唯一实现
+│   │   │   ├── texts.ts / languages.ts / characterTable.ts / characters.ts / characterEnums.ts
+│   │   │   └── worldview*.ts    # 世界观投影（文献 / 百科 / 分类）
+│   │   ├── reading/             # 快照域（唯一打开 SQLite 的模块）
+│   │   │   ├── contract.ts / anchor.ts / discovery.ts   # 契约、首发锚点、发布发现与选择
+│   │   │   ├── install.ts / verifyDatabase.ts / coverage.ts / generation.ts # 安装校验
+│   │   │   ├── store.ts / storeWriter.ts / lock.ts      # 代际存储、原子指针、单写者锁
+│   │   │   ├── runtime.ts / updater.ts / cli.ts         # 启动绑定、后台更新、`story` 命令
+│   │   │   ├── reader.ts / queries/ / dialog/           # 阅读编排（检索 / 目录 / 剧情 / 时间线 / 文档）
+│   │   │   └── scopes.ts / scopeCatalog.ts / guide.ts / timeline.ts
+│   │   ├── tools/               # 8 个 ef_ 工具注册（textTools / storyTools / wikiTools / toolRuntime）
 │   │   ├── transports/
 │   │   │   ├── stdio.ts         # StdioServerTransport 封装
-│   │   │   └── http.ts          # Stateless Streamable HTTP（Bun.serve）
+│   │   │   └── http.ts          # Stateless Streamable HTTP（`/health` 无可用快照时 503）
 │   │   └── utils/
-│   │       └── sanitizer.ts     # wikitext 清洗
-│   ├── tests/                   # bun:test（184 测试全绿）
+│   ├── tests/                   # bun:test（226 pass / 24 skip，零网络；`tests/reading/` 含门禁基线）
 │   ├── scripts/
-│   │   ├── build-mirror-zip.ts  # 镜像 tables zip 打包（正斜杠 entry）
-│   │   ├── build-story-zip.ts   # 镜像 story zip 打包
-│   │   ├── fetch-bundled-data.ts # CD 用：从 GitHub Release 拉 bundled 数据
-│   │   ├── smoke-live.ts        # live WAF 绕过验证（Wiki）
-│   │   ├── smoke-gamedata.ts    # live 角色数值 reader 验证
-│   │   ├── smoke-sync.ts        # live 镜像同步验证
-│   │   ├── smoke-bundled-fallback.ts # 三层 fallback 验证
-│   │   └── smoke-creation.ts    # live 档案/语音/剧情 验证
-│   ├── package.json             # type: module, Bun scripts
+│   │   ├── build.ts             # tsc emit 构建
+│   │   ├── pack-check.ts        # 打包检查：pack → 内容清单 → 干净安装 → 夹具导入与工具握手
+│   │   ├── release-refs.ts / publish-npm.ts # CD tag 闸门与 OIDC Trusted Publishing
+│   │   ├── reading-accept.ts    # 验收门禁（`accept:reading`，零网络）
+│   │   └── smoke-live.ts / smoke-sync.ts / smoke-fixture.ts / smoke-stdio.ts / smoke-http.ts
+│   ├── package.json             # type: module, Bun scripts, bin: endfield-mcp
 │   ├── tsconfig.json
 │   └── CHANGELOG.md
 ├── docs/
@@ -114,15 +90,15 @@ Endfield-MCP/
 │   │   ├── STYLE.md             # 代码规范与架构硬原则
 │   │   ├── WORKFLOW.md          # 变更分级、双轨 CR 与开发工作流
 │   │   ├── DOCUMENTING.md       # 公开文档职责、协作分工与文风准则
-│   │   └── adr/                 # 架构决策记录（ADR）
+│   │   └── adr/                 # 架构决策记录（ADR-0001..0005）
 │   └── admin/
-│       └── mirror-release-workflow.md # 镜像仓库消费侧契约与 CI 设计
+│       └── text-snapshot-workflow.md # 快照消费侧工作流：发现、信任边界、安装与发版门禁
 ├── scripts/
 │   ├── check-runtime.ps1        # Windows 环境审计
 │   └── check-runtime.sh         # Unix 环境审计
 ├── .github/workflows/
-│   ├── ci.yml                   # Bun test + typecheck + build（Linux + Windows 矩阵）
-│   └── cd.yml                   # tag 触发：verify + npm OIDC publish + GitHub Release
+│   ├── ci.yml                   # Bun test + typecheck + build（Linux + Windows 矩阵）+ Linux 打包检查
+│   └── cd.yml                   # 仅 v* tag 触发：tag 闸门 + verify + 发布被打包检查过的同一 tarball
 ├── CLAUDE.md                    # AI 协作者总纲与双轨 CR 契约
 ├── AGENTS.md                    # 运行时环境、验证命令与已知陷阱
 ├── STATUS.md                    # 本文件
@@ -130,36 +106,51 @@ Endfield-MCP/
 └── README.md                    # 面向用户的说明
 ```
 
-## 验收状态（`v0.4.1`，最新发布）
+## 验收状态（`0.5.0`，候选快照实测）
+
+候选快照：`869ef717…`（365,023,232 B，`rules=2`）；跨代际对照为旧代 `b2fed4e0…`（363,864,064 B，同规则旧游戏构建）。
 
 | 检查项 | 结果 |
 |--------|------|
-| `bun install` | ✅ |
-| `bun run typecheck` | ✅ 零错误 |
-| `bun test` | ✅ **194/194 通过**（Bun 1.3.14） |
-| `bun run build`（tsc emit） | ✅ dist 完整 |
-| stdio transport | ✅ 19 工具全部注册 |
-| HTTP transport | ✅ `/health`、`/mcp POST`（SSE）、`GET`（405） |
-| live Wiki 探测（`smoke-live.ts`） | ⚠️ 2026-12-17 实测返回 HTTP 403（`cf-mitigated: challenge`），待结合出口环境与数据源策略评估 |
-| live GameData reader | ✅ 角色档案/语音/数值正确解析（CN/EN 名 + 四语言 CV） |
-| live Story reader | ✅ 9271 场景目录加载，conv 按需读取 |
-| live Worldview reader | ✅ PRTS 档案 + 游戏内百科 + RichContent 桥接 + 交叉链接 |
-| **live 镜像同步** | ✅ tables + story + worldview 三资产自动同步与多 Release 匹配 |
-| int64 精度处理 | ✅ `-7078064683023630592` → "管理员" 正确解析 |
-| 多语言切换 | ✅ 同一角色 CN/EN/JP/TC/KR 五语言名全部正确 |
-| **生产部署** | ✅ `endfield-mcp@0.4.1` 已发布 npm 并在线稳定运行 |
+| `bun run typecheck` | ✅ 零错误（Bun 1.3.14） |
+| `bun test` | ✅ **226 pass / 24 skip / 0 fail**（零网络；真库腿 `EF_STORY_DB=<库> bun test` 0 fail） |
+| CI 矩阵（GitHub Actions：ubuntu + windows 双平台 test job 与 Linux package job，head `2424349`＝代码 `60cebf8` + 仅改 CI 的超时提交） | ✅ 三 job 全过：Linux test 51 s、Windows test 2m22s（**224 pass / 26 skip / 0 fail**，两个平台专属用例按设计只在其他平台跑）、打包检查 1m17s。代码 head `60cebf8` 的首次 Windows 跑因两个 runtime 用例超过 Bun 默认 5 s 单测超时而失败（用例内安装等待 Windows 文件锁释放计入耗时），CI 提交 `2424349` 为 Windows job 传 `--timeout 60000` 后全绿 |
+| 验收门禁 `accept:reading`（候选三件套，零网络） | ✅ exit 0；安装 10.6 s + 检查 20.6 s，共 2167 次调用，墙钟 34.7 s（共享机器带载测量）。数字：591 任务 / 1983 页 / 50295 行；主线 1.1 默认 63 页/2014 行 + guide+appendix 68 页/2174 行/149 步；邀约提弗洛斯 13 页/392 行/38 步；与随仓基线比较 `failures=[] notes=[] problems=[]` |
+| 打包检查 `pack-check.ts --smoke-db`（真快照腿） | ✅ exit 0（80 s）；tarball `endfield-mcp-0.5.0.tgz` 200587 B（sha256 `2f82324b…61280`，226 entries），三次运行逐字节相同；安装后的 0.5.0 bin 依次过 stdio 握手（8 工具）、smoke-fixture（24 项）、smoke-http 两腿、smoke-stdio（真库 111 次调用）。复测曾因 `smoke-http.ts` 未跟进 `retryHint()` 改动的一条旧断言失败，断言已修复，修复后同一代码上复跑通过 |
+| 全量驱动遍历（loopback HTTP） | ✅ 6089 次调用 0 错误（墙钟 2:59）；592 范围 / 58007 行 / 2186 页遍历 0 失败；ADR-0003 对照 219/220 可检索并打开（唯一缺失 `cutscene_e0m2_2_03`，所属场景仍可解析）；150 条未知引用集合与上一轮逐条一致，阅读内容与上一轮逐字节一致（报告对比零内容差异）。延迟 p50 12.2 ms / p95 57.5 ms / max 531 ms，RSS ≈215 MiB（共享机器带载，仅作参考） |
+| 启动到可用（真快照，5 次） | ✅ 中位 863 ms（678–1269 ms，共享机器带载波动；含绑定代际时的 `quick_check`），五次均正确报告代际 `869ef7172a82` |
+| 跨代际行为 | ✅ 运行中导入新代际不切换当前进程（重启后生效）；重启后服务新代际；旧代游标被拒并附重开参数，按参数重读首页成功；双代际共存、`previous` 指针就位、`story verify` 通过。`EF_STORY_PIN` 锁定旧代际实测有效（两个候选包同 tag；tag≠pin 的拒绝分支已在复测中经真实 CLI 验证，导入被拒且不写任何文件） |
+| 离线行为 | ✅ 断网下六个快照工具与 `/health` 200 全部可用；wiki 工具快速失败且不影响后续本地调用；退役设置 `EF_DATA_PATH` 启动 WARN，指向的旧目录逐字节未动 |
+| 故障演练（10 项注入，复测） | ✅ 10 项按设计（交叉配对包、错 schema/rules、截断/翻转/摘要不符下载、SIGINT/SIGKILL 中断、磁盘满、损坏代际、store 杂物、只读 `EF_STORY_DB`、双导入并发、断电式杀循环）；上一轮的 2 项缺陷经真实路径复核已修复——损坏代际被启动 `quick_check` 跳过并回退上一代（当前 365 MB 快照约 0.6 s），无主残锁短宽限接管（busy 消息带属主 pid 与重试时机，不再阻塞 30 分钟）；修复轮新增行为逐项实测通过（首装失败即报真因、全部代际不可用时 `story install` 经锚点修复、重复导入先校验已装副本且损坏即替换、写锁 5 分钟心跳、pin 拒绝分支） |
+| 发版候选对已发布包（版本 0.5.0，锚点已填） | ✅ 门禁 `accept:reading -- <已发布三件套>` exit 0（23 s：安装 7.0 s + 检查 13.5 s，2167 次调用，与已提交基线比对 `failures=[] notes=[]`）；锚定首装（空目录、真实网络、无凭据、无锁代）63 秒就绪，装上的库摘要与发布清单一致；空目录启动的服务如实报告“后台首装进行中”、装完后就绪；装有夹具的运行中服务首查后装上真实新代际，本次运行仍读旧代际，重启后生效 |
+| live Wiki 探测（`smoke-live.ts`） | ✅ 描述性 bot UA 实测 `ef_wiki_search` 3679 hits、`ef_wiki_page` 五种 action 全过（2026-12-18 实测）；浏览器风格 UA 同环境收到 403 JS 质询（旧默认已弃用） |
+| live 发布发现（`smoke-sync.ts`） | ✅ 首个 `reading-` 发布上线后实测：发现 `reading-initial_12641590-7_main_12641590-7-r1`，经正式发布客户端下载校验并装入临时 store（exit 0，安装 107 s），随后对已装入的代际完成 stdio 冒烟 |
+| 生产部署 | `0.4.x` 在线运行（2026-12-19 只读复测）；`0.5.0` 的切换在 npm 发布后按旁路验收流程进行，不在本发布提交内 |
 
 ## 已知遗留
 
-技术债（详见 ROADMAP Patch Line）：
+### 阅读能力边界（代码如此，属设计或实验既有行为）
 
-- [x] npm Trusted Publishing 迁移 — 已配置（PR #7 + PR #12，Node 24 实发布验证通过，v0.3.1/v0.3.2 均成功发布到 npm）
-- [x] `ef_search_characters` 缺 `.max(200)` ReDoS 防护 — 已修（PR #5）
-- [x] Story bundled data 未进 npm 包 — 已修（PR #6）
-- [ ] Mirror CI workflow 未实装（`docs/admin/mirror-release-workflow.md` 已从草稿收敛为消费侧契约；EndFieldGameData 仓库的自动重导出 CI 属该仓库 scope，随其 self-hosted runner 单独推进）
+- 零边对话图走不到入口（路由要求入口有出边），其正文只以未映射行出现在附录；候选库口径 3 / 3243 条 graph 行。
+- 有边但无来源记录的对话图（样本库 348 条，其中零边且无来源 3 条）与无来源记录的通讯（样本库 10 条）：`ef_document` 返回空页并带 `read` 入口，可按 ID 直达，但不出现在任何来源引用里。
+- 通讯阅读不读选项节点与结束节点自身的正文。
+- `review` 清单按设计包含停在分支或选择点的场景与缺文本的场景；翻完不保证完整演出（候选库上主线 1.1 review 46、邀约 3）。
+- 未映射计数口径：图中所有未被路径到达的 `dlg/option` 来源记录都计入 `unmapped`（候选全量遍历 rows 58007 / missing 150 / unmapped 197 / review 1211，failures `[]`）。是报告口径变化（更完整），不是数据退化。
+- 无法解析的目标（未知主线版本、未知任务名）返回结构化候选 + 重开参数而非报错；6 个拒绝探针中 4 个仍拒绝（未知角色、mission 上用 parent、picks+via 混用、越界 pick）。
 
-代码债务：
+### 契约与度量
 
-- [x] `SCHEMA_TODO` 残留 — 已清理（PR #8）：datasets.ts / startupSync.ts ×2 共三处 SCHEMA_TODO，外加 config.ts 一处相关过时占位注释，均改为陈述性
-- [x] `{id, text}` 本地化类型重复 — 已统一（PR #13，v0.3.2）：删除 `characterProfiles.ts` 的 `RecordField` + `characterTable.ts` 的 `LocalizedField` 与 `CvField` 三个文件私有重复定义，全部改用 `texts.ts` 导出的 `LocalizedText`；消除 `characterProfiles.ts` 的 4 处 `as` 强转；纯类型层改动，运行时行为不变
-- [x] ~~`characterEnums.ts` 的三个枚举映射是硬编码~~ — **已评估，决定不做（wontfix）**：profession/charType 源表在镜像可动态读，但 (1) 枚举值是已对齐真实数据验证的常量，游戏更新极少变动基础设计（职业/属性/武器类型）；(2) 动态化的唯一实质收益是多语言职业/属性名，当前工具始终输出中文，YAGNI；(3) weaponType 无源表（镜像只有 EquipTable），强行动态化会留下混合形态破坏单一职责；(4) 动态化要让纯数据模块引入 store 依赖，违反它被刻意拆分出来的分层初衷。综合成本不抵收益，硬编码作为合理终局。若未来角色工具需要 `lang` 参数返回本地化职业名，再重新评估。
+- 语言集合（14 码）是消费侧能力假设，打包契约不背书；安装校验按快照覆盖统计逐语言核对，不强制 14 码。
+- `/health` 在没有可用快照时返回 503（有快照 200）；systemd 不会因此重启，生产监控口径待确认。
+- 正则预算确有必要：JSC 对经典灾难回溯自带上限，但长正文被简单模式逐位重扫的线性串绕不受限——探针实测 20 万字符正文配 `a+b` 需 19.7 s。检索因此在 worker 内执行（预算 1500 ms、并发 ≤2、模式长 ≤120），单测断言超预算扫描在预算内被截断（`ts/tests/reading/regex.test.ts`）。
+- `tools/list` 10,641 字节（见工具清单一节）。
+- 启动对所选代际的 `quick_check` 只查库结构（当前 365 MB 快照约 0.6 s），不覆盖每一个字节：页内载荷的字节损坏启动时查不出，要等读取该页时才可能暴露。逐字节校验只有清单的 SHA-256，且它在下载与安装时计算，启动不重算。
+
+### 发布与验证前提（待实机闭环）
+
+- 首个 `reading-` 发布已上线且首发锚点已填入；锚点不随后续发布推进，新代际只经发现规则到达。
+- 定时后台更新（首查 1 分钟后、之后每 `EF_STORY_UPDATE_HOURS` 小时）的发现→下载→安装→指针切换路径，除单测外已对首个真实发布手工运行过两次（`story update`；装有夹具的运行中服务首查后装上新代际、本次运行仍读旧代际、重启后生效）；按小时的周期性触发尚未在长期运行的部署里经历完整周期。
+- CD 端到端（真实 tag push → npm publish → GitHub Release）只能在打 tag 后验证。
+- Windows 验证口径：CI 的 `windows-latest` 矩阵覆盖 typecheck/test/build 且通过——该矩阵曾暴露一处仅 Windows 可见的安装缺陷（文件关闭后可能短暂被锁导致重命名/删除失败，已随 Windows 限定的重试修复），但尚未在桌面 Windows 实机人工验证，跨平台 `.ps1` 脚本也未实跑。Windows 上杀毒软件可能让刚写入的整库短暂保持锁定，安装器会等待其释放（至多 1 分钟），首次安装可能明显慢于 Linux。
+- 门禁对 quest 行数与 steps 的全量一致性目前为致命断言（591/591 实测全符）；若未来官方数据出现合法例外，放宽为 note 需维护者裁定。
+- 范围目录与导读中的部分依据文字（官方公告链接、任务标题）为实验期人工撰写，公开发布前待维护者确认。

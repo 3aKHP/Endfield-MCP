@@ -48,8 +48,8 @@ if [[ "$full" -eq 0 ]]; then
 fi
 
 # --- install -------------------------------------------------------------
-section "bun install"
-( cd "$ts_dir" && bun install ) || exit_code=$?
+section "bun install (frozen lockfile, same as CI)"
+( cd "$ts_dir" && bun install --frozen-lockfile ) || exit_code=$?
 
 # --- typecheck -----------------------------------------------------------
 section "Typecheck (tsc --noEmit)"

@@ -1,0 +1,149 @@
+{
+  "package": {
+    "snapshot": "869ef7172a8208aff20c410bfbaed5d9b97e6582d9a8830223a952faa56761fa",
+    "rules": 2,
+    "res": "initial_12641590-7_main_12641590-7",
+    "revision": 1,
+    "gzip": {
+      "bytes": 132517924,
+      "sha256": "c0c12fa9e0664f09dc7207c75ebac61588a2b783d8a7ce361791563a1b09f032"
+    },
+    "database": {
+      "bytes": 365023232,
+      "sha256": "af24854a98c310c59c6321abeaa403a7fbdb8af4736a00e8929d95763389f7c6"
+    },
+    "coverage": {
+      "bytes": 778,
+      "sha256": "29827b378756e43b366e24739b5bd2c979e9684a21cd06c4b89ab19c9a4e7001"
+    }
+  },
+  "tools": [
+    "ef_catalog",
+    "ef_character",
+    "ef_document",
+    "ef_search",
+    "ef_story",
+    "ef_timeline",
+    "ef_wiki_page",
+    "ef_wiki_search"
+  ],
+  "catalog": {
+    "mission": {
+      "total": 591,
+      "sample": [
+        "a1m1",
+        "a1m10",
+        "a1m11",
+        "a1m13",
+        "a1m14"
+      ]
+    },
+    "character": {
+      "total": 38,
+      "sample": [
+        "chr_9000_endmin",
+        "chr_0002_endminm",
+        "chr_0003_endminf",
+        "chr_0004_pelica",
+        "chr_0005_chen"
+      ]
+    },
+    "chat": {
+      "total": 402,
+      "sample": [
+        "sns_a1m10_1",
+        "sns_a1m13_1",
+        "sns_a1m14_1",
+        "sns_a1m15_1",
+        "sns_a1m15_2"
+      ]
+    },
+    "main": {
+      "total": 13,
+      "sample": [
+        "1.1",
+        "e0",
+        "e1",
+        "e10",
+        "e11"
+      ]
+    },
+    "invitation": {
+      "total": 2,
+      "sample": [
+        "提弗洛斯",
+        "提弗洛斯"
+      ]
+    }
+  },
+  "missions": {
+    "traversed": 591,
+    "rows": 50295,
+    "pages": 1983
+  },
+  "questions": {
+    "main": {
+      "target": "1.1",
+      "kind": "main",
+      "scope": "1.1",
+      "missions": [
+        "e7m1",
+        "e7m2"
+      ],
+      "rows": 2014,
+      "steps": 149,
+      "pages": 63
+    },
+    "mainGuide": {
+      "rows": 2174,
+      "steps": 149,
+      "pages": 68
+    },
+    "invitation": {
+      "target": "提弗洛斯",
+      "kind": "invitation",
+      "scope": "sm2l9m1",
+      "rows": 392,
+      "steps": 38,
+      "pages": 13,
+      "chats": [
+        "sns_sm2l9m1_1"
+      ]
+    }
+  },
+  "search": {
+    "literal": 16,
+    "speaker": 4,
+    "voice": 1,
+    "regex": 16
+  },
+  "timeline": {
+    "main": {
+      "rows": 5,
+      "scenes": 3
+    },
+    "invitation": {
+      "rows": 5
+    }
+  },
+  "character": {
+    "voices": 15,
+    "archives": 4,
+    "stories": 12,
+    "invitations": 2
+  },
+  "document": {
+    "scene": 13,
+    "translations": 14,
+    "lore": {
+      "category": "document",
+      "group": "document_v0d8_1",
+      "item": "nar_document_v0d8_1_1"
+    },
+    "wiki": {
+      "category": "wiki_type_tutorial",
+      "group": "wiki_group_tutorial_adventure",
+      "item": "wiki_tut_adv_accelerate_mushroom"
+    }
+  }
+}

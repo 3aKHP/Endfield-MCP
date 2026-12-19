@@ -9,9 +9,7 @@
  *
  * Lifecycle + resolver symbols (`bindCharacterStore`, `clearCharacterCaches`,
  * `resolveCharacterEntry`, `CharacterEntry`) are re-exported from
- * `./characterTable.js` so existing consumers (server, startupSync,
- * characterProfiles, tests, smoke scripts) keep importing from
- * `./characters.js` unchanged.
+ * `./characterTable.js` so consumers import them from one place.
  */
 
 import { resolveText, type LanguageCode } from "./texts.js";
@@ -80,9 +78,7 @@ export interface CharacterInfo {
 // ---------------------------------------------------------------------------
 
 /** List all characters with default-language names resolved. */
-export function listCharacters(
-  lang: LanguageCode = "CN",
-): CharacterListItem[] {
+export function listCharacters(lang: LanguageCode = "CN"): CharacterListItem[] {
   return sortedEntries().map(([id, e]) => ({
     id,
     name: resolveText(e.name, lang, e.engName ?? id),
@@ -90,7 +86,7 @@ export function listCharacters(
     profession: PROFESSION_NAMES_CN[e.profession] ?? `未知(${e.profession})`,
     rarity: e.rarity,
     charType: e.charTypeId
-      ? CHARTYPE_NAMES_CN[e.charTypeId] ?? e.charTypeId
+      ? (CHARTYPE_NAMES_CN[e.charTypeId] ?? e.charTypeId)
       : "未知",
     department: e.department ?? "未知",
   }));
@@ -109,17 +105,19 @@ export function getCharacterInfo(
     name: resolveText(entry.name, lang, entry.engName ?? resolvedId),
     engName: entry.engName ?? "",
     phoneticName: entry.phoneticName ?? "",
-    profession: PROFESSION_NAMES_CN[entry.profession] ??
-      `未知(${entry.profession})`,
+    profession:
+      PROFESSION_NAMES_CN[entry.profession] ?? `未知(${entry.profession})`,
     professionCode: entry.profession,
     rarity: entry.rarity,
     department: entry.department ?? "未知",
     charType: entry.charTypeId
-      ? CHARTYPE_NAMES_CN[entry.charTypeId] ?? entry.charTypeId
+      ? (CHARTYPE_NAMES_CN[entry.charTypeId] ?? entry.charTypeId)
       : "未知",
-    weaponType: entry.weaponType !== undefined
-      ? WEAPON_TYPE_NAMES_CN[entry.weaponType] ?? `未知(${entry.weaponType})`
-      : "未知",
+    weaponType:
+      entry.weaponType !== undefined
+        ? (WEAPON_TYPE_NAMES_CN[entry.weaponType] ??
+          `未知(${entry.weaponType})`)
+        : "未知",
     weaponTypeCode: entry.weaponType ?? -1,
     cvNames: {
       chinese: resolveText(entry.cvName?.ChiCVName, "CN", ""),
@@ -130,64 +128,4 @@ export function getCharacterInfo(
     sortOrder: entry.sortOrder ?? 9999,
     defaultWeaponId: entry.defaultWeaponId ?? "",
   };
-}
-
-/**
- * Regex search across names and key fields.
- *
- * Searches resolved names (CN + engName), charId, profession, department,
- * and charType. Returns compact matches with a snippet showing where the
- * pattern hit.
- */
-export function searchCharacters(
-  pattern: string,
-  maxResults = 30,
-  lang: LanguageCode = "CN",
-): Array<{ id: string; name: string; snippet: string }> {
-  let re: RegExp;
-  try {
-    re = new RegExp(pattern, "i");
-  } catch {
-    // Fall back to literal substring if the regex is malformed.
-    const literal = pattern.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    re = new RegExp(literal, "i");
-  }
-
-  const out: Array<{ id: string; name: string; snippet: string }> = [];
-  for (const [id, e] of sortedEntries()) {
-    const name = resolveText(e.name, lang, e.engName ?? id);
-    const engName = e.engName ?? "";
-    const profession = PROFESSION_NAMES_CN[e.profession] ?? "";
-    const charTypeId = e.charTypeId ?? "";
-    // charType field is searchable by both the raw English id (e.g.
-    // "Physical") and the Chinese-mapped name (e.g. "物理"), so users
-    // searching in either language hit.
-    const charTypeCN = charTypeId
-      ? CHARTYPE_NAMES_CN[charTypeId] ?? ""
-      : "";
-    const charTypeSearchable = [charTypeId, charTypeCN]
-      .filter(Boolean)
-      .join("/");
-    const dept = e.department ?? "";
-
-    const fields: Array<[string, string]> = [
-      ["名称", name],
-      ["英文名", engName],
-      ["ID", id],
-      ["职业", profession],
-      ["属性", charTypeSearchable],
-      ["阵营", dept],
-    ];
-
-    const hit = fields.find(([, v]) => re.test(v));
-    if (hit) {
-      out.push({
-        id,
-        name,
-        snippet: `${hit[0]}: ${hit[1]}`,
-      });
-      if (out.length >= maxResults) break;
-    }
-  }
-  return out;
 }
