@@ -128,7 +128,15 @@
       "DialogTextTable/dlg_tmain1_2_1"
     ],
     "branches": {
-      "sns_tmain1_1": [
+      "dlg_pref_1#entry": [
+        "p2",
+        "p3"
+      ],
+      "dlg_tmain1_1#n1": [
+        "n2",
+        "n3"
+      ],
+      "sns_tmain1_1#2": [
         "c1",
         "c2"
       ]

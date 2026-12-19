@@ -35,6 +35,10 @@ jobs:
         working-directory: ts
         run: bun install --frozen-lockfile
 
+      - name: Check Unix runtime helper is executable
+        if: runner.os == 'Linux'
+        run: test -x scripts/check-runtime.sh
+
       - name: Typecheck
         working-directory: ts
         run: bun run typecheck

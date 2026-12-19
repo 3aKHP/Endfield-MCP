@@ -210,13 +210,25 @@ export interface Config {
   story: StoryConfig;
 }
 
+function parseHttpPortOptional(raw: string | undefined): number {
+  try {
+    return parseHttpPort(raw);
+  } catch {
+    return 3000;
+  }
+}
+
 export function loadConfig(): Config {
+  const transport = resolveTransport();
   return {
     wikiEndpoint: process.env["EF_WIKI_ENDPOINT"] ?? DEFAULT_WIKI_ENDPOINT,
     wikiReferer: process.env["EF_WIKI_REFERER"] ?? DEFAULT_WIKI_REFERER,
     wikiUserAgent: process.env["EF_WIKI_UA"] ?? DEFAULT_WIKI_UA,
-    transport: resolveTransport(),
-    httpPort: parseHttpPort(process.env["PORT"]),
+    transport,
+    httpPort:
+      transport === "http"
+        ? parseHttpPort(process.env["PORT"])
+        : parseHttpPortOptional(process.env["PORT"]),
     httpHost: process.env["HOST"] ?? "0.0.0.0",
     story: loadStoryConfig(),
   };

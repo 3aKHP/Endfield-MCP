@@ -70,28 +70,42 @@ export async function install(
   await mkdir(dirname(target), { recursive: true });
   const temporary = `${target}.${randomUUID()}.tmp`;
   try {
+    let failedStage: "read" | "write" | null = null;
     try {
+      const reader = createReadStream(gzip);
+      const writer = createWriteStream(temporary, { flags: "wx" });
+      reader.once("error", () => {
+        failedStage ??= "read";
+      });
+      writer.once("error", () => {
+        failedStage ??= "write";
+      });
       await pipeline(
-        createReadStream(gzip),
+        reader,
         digestMeter(manifest.gzip, "压缩包"),
         createGunzip(),
         digestMeter(manifest.database, "数据库"),
-        createWriteStream(temporary, { flags: "wx" }),
+        writer,
       );
     } catch (err) {
-      // Distinguish disk write errnos from corrupt gzip streams (Z_DATA_ERROR,
-      // Z_BUF_ERROR). Digest and structure failures already carry readable
-      // Chinese messages and pass through unchanged.
+      // Attribute errnos to their originating stream so unreadable archives are
+      // never misreported as disk-full write failures, and corrupt gzip streams
+      // (Z_DATA_ERROR, Z_BUF_ERROR) stay distinct from both.
       const code = (err as NodeJS.ErrnoException | null)?.code;
       const reason = err instanceof Error ? err.message : String(err);
-      if (typeof code === "string" && DISK_ERRNOS.has(code)) {
+      if (typeof code === "string" && code.startsWith("Z_")) {
+        throw Error(
+          `压缩包损坏或解压失败（${reason}），已安装的文本快照不受影响`,
+        );
+      }
+      if (failedStage === "write" && typeof code === "string" && DISK_ERRNOS.has(code)) {
         throw Error(
           `写入临时文件失败（${reason}）。磁盘可能已满或写入受限，已安装的文本快照不受影响`,
         );
       }
-      if (typeof code === "string" && code.startsWith("Z_")) {
+      if (failedStage === "read" && typeof code === "string") {
         throw Error(
-          `压缩包损坏或解压失败（${reason}），已安装的文本快照不受影响`,
+          `读取压缩包失败（${reason}），已安装的文本快照不受影响`,
         );
       }
       throw err;

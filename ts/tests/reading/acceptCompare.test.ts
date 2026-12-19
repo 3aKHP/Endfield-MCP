@@ -11,10 +11,16 @@ import { join } from "node:path";
 import {
   compareBaseline,
   loadApproval,
+  readDatabaseBranches,
+  validateStrictBaseline,
   type Approval,
   type Baseline,
 } from "../../scripts/reading-accept.js";
-import { rmTemp } from "./helpers.js";
+import { Database } from "bun:sqlite";
+import { readFileSync } from "node:fs";
+import { READING_FILES } from "../../src/reading/contract.js";
+import { buildPackage, rmTemp } from "./helpers.js";
+import { synthetic } from "./synthetic.js";
 
 const asset = (bytes: number): { bytes: number; sha256: string } => ({
   bytes,
@@ -256,6 +262,80 @@ describe("acceptance comparison", () => {
     compensated.words!.EN = { total: 101, nonEmpty: 100, blank: 1 };
     const r4 = compareBaseline(base, compensated);
     expect(r4.reviewFailures).toEqual(["words EN blank increased: 0 → 1"]);
+  });
+
+  test("appending a main mission is pure growth while removing or swapping fails", () => {
+    const appended = baseline();
+    appended.questions.main.missions = ["ma", "mb", "mc"];
+    const rAppended = compareBaseline(baseline(), appended);
+    expect(rAppended.failures).toEqual([]);
+    expect(rAppended.notes.some((n) => n.includes("missions grew"))).toBe(true);
+
+    const removed = baseline();
+    removed.questions.main.missions = ["ma"];
+    const rRemoved = compareBaseline(baseline(), removed);
+    expect(rRemoved.reviewFailures.some((f) => f.includes("missions removed"))).toBe(true);
+  });
+
+  test("validateStrictBaseline rejects coerced non-strings and missing counts; readDatabaseBranches catches compensated losses", () => {
+    const bad = structuredClone(baseline({
+      keySets: {
+        mainScenes: ["dlg_1"],
+        mainSources: ["src_1"],
+        branches: { "dlg_1#n1": ["n2", "n3"] },
+      },
+      words: { CN: { total: 10, nonEmpty: 10, blank: 0 } },
+    })) as unknown as Record<string, any>;
+    bad.package.database.sha256 = ["a".repeat(64)];
+    expect(validateStrictBaseline(bad as Baseline).some((m) => m.includes("database.sha256"))).toBe(true);
+
+    const missingVoices = structuredClone(baseline({
+      keySets: {
+        mainScenes: ["dlg_1"],
+        mainSources: ["src_1"],
+        branches: { "dlg_1#n1": ["n2", "n3"] },
+      },
+      words: { CN: { total: 10, nonEmpty: 10, blank: 0 } },
+    })) as unknown as Record<string, any>;
+    delete missingVoices.character.voices;
+    expect(validateStrictBaseline(missingVoices as Baseline).some((m) => m.includes("character.voices"))).toBe(true);
+    const cmpMissing = compareBaseline(missingVoices as Baseline, baseline());
+    expect(cmpMissing.hardFailures.some((f) => f.includes("character voices"))).toBe(true);
+
+    // Full branch inventory includes both dlg_tmain1_1 and sns_tmain1_1 and
+    // catches a compensated successor swap (n3 -> n4) with identical counts.
+    const tmp = mkdtempSync(join(tmpdir(), "ef-branches-"));
+    try {
+      const pkg = join(tmp, "pkg");
+      buildPackage(pkg, { mutate: synthetic });
+      const dbPath = join(tmp, "f.sqlite");
+      writeFileSync(
+        dbPath,
+        Bun.gunzipSync(new Uint8Array(readFileSync(join(pkg, READING_FILES.gzip)))),
+      );
+      const b1 = readDatabaseBranches(dbPath);
+      expect(Object.keys(b1).some((k) => k.startsWith("dlg_tmain1_1#"))).toBe(true);
+      expect(Object.keys(b1).some((k) => k.startsWith("sns_tmain1_1#"))).toBe(true);
+
+      const rw = new Database(dbPath);
+      const row = rw
+        .query<{ data: string }, [string]>("select data from graph where id=?")
+        .get("dlg_tmain1_1")!;
+      const mutated = row.data.replaceAll('"n3"', '"n4"');
+      rw.query("update graph set data=? where id=?").run(mutated, "dlg_tmain1_1");
+      rw.close();
+      const b2 = readDatabaseBranches(dbPath);
+      const baseSummary = baseline({
+        keySets: { mainScenes: ["dlg_tmain1_1"], mainSources: ["s1"], branches: b1 },
+      });
+      const candSummary = baseline({
+        keySets: { mainScenes: ["dlg_tmain1_1"], mainSources: ["s1"], branches: b2 },
+      });
+      const diff = compareBaseline(baseSummary, candSummary);
+      expect(diff.reviewFailures.some((f) => f.includes("dlg_tmain1_1#") && f.includes(":n3"))).toBe(true);
+    } finally {
+      rmTemp(tmp);
+    }
   });
 
   test("approval waives exact review findings only for matching generations and blocks reuse", () => {

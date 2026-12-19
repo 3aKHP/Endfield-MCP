@@ -186,6 +186,21 @@ function checkInvitation(
   ];
 }
 
+/** Fast lookup of verified invitation missions for `who` without scanning all missions. */
+export function verifiedInvitationMissions(
+  ctx: ReaderContext,
+  who: { id: string; name: string },
+): string[] {
+  const missions: string[] = [];
+  for (const v of VERIFIED_INVITATIONS) {
+    if (v.character !== who.name) continue;
+    if (checkInvitation(ctx, v.character, v.mission).every((c) => c.ok)) {
+      missions.push(v.mission);
+    }
+  }
+  return missions;
+}
+
 /**
  * Invitations of one character, or only the verified ones when no character
  * is given. Character stories and wording matches are candidates; a

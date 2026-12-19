@@ -124,7 +124,10 @@ export async function search(
       referenceCount: hit.origins.length,
       reused: hit.origins.length > 1,
       origins: hit.origins,
-      open: { tool: "ef_document", arguments: { kind: "text", target: hit.k } },
+      open: {
+        tool: "ef_document",
+        arguments: { kind: "text", target: hit.k, lang: hit.lang },
+      },
     }),
   );
   const next = rows.length > 0 && found.next !== null ? found.next : null;

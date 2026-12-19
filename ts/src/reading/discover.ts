@@ -16,6 +16,7 @@ import {
   invitationScopes,
   mainScopes,
   namesMainScope,
+  verifiedInvitationMissions,
   type ScopeEntry,
 } from "./scopeCatalog.js";
 
@@ -157,16 +158,13 @@ export function resolveStory(
   if (kind === "invitation") {
     if (!character)
       return { ...RESOLVED, message: "未找到干员，请用 ef_catalog 查询" };
-    const scopes = invitationScopes(ctx, character);
-    const verified = scopes
-      .filter((e) => e.status === "verified")
-      .flatMap((e) => e.missions);
+    const verified = verifiedInvitationMissions(ctx, character);
     if (verified.length) return { ...RESOLVED, scopes: [...new Set(verified)] };
     const found = discover(ctx, `${character.name}的邀约`);
     if (found.length) return { ...RESOLVED, scopes: found.map((d) => d.id) };
     return {
       scopes: [],
-      candidates: scopes,
+      candidates: invitationScopes(ctx, character),
       message: `没有找到说明里写有「${character.name}邀请」的任务。下面是与该角色相关的任务。`,
     };
   }

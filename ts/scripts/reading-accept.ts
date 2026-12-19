@@ -122,7 +122,7 @@ export interface Baseline {
     scene: number;
     translations: number;
     lore: { category: string; group: string; item: string } | null;
-    wiki: { category: string; group: string; entry: string } | null;
+    wiki: { category: string; group: string; item: string } | null;
   };
   /** Optional stable ID sets for detecting hidden losses even when totals grow. */
   keySets?: {
@@ -162,16 +162,32 @@ const dropped = (label: string, base: number, now: number): string =>
 
 const HEX64 = /^[0-9a-f]{64}$/;
 
+const isHex64 = (value: unknown): value is string =>
+  typeof value === "string" && HEX64.test(value);
+
+const isNonNegInt = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+
 /**
- * Validate and load a reviewed revision approval record.
+ * Validate and load a reviewed revision approval record from a single file read.
  * Wildcards or empty reason/approvedChanges are rejected outright.
  */
 export function loadApproval(
   path: string,
-): { ok: true; approval: Approval } | { ok: false; reason: string } {
+): { ok: true; approval: Approval; sha256: string } | { ok: false; reason: string } {
+  let bytes: Buffer;
+  try {
+    bytes = readFileSync(path);
+  } catch (err) {
+    return {
+      ok: false,
+      reason: `approval ${path} cannot be read: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
   let parsed: unknown;
   try {
-    parsed = JSON.parse(readFileSync(path, "utf8"));
+    parsed = JSON.parse(bytes.toString("utf8"));
   } catch (err) {
     return {
       ok: false,
@@ -181,17 +197,15 @@ export function loadApproval(
   const a = parsed as Partial<Approval>;
   if (
     !a ||
+    typeof a !== "object" ||
+    Array.isArray(a) ||
     a.schema !== "efdp-reading-approval/1" ||
     typeof a.reason !== "string" ||
     !a.reason.trim() ||
-    typeof a.baselineSnapshot !== "string" ||
-    !HEX64.test(a.baselineSnapshot) ||
-    typeof a.baselineDatabaseSha256 !== "string" ||
-    !HEX64.test(a.baselineDatabaseSha256) ||
-    typeof a.candidateSnapshot !== "string" ||
-    !HEX64.test(a.candidateSnapshot) ||
-    typeof a.candidateDatabaseSha256 !== "string" ||
-    !HEX64.test(a.candidateDatabaseSha256) ||
+    !isHex64(a.baselineSnapshot) ||
+    !isHex64(a.baselineDatabaseSha256) ||
+    !isHex64(a.candidateSnapshot) ||
+    !isHex64(a.candidateDatabaseSha256) ||
     !Array.isArray(a.approvedChanges) ||
     a.approvedChanges.length === 0 ||
     a.approvedChanges.some((c) => typeof c !== "string" || !c.trim() || c.includes("*"))
@@ -201,7 +215,7 @@ export function loadApproval(
       reason: `approval ${path} is malformed (requires efdp-reading-approval/1, reason, 64-hex identities, and explicit non-wildcard approvedChanges)`,
     };
   }
-  return { ok: true, approval: a as Approval };
+  return { ok: true, approval: a as Approval, sha256 };
 }
 
 const BLANK_CHARS = " \t\r\n\v\f\u00a0\u3000";
@@ -209,14 +223,28 @@ const BLANK_CHARS = " \t\r\n\v\f\u00a0\u3000";
 function hasCompleteKeySets(base: Baseline): boolean {
   const k = base.keySets;
   if (!k || typeof k !== "object" || Array.isArray(k)) return false;
-  if (!Array.isArray(k.mainScenes) || !k.mainScenes.every((v) => typeof v === "string"))
+  if (
+    !Array.isArray(k.mainScenes) ||
+    k.mainScenes.length === 0 ||
+    !k.mainScenes.every((v) => typeof v === "string" && v.length > 0)
+  )
     return false;
-  if (!Array.isArray(k.mainSources) || !k.mainSources.every((v) => typeof v === "string"))
+  if (
+    !Array.isArray(k.mainSources) ||
+    k.mainSources.length === 0 ||
+    !k.mainSources.every((v) => typeof v === "string" && v.length > 0)
+  )
     return false;
   if (!k.branches || typeof k.branches !== "object" || Array.isArray(k.branches))
     return false;
-  return Object.values(k.branches).every(
-    (arr) => Array.isArray(arr) && arr.every((v) => typeof v === "string"),
+  const branchEntries = Object.entries(k.branches);
+  if (branchEntries.length === 0) return false;
+  return branchEntries.every(
+    ([id, arr]) =>
+      id.length > 0 &&
+      Array.isArray(arr) &&
+      arr.length >= 2 &&
+      arr.every((v) => typeof v === "string" && v.length > 0),
   );
 }
 
@@ -231,13 +259,205 @@ function hasCompleteWords(base: Baseline): boolean {
       v !== null &&
       typeof v === "object" &&
       !Array.isArray(v) &&
-      Number.isInteger(v.total) &&
-      v.total >= 0 &&
-      Number.isInteger(v.nonEmpty) &&
-      v.nonEmpty >= 0 &&
-      Number.isInteger(v.blank) &&
-      v.blank >= 0 &&
+      isNonNegInt(v.total) &&
+      isNonNegInt(v.nonEmpty) &&
+      isNonNegInt(v.blank) &&
       v.nonEmpty + v.blank === v.total,
+  );
+}
+
+/**
+ * Validate the full baseline schema required by `--strict-baseline`.
+ * Returns a list of missing or malformed requirements (empty when valid).
+ */
+export function validateStrictBaseline(base: Baseline): string[] {
+  const missing: string[] = [];
+  if (!isHex64(base.package?.snapshot)) missing.push("valid 64-hex package.snapshot");
+  if (!isHex64(base.package?.database?.sha256))
+    missing.push("valid 64-hex package.database.sha256");
+  if (!isNonNegInt(base.package?.database?.bytes))
+    missing.push("non-negative integer package.database.bytes");
+  if (
+    !Array.isArray(base.tools) ||
+    base.tools.length === 0 ||
+    !base.tools.every((t) => typeof t === "string" && t.length > 0)
+  )
+    missing.push("non-empty tools list");
+
+  const catalogEntries =
+    base.catalog && typeof base.catalog === "object" && !Array.isArray(base.catalog)
+      ? Object.entries(base.catalog)
+      : [];
+  if (
+    catalogEntries.length === 0 ||
+    !catalogEntries.every(
+      ([k, v]) =>
+        k.length > 0 &&
+        v &&
+        typeof v === "object" &&
+        !Array.isArray(v) &&
+        isNonNegInt(v.total) &&
+        Array.isArray(v.sample) &&
+        v.sample.every((s) => typeof s === "string"),
+    )
+  )
+    missing.push("valid catalog counts");
+
+  const numericChecks: Array<[string, unknown]> = [
+    ["missions.traversed", base.missions?.traversed],
+    ["missions.rows", base.missions?.rows],
+    ["missions.pages", base.missions?.pages],
+    ["questions.main.rows", base.questions?.main?.rows],
+    ["questions.main.steps", base.questions?.main?.steps],
+    ["questions.main.pages", base.questions?.main?.pages],
+    ["questions.mainGuide.rows", base.questions?.mainGuide?.rows],
+    ["questions.mainGuide.steps", base.questions?.mainGuide?.steps],
+    ["questions.mainGuide.pages", base.questions?.mainGuide?.pages],
+    ["questions.invitation.rows", base.questions?.invitation?.rows],
+    ["questions.invitation.steps", base.questions?.invitation?.steps],
+    ["questions.invitation.pages", base.questions?.invitation?.pages],
+    ["search.literal", base.search?.literal],
+    ["search.speaker", base.search?.speaker],
+    ["search.voice", base.search?.voice],
+    ["search.regex", base.search?.regex],
+    ["timeline.main.rows", base.timeline?.main?.rows],
+    ["timeline.main.scenes", base.timeline?.main?.scenes],
+    ["timeline.invitation.rows", base.timeline?.invitation?.rows],
+    ["character.voices", base.character?.voices],
+    ["character.archives", base.character?.archives],
+    ["character.stories", base.character?.stories],
+    ["character.invitations", base.character?.invitations],
+    ["document.scene", base.document?.scene],
+    ["document.translations", base.document?.translations],
+  ];
+  for (const [label, value] of numericChecks) {
+    if (!isNonNegInt(value)) missing.push(`non-negative integer ${label}`);
+  }
+  if (
+    typeof base.questions?.main?.scope !== "string" ||
+    !base.questions.main.scope ||
+    !Array.isArray(base.questions.main.missions) ||
+    base.questions.main.missions.length === 0 ||
+    !base.questions.main.missions.every((m) => typeof m === "string" && m.length > 0)
+  )
+    missing.push("valid questions.main scope and missions");
+  if (
+    typeof base.questions?.invitation?.scope !== "string" ||
+    !base.questions.invitation.scope ||
+    !Array.isArray(base.questions.invitation.chats) ||
+    !base.questions.invitation.chats.every((c) => typeof c === "string")
+  )
+    missing.push("valid questions.invitation scope and chats");
+
+  if (!hasCompleteKeySets(base))
+    missing.push("non-empty keySets (mainScenes, mainSources, branches)");
+  if (!hasCompleteWords(base))
+    missing.push("complete per-language words integrity counts");
+  return missing;
+}
+
+const GRAPH_AUXILIARY_KINDS = new Set([
+  "DialogTreeExActorNode",
+  "DialogTreeExSummaryNode",
+  "DialogTreeExCameraNode",
+  "DialogTreeExLightNode",
+]);
+
+/**
+ * Enumerate every reachable multi-option decision point across every `graph`
+ * and `sns` scene in the verified installed database. Keys use stable
+ * `<sceneId>#<decisionId>` identifiers (`#entry` for multi-entry dialogue
+ * graphs, `#<nodeId>` for dialogue/chat decision nodes) so branch losses
+ * anywhere in the snapshot — including nested decisions and scenes outside
+ * the main/invitation questions — are caught deterministically.
+ */
+export function readDatabaseBranches(dbPath: string): Record<string, string[]> {
+  const db = new Database(dbPath, { readonly: true });
+  const raw: Record<string, string[]> = {};
+  try {
+    for (const row of db
+      .query<{ id: string; data: string }, []>("select id, data from graph order by id")
+      .all()) {
+      const g = JSON.parse(row.data) as {
+        nodes?: Array<{ id: string; kind?: string }>;
+        edges?: Array<[string, string]>;
+      };
+      if (!Array.isArray(g.nodes) || !Array.isArray(g.edges)) continue;
+      const nodes = new Map(g.nodes.map((n) => [n.id, n]));
+      const incoming = new Set<string>();
+      const outgoing = new Map<string, Set<string>>();
+      for (const [from, to] of g.edges) {
+        if (!nodes.has(from) || !nodes.has(to)) continue;
+        incoming.add(to);
+        if (!outgoing.has(from)) outgoing.set(from, new Set());
+        outgoing.get(from)!.add(to);
+      }
+      const isSide = (id: string): boolean =>
+        GRAPH_AUXILIARY_KINDS.has(nodes.get(id)?.kind ?? "") && !outgoing.has(id);
+      const entries = g.nodes
+        .filter((n) => !incoming.has(n.id) && outgoing.has(n.id))
+        .map((n) => n.id);
+      if (entries.length >= 2) {
+        raw[`${row.id}#entry`] = [...entries].sort();
+      }
+      const seen = new Set<string>(entries);
+      const queue = [...entries];
+      while (queue.length > 0) {
+        const u = queue.shift()!;
+        const nexts = [...(outgoing.get(u) ?? [])].filter((v) => !isSide(v)).sort();
+        if (nexts.length >= 2) {
+          raw[`${row.id}#${u}`] = nexts;
+        }
+        for (const v of nexts) {
+          if (!seen.has(v)) {
+            seen.add(v);
+            queue.push(v);
+          }
+        }
+      }
+    }
+
+    for (const row of db
+      .query<{ id: string; data: string }, []>("select id, data from sns order by id")
+      .all()) {
+      const chat = JSON.parse(row.data) as {
+        start?: string | number;
+        nodes?: Record<
+          string,
+          {
+            end?: boolean;
+            next?: string | number;
+            choices?: Array<{ id?: string | number; to?: string | number }>;
+          }
+        >;
+      };
+      if (chat.start === undefined || !chat.nodes) continue;
+      const seen = new Set<string>();
+      const queue: Array<string | number> = [chat.start];
+      while (queue.length > 0) {
+        const at = queue.shift()!;
+        const key = String(at);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const node = chat.nodes[key];
+        if (!node || node.end) continue;
+        if (Array.isArray(node.choices) && node.choices.length > 0) {
+          if (node.choices.length >= 2) {
+            raw[`${row.id}#${key}`] = node.choices.map((c) => String(c.id ?? ""));
+          }
+          for (const ch of node.choices) {
+            if (ch.to !== undefined && ch.to !== null) queue.push(ch.to);
+          }
+        } else if (node.next !== undefined && node.next !== null) {
+          queue.push(node.next);
+        }
+      }
+    }
+  } finally {
+    db.close();
+  }
+  return Object.fromEntries(
+    Object.entries(raw).sort(([a], [b]) => a.localeCompare(b)),
   );
 }
 
@@ -339,10 +559,23 @@ export function compareBaseline(
   const n = now.questions.main;
   if (q.scope !== n.scope)
     hardFailures.push(`main scope moved: ${q.scope} → ${n.scope}`);
-  if (differ(q.missions, n.missions))
+  const nowMissionSet = new Set(n.missions);
+  const removedMissions = q.missions.filter((m) => !nowMissionSet.has(m));
+  if (removedMissions.length) {
     reviewFailures.push(
-      `main scope mission order changed: ${q.missions.join(",")} → ${n.missions.join(",")}`,
+      `main scope missions removed (${removedMissions.length}): ${removedMissions.join(",")}`,
     );
+  }
+  const swappedMissions = orderChanged(q.missions, n.missions);
+  if (swappedMissions.length) {
+    reviewFailures.push(
+      `main scope mission order changed: ${swappedMissions.join(",")}`,
+    );
+  } else if (!removedMissions.length && differ(q.missions, n.missions)) {
+    notes.push(
+      `main scope missions grew: ${q.missions.length} → ${n.missions.length}`,
+    );
+  }
   if (base.questions.invitation.scope !== now.questions.invitation.scope)
     hardFailures.push(
       `invitation scope moved: ${base.questions.invitation.scope} → ${now.questions.invitation.scope}`,
@@ -403,7 +636,9 @@ export function compareBaseline(
     ["translations", base.document.translations, now.document.translations],
   ];
   for (const [label, a, b] of strictCounts) {
-    if (b < a) reviewFailures.push(dropped(label, a, b));
+    if (!isNonNegInt(a) || !isNonNegInt(b)) {
+      hardFailures.push(`metric ${label} is missing or invalid`);
+    } else if (b < a) reviewFailures.push(dropped(label, a, b));
     else if (b > a) notes.push(grew(label, a, b));
   }
 
@@ -567,7 +802,7 @@ export function compareBaseline(
 }
 
 export type BaselineLoad =
-  | { ok: true; baseline: Baseline }
+  | { ok: true; baseline: Baseline; sha256: string }
   | { ok: false; reason: string };
 
 /** The top-level sections a baseline must carry for the comparison to run. */
@@ -583,23 +818,24 @@ const BASELINE_SECTIONS = [
 ] as const;
 
 /**
- * Read a baseline file. A missing, unreadable or malformed baseline is
- * reported instead of silently skipping the comparison: the caller decides
- * whether that is fatal (compare mode) or not (--no-baseline, --write-baseline).
+ * Read a baseline file from a single buffer read so the reported SHA-256 always
+ * describes the exact bytes parsed. A missing, unreadable or malformed baseline
+ * is reported instead of silently skipping the comparison.
  */
 export function loadBaseline(path: string): BaselineLoad {
-  let raw: string;
+  let bytes: Buffer;
   try {
-    raw = readFileSync(path, "utf8");
+    bytes = readFileSync(path);
   } catch (err) {
     return {
       ok: false,
       reason: `baseline ${path} cannot be read: ${err instanceof Error ? err.message : String(err)}`,
     };
   }
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
   let parsed: unknown;
   try {
-    parsed = JSON.parse(raw);
+    parsed = JSON.parse(bytes.toString("utf8"));
   } catch (err) {
     return {
       ok: false,
@@ -621,7 +857,7 @@ export function loadBaseline(path: string): BaselineLoad {
       reason: `baseline ${path} is not a baseline (expected sections: ${BASELINE_SECTIONS.join(", ")}, tools)`,
     };
   }
-  return { ok: true, baseline: base };
+  return { ok: true, baseline: base, sha256 };
 }
 
 // --- harness ----------------------------------------------------------------
@@ -745,7 +981,10 @@ async function readAll(
       Array.isArray(data.rows) && data.rows.length > 0,
       `page ${pages} has no rows`,
     );
-    if (cursor) expect(!seen.has(cursor), "a cursor repeated: the reading loops");
+    if (cursor && seen.has(cursor)) {
+      expect(false, "a cursor repeated: the reading loops");
+      break;
+    }
     seen.add(cursor ?? "");
     if (data.next !== null && data.next !== undefined) {
       expect(
@@ -788,30 +1027,70 @@ async function readAll(
     offset += (data.rows as Data[]).length;
     rows += (data.rows as Data[]).length;
     pages++;
-    expect(pages < 20_000, "the reading does not terminate");
+    if (pages >= 20_000) {
+      expect(false, "the reading does not terminate");
+      break;
+    }
   } while ((cursor = data!.next ?? undefined));
   return { data: data!, pages, rows, quests, scenes, sceneIds, sources, forks, forkPrefixes };
 }
 
-/** Walk every page of `ef_timeline` so missions, rows, and scene counts are exact. */
+/** Walk every page of `ef_timeline` with strict contiguity and total checks. */
 async function readAllTimeline(
   args: Record<string, unknown>,
 ): Promise<{ total: number; rows: Data[] }> {
   const allRows: Data[] = [];
   let offset = 0;
-  let total = 0;
+  let expectedTotal: number | null = null;
+  let terminated = false;
   for (let page = 0; page < 1_000; page++) {
     const res = await dataOf("timeline", { ...args, offset });
     const rows = (res.rows ?? []) as Data[];
-    if (page === 0) total = Number(res.total ?? rows.length);
-    allRows.push(...rows);
-    if (res.next === null || res.next === undefined) break;
+    if (res.offset !== undefined) {
+      expect(
+        res.offset === offset,
+        `timeline page ${page} started at ${String(res.offset)}, expected ${offset}`,
+      );
+    }
     expect(
-      typeof res.next === "number" && res.next > offset,
-      `timeline paging stalled at offset ${offset}`,
+      isNonNegInt(res.total),
+      `timeline page ${page} reported invalid total ${String(res.total)}`,
     );
-    offset = res.next as number;
+    const pageTotal = isNonNegInt(res.total) ? res.total : rows.length;
+    if (expectedTotal === null) {
+      expectedTotal = pageTotal;
+    } else {
+      expect(
+        pageTotal === expectedTotal,
+        `timeline total changed mid-pagination: ${expectedTotal} → ${pageTotal}`,
+      );
+    }
+    allRows.push(...rows);
+    if (res.next === null || res.next === undefined) {
+      terminated = true;
+      break;
+    }
+    expect(
+      rows.length > 0,
+      `timeline page ${page} returned no rows while advertising next=${String(res.next)}`,
+    );
+    const expectedNext = offset + rows.length;
+    expect(
+      typeof res.next === "number" && res.next === expectedNext,
+      `timeline paging gap at offset ${offset}: expected next=${expectedNext}, got ${String(res.next)}`,
+    );
+    if (typeof res.next !== "number" || res.next <= offset) break;
+    offset = res.next;
   }
+  expect(
+    terminated,
+    "timeline paging hit the 1000-page limit before reaching next=null",
+  );
+  const total = expectedTotal ?? 0;
+  expect(
+    allRows.length === total,
+    `timeline collected ${allRows.length} rows but reported total ${total}`,
+  );
   return { total, rows: allRows };
 }
 
@@ -920,19 +1199,9 @@ async function main(): Promise<void> {
       return;
     }
     base = loaded.baseline;
-    baselineSha256 = createHash("sha256")
-      .update(readFileSync(baselinePath))
-      .digest("hex");
+    baselineSha256 = loaded.sha256;
     if (strictBaseline) {
-      const missing: string[] = [];
-      if (!base.package?.snapshot || !HEX64.test(base.package.snapshot))
-        missing.push("valid 64-hex package.snapshot");
-      if (!base.package?.database?.sha256 || !HEX64.test(base.package.database.sha256))
-        missing.push("valid 64-hex package.database.sha256");
-      if (!hasCompleteKeySets(base))
-        missing.push("complete keySets (mainScenes, mainSources, branches)");
-      if (!hasCompleteWords(base))
-        missing.push("complete per-language words integrity counts");
+      const missing = validateStrictBaseline(base);
       if (missing.length > 0) {
         const reason = `strict baseline mode requires a baseline carrying ${missing.join(", ")}`;
         console.error(`reading-accept: ${reason}`);
@@ -972,9 +1241,7 @@ async function main(): Promise<void> {
         return;
       }
       approval = loadedApproval.approval;
-      approvalSha256 = createHash("sha256")
-        .update(readFileSync(approvalPath))
-        .digest("hex");
+      approvalSha256 = loadedApproval.sha256;
     }
   }
 
@@ -1139,83 +1406,6 @@ async function main(): Promise<void> {
       "the invitation timeline is empty",
     );
 
-    // Collect every forked dialogue and chat scene deterministically from the
-    // already-traversed main and invitation readings (no early break, no extra
-    // full re-read), then exercise one real branch switch for smoke verification.
-    let branchNote = "no forked scene or thread found";
-    const sceneIds = [
-      ...new Set(main.scenes.filter((id) => id.startsWith("dlg_"))),
-    ];
-    const mainScenes = main.sceneIds;
-    const mainSources = main.sources;
-    const mergedForks: Record<string, string[]> = {
-      ...main.forks,
-      ...invitation.forks,
-    };
-    const mergedPrefixes: Record<string, { via?: string[]; picks?: number[] }> = {
-      ...main.forkPrefixes,
-      ...invitation.forkPrefixes,
-    };
-    const branches: Record<string, string[]> = Object.fromEntries(
-      Object.entries(mergedForks).sort(([a], [b]) => a.localeCompare(b)),
-    );
-    const dlgForks = Object.entries(branches).filter(([id]) => id.startsWith("dlg_"));
-    for (const [id, choices] of dlgForks) {
-      const prefixVia = mergedPrefixes[id]?.via ?? [];
-      const other = await dataOf("story", {
-        kind: "scene",
-        target: id,
-        choices: [{ id, via: [...prefixVia, choices[1]!] }],
-      });
-      if (Array.isArray(other.rows) && other.rows.length > 0) {
-        branchNote = `${id} via ${choices[1]!}`;
-        break;
-      }
-    }
-    if (dlgForks.length > 0) {
-      expect(
-        !branchNote.startsWith("no forked"),
-        `none of ${dlgForks.length} forked dialogue scenes produced lines on their second branch`,
-      );
-    }
-    const firstChatFork = Object.entries(branches).find(([id]) => id.startsWith("sns_"));
-    if (firstChatFork) {
-      const [chatId] = firstChatFork;
-      const prefixPicks = mergedPrefixes[chatId]?.picks ?? [];
-      const other = await readAll({
-        kind: "chat",
-        target: chatId,
-        choices: [{ id: chatId, picks: [...prefixPicks, 2] }],
-      });
-      expect(other.rows > 0, `the second pick of ${chatId} read nothing`);
-      if (branchNote.startsWith("no forked scene")) {
-        branchNote = `${chatId} picks [${[...prefixPicks, 2].join(",")}]`;
-      }
-    } else if (branchNote.startsWith("no forked scene")) {
-      const threads = [
-        ...chats,
-        ...(((await dataOf("catalog", { scope: "chat" })).rows as Data[]).map(
-          (r) => String(r.id),
-        )),
-      ];
-      for (const chatId of threads.slice(0, 20)) {
-        const fork = await dataOf("story", { kind: "chat", target: chatId });
-        if (Array.isArray(fork.choices) && fork.choices.length >= 2) {
-          branches[chatId] = fork.choices.map(choiceIdOf);
-          const prefixPicks = Array.isArray(fork.picks) ? fork.picks.map(Number) : [];
-          const other = await readAll({
-            kind: "chat",
-            target: chatId,
-            choices: [{ id: chatId, picks: [...prefixPicks, 2] }],
-          });
-          expect(other.rows > 0, `the second pick of ${chatId} read nothing`);
-          branchNote = `${chatId} picks [${[...prefixPicks, 2].join(",")}]`;
-          break;
-        }
-      }
-    }
-    progress(`branch check: ${branchNote} (${Object.keys(branches).length} forked scenes recorded)`);
-
     // --- every mission to its last page ---------------------------------------
 
     const catalogMission: Data = await dataOf("catalog", { scope: "mission" });
@@ -1237,6 +1427,8 @@ async function main(): Promise<void> {
       offset = page.next;
     }
     progress(`traversing ${missionIds.length} missions`);
+    const allMissionForks: Record<string, string[]> = {};
+    const allMissionPrefixes: Record<string, { via?: string[]; picks?: number[] }> = {};
     let index = 0;
     for (const id of missionIds) {
       index++;
@@ -1245,6 +1437,14 @@ async function main(): Promise<void> {
         missionRows += read.rows;
         missionPages += read.pages;
         if (read.quests !== read.data.steps) stepsMismatches++;
+        for (const [sceneId, choices] of Object.entries(read.forks)) {
+          if (!(sceneId in allMissionForks)) {
+            allMissionForks[sceneId] = choices;
+            if (read.forkPrefixes[sceneId]) {
+              allMissionPrefixes[sceneId] = read.forkPrefixes[sceneId]!;
+            }
+          }
+        }
       } catch (err) {
         problems.push(`mission ${id}: ${String(err).slice(0, 240)}`);
       }
@@ -1255,6 +1455,114 @@ async function main(): Promise<void> {
       `${stepsMismatches} missions list a step count their rows disagree with`,
     );
     progress(`${missionIds.length} missions, ${missionPages} pages, ${missionRows} rows`);
+
+    // Complete branch inventory across every reachable decision point in every
+    // dialogue graph and SNS thread of the verified installed database, plus
+    // representative MCP branch-switch smoke checks across all missions/chats.
+    const installedDbPath = join(
+      home,
+      "generations",
+      info.snapshot,
+      READING_FILES.database,
+    );
+    const branches = readDatabaseBranches(installedDbPath);
+    let branchNote = "no forked scene or thread found";
+    const sceneIds = [
+      ...new Set(main.scenes.filter((id) => id.startsWith("dlg_"))),
+    ];
+    const mainScenes = main.sceneIds;
+    const mainSources = main.sources;
+    const mergedForks: Record<string, string[]> = {
+      ...allMissionForks,
+      ...main.forks,
+      ...invitation.forks,
+    };
+    const mergedPrefixes: Record<string, { via?: string[]; picks?: number[] }> = {
+      ...allMissionPrefixes,
+      ...main.forkPrefixes,
+      ...invitation.forkPrefixes,
+    };
+    // Cross-check that every MCP-observed fork is also represented in the DB
+    // branch inventory.
+    const branchScenes = new Set(Object.keys(branches).map((k) => k.split("#")[0]!));
+    for (const sceneId of Object.keys(mergedForks)) {
+      expect(
+        branchScenes.has(sceneId),
+        `MCP fork ${sceneId} missing from full database branch inventory`,
+      );
+    }
+    const dlgForks = Object.entries(mergedForks)
+      .filter(([id]) => id.startsWith("dlg_"))
+      .sort(([a], [b]) => a.localeCompare(b));
+    for (const [id, choices] of dlgForks) {
+      const prefixVia = mergedPrefixes[id]?.via ?? [];
+      const other = await dataOf("story", {
+        kind: "scene",
+        target: id,
+        choices: [{ id, via: [...prefixVia, choices[1]!] }],
+      });
+      if (Array.isArray(other.rows) && other.rows.length > 0) {
+        branchNote = `${id} via ${choices[1]!}`;
+        break;
+      }
+    }
+    if (dlgForks.length > 0) {
+      expect(
+        !branchNote.startsWith("no forked"),
+        `none of ${dlgForks.length} forked dialogue scenes produced lines on their second branch`,
+      );
+    }
+    const firstChatFork = Object.entries(mergedForks)
+      .filter(([id]) => id.startsWith("sns_"))
+      .sort(([a], [b]) => a.localeCompare(b))[0];
+    if (firstChatFork) {
+      const [chatId] = firstChatFork;
+      const prefixPicks = mergedPrefixes[chatId]?.picks ?? [];
+      const other = await readAll({
+        kind: "chat",
+        target: chatId,
+        choices: [{ id: chatId, picks: [...prefixPicks, 2] }],
+      });
+      expect(other.rows > 0, `the second pick of ${chatId} read nothing`);
+      if (branchNote.startsWith("no forked scene")) {
+        branchNote = `${chatId} picks [${[...prefixPicks, 2].join(",")}]`;
+      }
+    } else {
+      // Walk all catalog chat pages until one forked standalone chat is exercised.
+      const seenChatIds = new Set<string>(chats);
+      const chatQueue = [...chats];
+      let chatOffset: number | null = 0;
+      while (chatOffset !== null) {
+        const page = await dataOf("catalog", { scope: "chat", offset: chatOffset });
+        for (const r of page.rows as Data[]) {
+          const cid = String(r.id);
+          if (!seenChatIds.has(cid)) {
+            seenChatIds.add(cid);
+            chatQueue.push(cid);
+          }
+        }
+        chatOffset = typeof page.next === "number" ? page.next : null;
+      }
+      for (const chatId of chatQueue) {
+        const fork = await dataOf("story", { kind: "chat", target: chatId });
+        if (Array.isArray(fork.choices) && fork.choices.length >= 2) {
+          const prefixPicks = Array.isArray(fork.picks) ? fork.picks.map(Number) : [];
+          const other = await readAll({
+            kind: "chat",
+            target: chatId,
+            choices: [{ id: chatId, picks: [...prefixPicks, 2] }],
+          });
+          expect(other.rows > 0, `the second pick of ${chatId} read nothing`);
+          if (branchNote.startsWith("no forked scene")) {
+            branchNote = `${chatId} picks [${[...prefixPicks, 2].join(",")}]`;
+          }
+          break;
+        }
+      }
+    }
+    progress(
+      `branch check: ${branchNote} (${Object.keys(branches).length} decision points recorded across ${branchScenes.size} scenes)`,
+    );
 
     // --- representative queries of every domain -------------------------------
 
@@ -1534,8 +1842,10 @@ async function main(): Promise<void> {
 
     // --- the summary and the baseline -----------------------------------------
 
+    // Hash the verified installed manifest copy so the report never re-reads
+    // mutable source files outside the installed generation.
     const manifestSha256 = createHash("sha256")
-      .update(readFileSync(join(packageDir, READING_FILES.manifest)))
+      .update(readFileSync(join(info.dir, READING_FILES.manifest)))
       .digest("hex");
     const digests = packageDigests(manifest);
     const observed: Baseline = {

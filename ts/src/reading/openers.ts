@@ -32,7 +32,7 @@ export function openReference(
           tool: "ef_document",
           arguments: { kind: "scene", target: o.scene, lang },
         }
-      : { tool: "ef_document", arguments: { kind: "text", target: o.k } };
+      : { tool: "ef_document", arguments: { kind: "text", target: o.k, lang } };
   }
   if (!o.scene) return undefined;
   if (o.kind === "voice" || o.kind === "archive") {
