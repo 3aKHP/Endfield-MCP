@@ -11,12 +11,15 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   rmSync,
+  statSync,
+  unlinkSync,
   writeFileSync,
   type RmSyncOptions,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 import {
   COUNTED_TABLES,
@@ -84,9 +87,44 @@ export function rmTemp(path: string, options: RmSyncOptions = {}): void {
     );
   } catch (err) {
     if (process.platform !== "win32") throw err;
-    // The message names the entry that stayed locked.
-    console.error(`rmTemp: leaving a locked path behind: ${err instanceof Error ? err.message : String(err)}`);
+    // The note names the entries that stayed locked.
+    const locked = lockedEntries(path);
+    console.error(
+      `rmTemp: leaving a locked path behind (${path}): ${locked.join(", ") || (err instanceof Error ? err.message : String(err))}`,
+    );
   }
+}
+
+/** Windows diagnosis: the files under `path` that still refuse removal. */
+function lockedEntries(path: string): string[] {
+  const locked: string[] = [];
+  const walk = (dir: string): void => {
+    let names: string[];
+    try {
+      names = readdirSync(dir);
+    } catch {
+      return;
+    }
+    for (const name of names) {
+      const entry = join(dir, name);
+      let directory = false;
+      try {
+        directory = statSync(entry).isDirectory();
+      } catch {
+        continue;
+      }
+      if (directory) walk(entry);
+      else {
+        try {
+          unlinkSync(entry);
+        } catch {
+          locked.push(relative(path, entry));
+        }
+      }
+    }
+  };
+  walk(path);
+  return locked;
 }
 
 /** Copy the shared fixture into a fresh package directory. */
