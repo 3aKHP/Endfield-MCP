@@ -109,20 +109,20 @@ Endfield-MCP/
 
 ## 验收状态（`0.5.2`，`r1` 正式发布快照实测）
 
-受纳快照：`869ef717…`（365,023,232 B，`rules=2`，tag `reading-initial_12641590-7_main_12641590-7-r1`）；跨代际对照为旧代 `b2fed4e0…`（363,864,064 B，同规则旧游戏构建）。
+受纳快照：`869ef717…`（365,023,232 B，`rules=2`，tag `reading-initial_12641590-7_main_12641590-7-r1`）；跨代际对照为旧代 `b2fed4e0…`（363,864,064 B，同规则旧游戏构建）。下表包含 `v0.5.2` 复测结果及 `v0.5.0` 首发全量演练的延续项（各自标注版本）。
 
 | 检查项 | 结果 |
 |--------|------|
-| `bun run typecheck` | ✅ 零错误（Bun 1.3.14） |
-| `bun test` | ✅ **245 pass / 28 skip / 0 fail**（Linux，零网络；Windows CI 矩阵 **243 pass / 28 skip / 0 fail**；真库腿 `EF_STORY_DB=<库> bun test` 0 fail，其中 `reader.integration.test.ts` + `scene-text-navigation.test.ts` 36/36 通过） |
-| CI 矩阵（GitHub Actions：ubuntu + windows 双平台 test job 与 Linux package job，head `2424349`＝代码 `60cebf8` + 仅改 CI 的超时提交） | ✅ 三 job 全过：Linux test 51 s、Windows test 2m22s（**224 pass / 26 skip / 0 fail**，两个平台专属用例按设计只在其他平台跑）、打包检查 1m17s。代码 head `60cebf8` 的首次 Windows 跑因两个 runtime 用例超过 Bun 默认 5 s 单测超时而失败（用例内安装等待 Windows 文件锁释放计入耗时），CI 提交 `2424349` 为 Windows job 传 `--timeout 60000` 后全绿 |
-| 验收门禁 `accept:reading`（候选三件套，零网络） | ✅ exit 0；安装 10.6 s + 检查 20.6 s，共 2167 次调用，墙钟 34.7 s（共享机器带载测量）。数字：591 任务 / 1983 页 / 50295 行；主线 1.1 默认 63 页/2014 行 + guide+appendix 68 页/2174 行/149 步；邀约提弗洛斯 13 页/392 行/38 步；与随仓基线比较 `failures=[] notes=[] problems=[]` |
-| 打包检查 `pack-check.ts --smoke-db`（真快照腿） | ✅ exit 0（80 s）；tarball `endfield-mcp-0.5.0.tgz` 200587 B（sha256 `2f82324b…61280`，226 entries），三次运行逐字节相同；安装后的 0.5.0 bin 依次过 stdio 握手（8 工具）、smoke-fixture（24 项）、smoke-http 两腿、smoke-stdio（真库 111 次调用）。复测曾因 `smoke-http.ts` 未跟进 `retryHint()` 改动的一条旧断言失败，断言已修复，修复后同一代码上复跑通过 |
-| 全量驱动遍历（loopback HTTP） | ✅ 6089 次调用 0 错误（墙钟 2:59）；592 范围 / 58007 行 / 2186 页遍历 0 失败；ADR-0003 对照 219/220 可检索并打开（唯一缺失 `cutscene_e0m2_2_03`，所属场景仍可解析）；150 条未知引用集合与上一轮逐条一致，阅读内容与上一轮逐字节一致（报告对比零内容差异）。延迟 p50 12.2 ms / p95 57.5 ms / max 531 ms，RSS ≈215 MiB（共享机器带载，仅作参考） |
-| 启动到可用（真快照，5 次） | ✅ 中位 863 ms（678–1269 ms，共享机器带载波动；含绑定代际时的 `quick_check`），五次均正确报告代际 `869ef7172a82` |
-| 跨代际行为 | ✅ 运行中导入新代际不切换当前进程（重启后生效）；重启后服务新代际；旧代游标被拒并附重开参数，按参数重读首页成功；双代际共存、`previous` 指针就位、`story verify` 通过。`EF_STORY_PIN` 锁定旧代际实测有效（两个候选包同 tag；tag≠pin 的拒绝分支已在复测中经真实 CLI 验证，导入被拒且不写任何文件） |
-| 离线行为 | ✅ 断网下六个快照工具与 `/health` 200 全部可用；wiki 工具快速失败且不影响后续本地调用；退役设置 `EF_DATA_PATH` 启动 WARN，指向的旧目录逐字节未动 |
-| 故障演练（10 项注入，复测） | ✅ 10 项按设计（交叉配对包、错 schema/rules、截断/翻转/摘要不符下载、SIGINT/SIGKILL 中断、磁盘满、损坏代际、store 杂物、只读 `EF_STORY_DB`、双导入并发、断电式杀循环）；上一轮的 2 项缺陷经真实路径复核已修复——损坏代际被启动 `quick_check` 跳过并回退上一代（当前 365 MB 快照约 0.6 s），无主残锁短宽限接管（busy 消息带属主 pid 与重试时机，不再阻塞 30 分钟）；修复轮新增行为逐项实测通过（首装失败即报真因、全部代际不可用时 `story install` 经锚点修复、重复导入先校验已装副本且损坏即替换、写锁 5 分钟心跳、pin 拒绝分支） |
+| `bun run typecheck` | ✅ 零错误（Bun 1.3.14，`v0.5.2`） |
+| `bun test` | ✅ **245 pass / 28 skip / 0 fail**（Linux，零网络；Windows CI 矩阵 **243 pass / 30 skip / 0 fail**，2 条平台专属用例按设计跳过；真库腿 `EF_STORY_DB=<库> bun test` 0 fail，其中 `reader.integration.test.ts` + `scene-text-navigation.test.ts` 36/36 通过） |
+| CI 矩阵（GitHub Actions `v0.5.2` `a95bc9d`：ubuntu + windows 双平台 test job 与 Linux package job） | ✅ 三 job 全过：Linux test ~53 s（**245 pass / 28 skip / 0 fail**）、Windows test ~2m43s（**243 pass / 30 skip / 0 fail**，传 `--timeout 60000` 适配文件锁释放等待）、打包检查 ~1m10s |
+| 验收门禁 `accept:reading`（`v0.5.0` 候选三件套，零网络） | ✅ exit 0；安装 10.6 s + 检查 20.6 s，共 2167 次调用，墙钟 34.7 s（共享机器带载测量）。数字：591 任务 / 1983 页 / 50295 行；主线 1.1 默认 63 页/2014 行 + guide+appendix 68 页/2174 行/149 步；邀约提弗洛斯 13 页/392 行/38 步；与随仓基线比较 `failures=[] notes=[] problems=[]` |
+| 打包检查 `pack-check.ts --smoke-db`（`v0.5.0` 真快照腿） | ✅ exit 0（80 s）；tarball `endfield-mcp-0.5.0.tgz` 200587 B（sha256 `2f82324b…61280`，226 entries），三次运行逐字节相同；安装后的 0.5.0 bin 依次过 stdio 握手（8 工具）、smoke-fixture（24 项）、smoke-http 两腿、smoke-stdio（真库 111 次调用）。复测曾因 `smoke-http.ts` 未跟进 `retryHint()` 改动的一条旧断言失败，断言已修复，修复后同一代码上复跑通过 |
+| 全量驱动遍历（`v0.5.0` loopback HTTP） | ✅ 6089 次调用 0 错误（墙钟 2:59）；592 范围 / 58007 行 / 2186 页遍历 0 失败；ADR-0003 对照 219/220 可检索并打开（唯一缺失 `cutscene_e0m2_2_03`，所属场景仍可解析）；150 条未知引用集合与上一轮逐条一致，阅读内容与上一轮逐字节一致（报告对比零内容差异）。延迟 p50 12.2 ms / p95 57.5 ms / max 531 ms，RSS ≈215 MiB（共享机器带载，仅作参考） |
+| 启动到可用（`v0.5.0` 真快照，5 次） | ✅ 中位 863 ms（678–1269 ms，共享机器带载波动；含绑定代际时的 `quick_check`），五次均正确报告代际 `869ef7172a82` |
+| 跨代际行为（`v0.5.0`） | ✅ 运行中导入新代际不切换当前进程（重启后生效）；重启后服务新代际；旧代游标被拒并附重开参数，按参数重读首页成功；双代际共存、`previous` 指针就位、`story verify` 通过。`EF_STORY_PIN` 锁定旧代际实测有效（两个候选包同 tag；tag≠pin 的拒绝分支已在复测中经真实 CLI 验证，导入被拒且不写任何文件） |
+| 离线行为（`v0.5.0`） | ✅ 断网下六个快照工具与 `/health` 200 全部可用；wiki 工具快速失败且不影响后续本地调用；退役设置 `EF_DATA_PATH` 启动 WARN，指向的旧目录逐字节未动 |
+| 故障演练（`v0.5.0`，10 项注入复测） | ✅ 10 项按设计（交叉配对包、错 schema/rules、截断/翻转/摘要不符下载、SIGINT/SIGKILL 中断、磁盘满、损坏代际、store 杂物、只读 `EF_STORY_DB`、双导入并发、断电式杀循环）；上一轮的 2 项缺陷经真实路径复核已修复——损坏代际被启动 `quick_check` 跳过并回退上一代（当前 365 MB 快照约 0.6 s），无主残锁短宽限接管（busy 消息带属主 pid 与重试时机，不再阻塞 30 分钟）；修复轮新增行为逐项实测通过（首装失败即报真因、全部代际不可用时 `story install` 经锚点修复、重复导入先校验已装副本且损坏即替换、写锁 5 分钟心跳、pin 拒绝分支） |
 | 发版候选对已发布包（版本 0.5.0，锚点已填） | ✅ 门禁 `accept:reading -- <已发布三件套>` exit 0（23 s：安装 7.0 s + 检查 13.5 s，2167 次调用，与已提交基线比对 `failures=[] notes=[]`）；锚定首装（空目录、真实网络、无凭据、无锁代）63 秒就绪，装上的库摘要与发布清单一致；空目录启动的服务如实报告“后台首装进行中”、装完后就绪；装有夹具的运行中服务首查后装上真实新代际，本次运行仍读旧代际，重启后生效 |
 | live Wiki 探测（`smoke-live.ts`） | ✅ 描述性 bot UA 实测 `ef_wiki_search` 3679 hits、`ef_wiki_page` 五种 action 全过（2026-12-18 实测）；浏览器风格 UA 同环境收到 403 JS 质询（旧默认已弃用） |
 | live 发布发现（`smoke-sync.ts`） | ✅ 首个 `reading-` 发布上线后实测：发现 `reading-initial_12641590-7_main_12641590-7-r1`，经正式发布客户端下载校验并装入临时 store（exit 0，安装 107 s），随后对已装入的代际完成 stdio 冒烟 |
@@ -147,11 +147,11 @@ Endfield-MCP/
 - `tools/list` 10,641 字节（见工具清单一节）。
 - 启动对所选代际的 `quick_check` 只查库结构（当前 365 MB 快照约 0.6 s），不覆盖每一个字节：页内载荷的字节损坏启动时查不出，要等读取该页时才可能暴露。逐字节校验只有清单的 SHA-256，且它在下载与安装时计算，启动不重算。
 
-### 发布与验证前提（待实机闭环）
+- 首发锚点固定指向首个 `reading-` 发布（`r1`），不随后续发布推进；后续新代际仅经发现规则到达。
 
-- 首个 `reading-` 发布已上线且首发锚点已填入；锚点不随后续发布推进，新代际只经发现规则到达。
+### 待实机长期验证项
+
 - 定时后台更新（首查 1 分钟后、之后每 `EF_STORY_UPDATE_HOURS` 小时）的发现→下载→安装→指针切换路径，除单测外已对首个真实发布手工运行过两次（`story update`；装有夹具的运行中服务首查后装上新代际、本次运行仍读旧代际、重启后生效）；按小时的周期性触发尚未在长期运行的部署里经历完整周期。
-- CD 端到端（真实 tag push → npm publish → GitHub Release）已在 `v0.5.0`、`v0.5.1`、`v0.5.2` 上实测通过。
 - Windows 验证口径：CI 的 `windows-latest` 矩阵覆盖 typecheck/test/build 且通过——该矩阵曾暴露一处仅 Windows 可见的安装缺陷（文件关闭后可能短暂被锁导致重命名/删除失败，已随 Windows 限定的重试修复），但尚未在桌面 Windows 实机人工验证，跨平台 `.ps1` 脚本也未实跑。Windows 上杀毒软件可能让刚写入的整库短暂保持锁定，安装器会等待其释放（至多 1 分钟），首次安装可能明显慢于 Linux。 另有一处待在 Windows 上定位的现象（[CI 运行 50437306450](https://github.com/3aKHP/Endfield-MCP/actions/runs/50437306450)，仅出现一次）：一条灾难正则扫描在 1.5 秒预算到点后没有被中止，跑到自然结束（约 19.9 秒）才返回，期间主线程未被阻塞；Linux 上未出现过。
 - 门禁对 quest 行数与 steps 的全量一致性目前为致命断言（591/591 实测全符）；若未来官方数据出现合法例外，放宽为 note 需维护者裁定。
 - 范围目录与导读中的部分依据文字（官方公告链接、任务标题）为人工核定，后续版本如新增范围须继续人工复核。
