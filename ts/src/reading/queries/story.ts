@@ -152,6 +152,12 @@ function readScope(access: ReadingAccess, p: StoryParams): StoryResult {
       p.appendix,
       p.guide,
     );
+    const cont = result.next
+      ? {
+          tool: "ef_story",
+          arguments: { ...storyArgs(p), cursor: result.next },
+        }
+      : undefined;
     const data: StoryData = {
       snapshot: reader.snapshot,
       kind: p.kind,
@@ -160,14 +166,13 @@ function readScope(access: ReadingAccess, p: StoryParams): StoryResult {
       readingRules: READING_RULES,
       ...result,
       scope,
-      continue: result.next
-        ? {
-            tool: "ef_story",
-            arguments: { ...storyArgs(p), cursor: result.next },
-          }
-        : undefined,
+      continue: cont,
     };
-    return { kind: "page", data, markdown: renderStory(result, p.target) };
+    return {
+      kind: "page",
+      data,
+      markdown: renderStory(result, p.target, cont),
+    };
   }
 }
 
@@ -246,7 +251,7 @@ export function readScene(access: ReadingAccess, p: StoryParams): SceneResult {
   return {
     kind: "page",
     data,
-    markdown: renderScene(rows, title, offset, lines.length),
+    markdown: renderScene(data, title),
   };
 }
 
