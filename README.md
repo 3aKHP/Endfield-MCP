@@ -36,7 +36,7 @@ MCP 客户端配置（全局安装后直接用命令名；`bun` 须在 `PATH` �
 
 ## 首次运行
 
-游戏文本不随包分发。首次启动时本地还没有任何快照，服务会**自动进行首次安装**：启动至多等待 8 秒，装完即直接可用；未装完则安装继续在后台进行，本次启动以「不可用」状态照常运行，装好的快照在**下次启动**时生效；若安装在这 8 秒内就失败，服务会如实报告失败原因和当下可用的重试命令——锚点未填充时是 `endfield-mcp story import <数据包目录>`，填充后是 `endfield-mcp story install`（Wiki 工具不受影响）。
+游戏文本不随包分发。首次启动时本地还没有任何快照，服务会**自动进行首次安装**：启动至多等待 8 秒，装完即直接可用；未装完则安装继续在后台进行，本次启动以「不可用」状态照常运行，装好的快照在**下次启动**时生效；若安装在这 8 秒内就失败，服务会如实报告失败原因和重试命令（`endfield-mcp story install`，离线环境可用 `endfield-mcp story import <数据包目录>`；Wiki 工具不受影响）。
 
 - **规模与耗时**：快照发布于 [`3aKHP/endfield-data-pipeline`](https://github.com/3aKHP/endfield-data-pipeline) 的 GitHub Releases，解包后的查询库约 350 MB。安装与校验（摘要、结构、抽样查询）实测约 10 秒；下载时间取决于网络。每次启动会对所选代际做一次 SQLite 结构完整性检查（`quick_check`，当前规模约 0.6 秒），结构损坏的代际会被跳过并回退到上一可用代际。该检查不覆盖每一个字节，逐字节的 SHA-256 校验在下载与安装时进行（边界见 [`STATUS.md`](STATUS.md) 已知遗留）。
 - **首份快照从哪来**：全新安装的第一份快照不参与自动发现，它由内置的首发锚点固定（发布 tag 与清单 SHA-256，写死在代码里）；后续更新按发布标签里的数字只向前选择。机制细节见[文本快照工作流](docs/admin/text-snapshot-workflow.md)。
@@ -53,7 +53,7 @@ MCP 客户端配置（全局安装后直接用命令名；`bun` 须在 `PATH` �
   ```
 
   导入与下载走同一套完整校验，任何一步失败都不改动已安装的代际；存在计数为 0 的数据表、或缺少契约要求索引的包，会在安装时被直接拒绝。
-- **失败之后**：看启动 stderr 或本地工具返回的中文原因；用 `endfield-mcp story status` 查看安装状态；已安装代际全部不可用时，`endfield-mcp story install` 会经首发锚点重新下载修复（锚点未填充时改用 `endfield-mcp story import <数据包目录>`，重复导入同一受信任包也会先校验已装代际、损坏则替换）；`endfield-mcp story verify` 对当前代际重跑完整校验。
+- **失败之后**：看启动 stderr 或本地工具返回的中文原因；用 `endfield-mcp story status` 查看安装状态；已安装代际全部不可用时，`endfield-mcp story install` 会经首发锚点重新下载修复（离线场景可用 `endfield-mcp story import <数据包目录>`，重复导入同一受信任包也会先校验已装代际、损坏则替换）；`endfield-mcp story verify` 对当前代际重跑完整校验。
 
 ## 八个工具
 
