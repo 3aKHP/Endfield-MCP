@@ -95,4 +95,5 @@ bun run pack:check               # 发布打包检查：重建 dist → npm pack
 
 ### Windows 文件锁定
 
-- Windows 上文件刚写入并关闭后可能仍被短暂锁定（杀毒软件扫描、关闭尚在排队），句柄未关的路径则完全无法重命名或删除；POSIX 无此限制，Linux 上不可见，只在 Windows CI 上暴露。store 的重命名与删除一律经 `ts/src/reading/fsRetry.ts` 的重试包装（仅 Windows 对 `EBUSY`/`EPERM`/`ENOTEMPTY` 退避重试），测试清理一律用 `ts/tests/reading/helpers.ts` 的 `rmTemp()`；不要在测试里 shell 出 `rm`，也不要在关闭数据库后立刻 `unlink`。
+- Windows 上文件刚写入并关闭后可能仍被短暂锁定（CI 上是杀毒软件扣住的刚写完、连接已关闭的数据库），句柄未关的路径则完全无法重命名或删除（CI 上还有刻意把 reader 开到进程退出才放手的套件的数据库）；POSIX 无此限制，Linux 上不可见，只在 Windows CI 上暴露。store 的重命名与删除一律经 `ts/src/reading/fsRetry.ts` 的重试包装（仅 Windows 对 `EBUSY`/`EPERM`/`ENOTEMPTY` 退避重试），测试清理一律用 `ts/tests/reading/helpers.ts` 的 `rmTemp()`；不要在测试里 shell 出 `rm`，也不要在关闭数据库后立刻 `unlink`。
+- Bun 默认单测超时（5 s）短于 store 的 Windows 重试：在开着杀毒软件的 Windows 上，测试可能只是在等锁释放就超过默认超时。CI 的 Windows job 已给 `bun test` 传 `--timeout 60000`（Linux 保持默认）；在 Windows 上手动跑整套测试同样要带这个参数。
