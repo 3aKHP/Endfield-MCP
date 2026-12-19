@@ -30,6 +30,7 @@
  * failed checks or comparison, 2 usage error.
  */
 
+import { Database } from "bun:sqlite";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import assert from "node:assert/strict";
@@ -125,6 +126,8 @@ export interface Baseline {
     mainSources?: string[];
     branches?: Record<string, string[]>;
   };
+  /** Per-language text completeness counts read directly from the verified DB (no text bodies). */
+  words?: Record<string, { total: number; nonEmpty: number; blank: number }>;
 }
 
 export interface Approval {
@@ -196,6 +199,76 @@ export function loadApproval(
     };
   }
   return { ok: true, approval: a as Approval };
+}
+
+const BLANK_CHARS = " \t\r\n\v\f\u00a0\u3000";
+
+function hasCompleteKeySets(base: Baseline): boolean {
+  const k = base.keySets;
+  if (!k || typeof k !== "object" || Array.isArray(k)) return false;
+  if (!Array.isArray(k.mainScenes) || !k.mainScenes.every((v) => typeof v === "string"))
+    return false;
+  if (!Array.isArray(k.mainSources) || !k.mainSources.every((v) => typeof v === "string"))
+    return false;
+  if (!k.branches || typeof k.branches !== "object" || Array.isArray(k.branches))
+    return false;
+  return Object.values(k.branches).every(
+    (arr) => Array.isArray(arr) && arr.every((v) => typeof v === "string"),
+  );
+}
+
+function hasCompleteWords(base: Baseline): boolean {
+  const w = base.words;
+  if (!w || typeof w !== "object" || Array.isArray(w)) return false;
+  const entries = Object.entries(w);
+  if (entries.length === 0) return false;
+  return entries.every(
+    ([lang, v]) =>
+      lang.length > 0 &&
+      v !== null &&
+      typeof v === "object" &&
+      !Array.isArray(v) &&
+      Number.isInteger(v.total) &&
+      v.total >= 0 &&
+      Number.isInteger(v.nonEmpty) &&
+      v.nonEmpty >= 0 &&
+      Number.isInteger(v.blank) &&
+      v.blank >= 0 &&
+      v.nonEmpty + v.blank === v.total,
+  );
+}
+
+function readWordStats(
+  dbPath: string,
+): Record<string, { total: number; nonEmpty: number; blank: number }> {
+  const db = new Database(dbPath, { readonly: true });
+  try {
+    const rows = db
+      .query(
+        "select lang, " +
+          "count(*) as total, " +
+          "sum(case when trim(coalesce(body, ''), ?) <> '' then 1 else 0 end) as nonEmpty, " +
+          "sum(case when trim(coalesce(body, ''), ?) = '' then 1 else 0 end) as blank " +
+          "from words group by lang order by lang",
+      )
+      .all(BLANK_CHARS, BLANK_CHARS) as Array<{
+      lang: string;
+      total: number;
+      nonEmpty: number;
+      blank: number;
+    }>;
+    const out: Record<string, { total: number; nonEmpty: number; blank: number }> = {};
+    for (const r of rows) {
+      out[r.lang] = {
+        total: Number(r.total ?? 0),
+        nonEmpty: Number(r.nonEmpty ?? 0),
+        blank: Number(r.blank ?? 0),
+      };
+    }
+    return out;
+  } finally {
+    db.close();
+  }
 }
 
 /** Check whether relative order of surviving baseline items changed. */
@@ -366,7 +439,9 @@ export function compareBaseline(
   if (base.keySets && !now.keySets) {
     reviewFailures.push("candidate summary is missing keySets required by baseline");
   } else if (base.keySets && now.keySets) {
-    if (base.keySets.mainSources && now.keySets.mainSources) {
+    if (base.keySets.mainSources && !now.keySets.mainSources) {
+      reviewFailures.push("candidate summary is missing keySets.mainSources required by baseline");
+    } else if (base.keySets.mainSources && now.keySets.mainSources) {
       const present = new Set(now.keySets.mainSources);
       const lost = base.keySets.mainSources.filter((id) => !present.has(id));
       if (lost.length) {
@@ -376,7 +451,9 @@ export function compareBaseline(
         );
       }
     }
-    if (base.keySets.mainScenes && now.keySets.mainScenes) {
+    if (base.keySets.mainScenes && !now.keySets.mainScenes) {
+      reviewFailures.push("candidate summary is missing keySets.mainScenes required by baseline");
+    } else if (base.keySets.mainScenes && now.keySets.mainScenes) {
       const present = new Set(now.keySets.mainScenes);
       const lost = base.keySets.mainScenes.filter((id) => !present.has(id));
       if (lost.length) {
@@ -391,7 +468,9 @@ export function compareBaseline(
         );
       }
     }
-    if (base.keySets.branches && now.keySets.branches) {
+    if (base.keySets.branches && !now.keySets.branches) {
+      reviewFailures.push("candidate summary is missing keySets.branches required by baseline");
+    } else if (base.keySets.branches && now.keySets.branches) {
       const lostBranches: string[] = [];
       for (const [sceneId, baseChoices] of Object.entries(base.keySets.branches)) {
         const nowChoices = new Set(now.keySets.branches[sceneId] ?? []);
@@ -404,6 +483,38 @@ export function compareBaseline(
           `branch choices removed (${lostBranches.length}): ${lostBranches.slice(0, 10).join(",")}`,
         );
       }
+    }
+  }
+
+  // Per-language text completeness checks catch blanked/emptied lines even
+  // when keys, row counts, and other languages stay unchanged.
+  if (base.words && !now.words) {
+    reviewFailures.push("candidate summary is missing words integrity counts required by baseline");
+  } else if (base.words && now.words) {
+    for (const [lang, b] of Object.entries(base.words)) {
+      const c = now.words[lang];
+      if (!c) {
+        hardFailures.push(`words language ${lang} disappeared`);
+      } else {
+        if (c.total < b.total) {
+          reviewFailures.push(dropped(`words ${lang} total`, b.total, c.total));
+        } else if (c.total > b.total) {
+          notes.push(grew(`words ${lang} total`, b.total, c.total));
+        }
+        if (c.nonEmpty < b.nonEmpty) {
+          reviewFailures.push(dropped(`words ${lang} non-empty`, b.nonEmpty, c.nonEmpty));
+        } else if (c.nonEmpty > b.nonEmpty) {
+          notes.push(grew(`words ${lang} non-empty`, b.nonEmpty, c.nonEmpty));
+        }
+        if (c.blank > b.blank) {
+          reviewFailures.push(`words ${lang} blank increased: ${b.blank} → ${c.blank}`);
+        } else if (c.blank < b.blank) {
+          notes.push(`words ${lang} blank decreased: ${b.blank} → ${c.blank}`);
+        }
+      }
+    }
+    for (const lang of Object.keys(now.words)) {
+      if (!base.words[lang]) notes.push(`words language ${lang} is new`);
     }
   }
 
@@ -752,24 +863,32 @@ async function main(): Promise<void> {
       return;
     }
     base = loaded.baseline;
-    if (strictBaseline && (!base.package?.snapshot || !HEX64.test(base.package.snapshot))) {
-      const reason =
-        "strict baseline mode requires a baseline carrying a valid 64-hex package.snapshot";
-      console.error(`reading-accept: ${reason}`);
-      console.log(
-        JSON.stringify(
-          {
-            ok: false,
-            mode: fixtureMode ? "fixture" : "real",
-            entry: entryLabel,
-            problems: [reason],
-          },
-          null,
-          2,
-        ),
-      );
-      process.exitCode = 1;
-      return;
+    if (strictBaseline) {
+      const missing: string[] = [];
+      if (!base.package?.snapshot || !HEX64.test(base.package.snapshot))
+        missing.push("valid 64-hex package.snapshot");
+      if (!hasCompleteKeySets(base))
+        missing.push("complete keySets (mainScenes, mainSources, branches)");
+      if (!hasCompleteWords(base))
+        missing.push("complete per-language words integrity counts");
+      if (missing.length > 0) {
+        const reason = `strict baseline mode requires a baseline carrying ${missing.join(", ")}`;
+        console.error(`reading-accept: ${reason}`);
+        console.log(
+          JSON.stringify(
+            {
+              ok: false,
+              mode: fixtureMode ? "fixture" : "real",
+              entry: entryLabel,
+              problems: [reason],
+            },
+            null,
+            2,
+          ),
+        );
+        process.exitCode = 1;
+        return;
+      }
     }
     if (approvalPath !== null) {
       const loadedApproval = loadApproval(approvalPath);
@@ -968,14 +1087,18 @@ async function main(): Promise<void> {
     const mainScenes: string[] = [];
     const branches: Record<string, string[]> = {};
     const collectKeySets = async (args: Record<string, unknown>, targetScenes: string[], targetSources: string[]) => {
+      const seenScenes = new Set(targetScenes);
+      const seenSources = new Set(targetSources);
       let cur: string | undefined;
       do {
         const pg = await dataOf("story", { ...args, cursor: cur });
         for (const row of pg.rows as Data[]) {
-          if (row.kind === "scene" && typeof row.id === "string" && !targetScenes.includes(row.id)) {
+          if (row.kind === "scene" && typeof row.id === "string" && !seenScenes.has(row.id)) {
+            seenScenes.add(row.id);
             targetScenes.push(row.id);
           }
-          if (typeof row.src === "string" && row.src && !targetSources.includes(row.src)) {
+          if (typeof row.src === "string" && row.src && !seenSources.has(row.src)) {
+            seenSources.add(row.src);
             targetSources.push(row.src);
           }
         }
@@ -1420,6 +1543,9 @@ async function main(): Promise<void> {
         mainSources,
         branches,
       },
+      words: readWordStats(
+        join(home, "generations", info.snapshot, "endfield.sqlite"),
+      ),
     };
 
     let comparison: Comparison = {

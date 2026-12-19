@@ -119,5 +119,86 @@
     "translations": 1,
     "lore": null,
     "wiki": null
+  },
+  "keySets": {
+    "mainScenes": [
+      "dlg_tmain1_2"
+    ],
+    "mainSources": [
+      "DialogTextTable/dlg_tmain1_2_1"
+    ],
+    "branches": {}
+  },
+  "words": {
+    "BR": {
+      "total": 1,
+      "nonEmpty": 0,
+      "blank": 1
+    },
+    "CN": {
+      "total": 30,
+      "nonEmpty": 30,
+      "blank": 0
+    },
+    "DE": {
+      "total": 1,
+      "nonEmpty": 0,
+      "blank": 1
+    },
+    "EN": {
+      "total": 4,
+      "nonEmpty": 3,
+      "blank": 1
+    },
+    "FR": {
+      "total": 1,
+      "nonEmpty": 0,
+      "blank": 1
+    },
+    "ID": {
+      "total": 1,
+      "nonEmpty": 0,
+      "blank": 1
+    },
+    "IT": {
+      "total": 1,
+      "nonEmpty": 0,
+      "blank": 1
+    },
+    "JP": {
+      "total": 1,
+      "nonEmpty": 0,
+      "blank": 1
+    },
+    "KR": {
+      "total": 1,
+      "nonEmpty": 0,
+      "blank": 1
+    },
+    "MX": {
+      "total": 1,
+      "nonEmpty": 0,
+      "blank": 1
+    },
+    "RU": {
+      "total": 1,
+      "nonEmpty": 0,
+      "blank": 1
+    },
+    "TC": {
+      "total": 1,
+      "nonEmpty": 0,
+      "blank": 1
+    },
+    "TH": {
+      "total": 2,
+      "nonEmpty": 1,
+      "blank": 1
+    },
+    "VN": {
+      "total": 1,
+      "nonEmpty": 0,
+      "blank": 1
+    }
   }
 }
