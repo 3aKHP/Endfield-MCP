@@ -334,21 +334,25 @@ describe("generation store", () => {
     expect((await store.resolve()).info?.tag).toBe(FIXTURE_TAG);
   });
 
-  test("a write error names the state instead of a bare errno", async () => {
-    const { dir } = sandbox();
-    const pkg = copyFixture(join(dir, "a"));
-    // A destination that cannot be written makes the pipeline fail with a
-    // bare errno (EACCES here, EFBIG on a full disk); the message must say
-    // what to do instead.
-    mkdirSync(join(dir, "ro"), { mode: 0o500 });
-    try {
-      await expect(
-        install(pkg, join(dir, "ro", "endfield.sqlite")),
-      ).rejects.toThrow(/写入临时文件失败/);
-    } finally {
-      chmodSync(join(dir, "ro"), 0o700);
-    }
-  });
+  // Needs a directory that refuses writes; Windows ignores the mode bits.
+  test.skipIf(process.platform === "win32")(
+    "a write error names the state instead of a bare errno",
+    async () => {
+      const { dir } = sandbox();
+      const pkg = copyFixture(join(dir, "a"));
+      // A destination that cannot be written makes the pipeline fail with a
+      // bare errno (EACCES here, EFBIG on a full disk); the message must say
+      // what to do instead.
+      mkdirSync(join(dir, "ro"), { mode: 0o500 });
+      try {
+        await expect(
+          install(pkg, join(dir, "ro", "endfield.sqlite")),
+        ).rejects.toThrow(/写入临时文件失败/);
+      } finally {
+        chmodSync(join(dir, "ro"), 0o700);
+      }
+    },
+  );
 
   test("a package whose library lost a contract index is refused", async () => {
     const { dir, home, store } = sandbox();
