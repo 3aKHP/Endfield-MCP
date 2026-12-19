@@ -78,7 +78,7 @@ function characters(query?: string): Row[] {
   return listCharacters()
     .map((c) => ({
       ...c,
-      open: { tool: "ef_character", arguments: { name: c.id } },
+      open: { tool: "ef_character", arguments: { name: c.id, section: "basic" } },
     }))
     .filter(
       (c) =>
@@ -215,12 +215,10 @@ export function catalog(
 ): CatalogResult {
   if (p.parent !== undefined && !HIERARCHICAL.includes(p.scope))
     throw Error("只有 lore 和 wiki 支持 parent");
-  if (
-    (p.parent !== undefined || p.query !== undefined) &&
-    !p.parent &&
-    !p.query
-  )
-    throw Error("parent 和 query 不能为空");
+  if (p.parent !== undefined && !p.parent.trim())
+    throw Error("parent 不能为空");
+  if (p.query !== undefined && !p.query.trim())
+    throw Error("query 不能为空");
   const reader = access.get();
   let rows: Row[];
   let level: string | undefined;

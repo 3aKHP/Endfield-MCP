@@ -53,16 +53,20 @@ function search(request: RegexRequest): RegexReply {
     }
     sql += " order by k";
     const rows: Array<{ k: string; body: string }> = [];
-    const wanted = request.skip + request.take;
+    let matched = 0;
     let scanned = 0;
     // Key order makes the scan deterministic, so pages never repeat or skip.
+    // Skip matches before the requested offset inside the worker so large
+    // offsets never accumulate or clone unused matches across IPC.
     for (const row of db
       .query<{ k: string; body: string }, string[]>(sql)
       .iterate(...params)) {
       scanned++;
       if (!pattern.test(row.body)) continue;
+      matched++;
+      if (matched <= request.skip) continue;
       rows.push({ k: row.k, body: row.body });
-      if (rows.length >= wanted) break;
+      if (rows.length >= request.take) break;
     }
     return { type: "done", rows, scanned };
   } finally {

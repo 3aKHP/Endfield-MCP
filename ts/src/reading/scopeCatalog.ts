@@ -56,7 +56,7 @@ const VERIFIED_INVITATIONS: Array<{ character: string; mission: string }> = [
 /** Whether the reader's words name the main scope: `1.1`, `1.1 主线`, `1.1版本主线`. */
 export function namesMainScope(keyword: string, id: string): boolean {
   const query = keyword.trim();
-  const escaped = id.replace(".", "\\.");
+  const escaped = id.replaceAll(".", "\\.");
   return (
     query === id ||
     (new RegExp(`(?:^|[^\\d.])${escaped}(?![\\d.])`).test(query) &&

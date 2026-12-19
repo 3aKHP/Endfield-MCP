@@ -1,7 +1,8 @@
 /**
- * Languages the text snapshot carries. A snapshot that passes installation
- * has text in every one of them (contract §9); individual keys may still
- * lack a translation in some languages.
+ * Language codes exposed by consumer queries (a consumer capability set; the
+ * package contract does not hardcode this list, and installation validates
+ * every locale declared in the snapshot's coverage file). Individual keys may
+ * still lack a translation in some languages.
  */
 
 export const LANGUAGES = [

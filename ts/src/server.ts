@@ -143,15 +143,39 @@ async function main(): Promise<void> {
     return server;
   };
 
+  let stopTransport: (() => Promise<void>) | null = null;
+  let shuttingDown = false;
+  const shutdown = (signal: NodeJS.Signals) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    void (async () => {
+      try {
+        await stopTransport?.();
+      } catch {
+        // best effort on signal
+      }
+      access.close();
+      await runtime.release?.().catch(() => undefined);
+      log("INFO", `收到 ${signal}，已释放文本快照租约并退出`);
+      process.exit(0);
+    })();
+  };
+  process.once("SIGTERM", () => shutdown("SIGTERM"));
+  process.once("SIGINT", () => shutdown("SIGINT"));
+
   if (cfg.transport === "http") {
     // Nothing listens before the snapshot is bound (or its absence is known).
-    await runHttp(factory, {
+    stopTransport = await runHttp(factory, {
       port: cfg.httpPort,
       host: cfg.httpHost,
       health: () => healthOf(access),
     });
   } else {
-    await runStdio(factory());
+    const stdioServer = factory();
+    stopTransport = async () => {
+      await stdioServer.close();
+    };
+    await runStdio(stdioServer);
   }
 }
 

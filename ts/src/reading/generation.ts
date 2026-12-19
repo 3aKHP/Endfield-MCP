@@ -27,7 +27,7 @@ import {
 } from "node:fs/promises";
 import { join } from "node:path";
 import { Database } from "bun:sqlite";
-import { processAlive } from "../utils/process.js";
+import { processAlive, processStartTime } from "../utils/process.js";
 import {
   READING_FILES,
   READING_TABLES,
@@ -186,11 +186,23 @@ export async function hasLiveLease(dir: string): Promise<boolean> {
   const names = await readdir(dir).catch(() => [] as string[]);
   for (const path of leasePaths(dir, names)) {
     try {
-      if (Date.now() - (await stat(path)).mtimeMs < LEASE_GRACE_MS) return true;
       const owner = JSON.parse(await readFile(path, "utf8")) as {
         pid?: unknown;
+        startTime?: unknown;
       };
-      if (typeof owner.pid === "number" && processAlive(owner.pid)) return true;
+      if (typeof owner.pid === "number" && processAlive(owner.pid)) {
+        if (typeof owner.startTime === "string") {
+          const currentStart = processStartTime(owner.pid);
+          if (currentStart !== null && currentStart !== owner.startTime) {
+            // Same PID now belongs to a newer process (e.g. PID 1 after container
+            // restart): the original lease holder is definitely gone.
+            await unlink(path).catch(() => undefined);
+            continue;
+          }
+        }
+        return true;
+      }
+      if (Date.now() - (await stat(path)).mtimeMs < LEASE_GRACE_MS) return true;
     } catch {
       // unreadable or dead owner: keep checking the other leases
     }
@@ -204,20 +216,34 @@ export async function hasLiveLease(dir: string): Promise<boolean> {
  */
 export async function acquireLease(dir: string): Promise<() => Promise<void>> {
   const path = join(dir, `lease-${process.pid}-${randomUUID()}`);
-  await writeFile(path, JSON.stringify({ pid: process.pid, at: Date.now() }));
+  await writeFile(
+    path,
+    JSON.stringify({
+      pid: process.pid,
+      at: Date.now(),
+      startTime: processStartTime(process.pid),
+    }),
+  );
+  let released = false;
+  const onExit = () => {
+    if (released) return;
+    released = true;
+    try {
+      unlinkSync(path);
+    } catch {
+      // best effort at exit
+    }
+  };
   const release = async (): Promise<void> => {
+    if (released) return;
+    released = true;
+    process.off("exit", onExit);
     await withFsRetry(() => unlink(path)).catch(
       (err: NodeJS.ErrnoException) => {
         if (err.code !== "ENOENT") throw err;
       },
     );
   };
-  process.once("exit", () => {
-    try {
-      unlinkSync(path);
-    } catch {
-      // best effort at exit
-    }
-  });
+  process.once("exit", onExit);
   return release;
 }

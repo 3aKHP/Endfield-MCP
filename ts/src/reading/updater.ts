@@ -34,6 +34,7 @@ import {
   tagForManifest,
   type ReadingTag,
 } from "./discovery.js";
+import { DISK_ERRNOS, packageDiskBytes } from "./install.js";
 import type { GenerationInfo } from "./generation.js";
 import type { GenerationStore, StagingArea } from "./store.js";
 
@@ -143,16 +144,6 @@ async function fetchManifest(
   return { manifest, bytes };
 }
 
-/** Errnos that mean the local disk refused a write, not the network. */
-const DISK_ERRNOS = new Set([
-  "ENOSPC",
-  "EFBIG",
-  "EDQUOT",
-  "EACCES",
-  "EPERM",
-  "EIO",
-]);
-
 /**
  * Readable transfer failures: a raw fetch or filesystem error says nothing
  * about what to do next, and since the store is only ever changed after
@@ -182,6 +173,8 @@ async function downloadPackage(
   const transfer = { fetcher: options.fetcher, signal: options.signal };
   try {
     const { manifest, bytes } = await fetchManifest(sources, transfer);
+    // Check free space before downloading the large gzip archive.
+    await staging.requireSpace(packageDiskBytes(manifest));
     const file = (name: string) => join(staging.packageDir, name);
     await writeFile(file(READING_FILES.manifest), bytes);
     await downloadAsset(sources.coverage, file(READING_FILES.coverage), {
@@ -203,6 +196,7 @@ export function discover(options: UpdaterOptions): Promise<Release[]> {
   return listReleases(options.repo, {
     token: options.token,
     fetcher: options.fetcher,
+    signal: options.signal,
   });
 }
 

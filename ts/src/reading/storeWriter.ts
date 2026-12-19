@@ -30,7 +30,12 @@ import {
   writeMeta,
   type GenerationInfo,
 } from "./generation.js";
-import { install, packageDiskBytes, readManifest } from "./install.js";
+import {
+  expandedDiskBytes,
+  install,
+  packageDiskBytes,
+  readManifest,
+} from "./install.js";
 import { withLock } from "./lock.js";
 import {
   ensureLayout,
@@ -55,6 +60,8 @@ export interface StagingArea {
   packageDir: string;
   /** Where the installer must find the extracted database. */
   databasePath: string;
+  /** Verify free space on the store volume before writing large files. */
+  requireSpace: (bytes: number) => Promise<void>;
 }
 
 /** Fill a staging area and return the directory holding the package to install. */
@@ -120,11 +127,18 @@ export async function installCandidate(
         root,
         packageDir,
         databasePath: join(root, READING_FILES.database),
+        requireSpace: (bytes) => requireSpace(home, bytes, options),
       };
       try {
         const source = await prepare(staging);
         const manifest = await readManifest(source);
-        await requireSpace(home, packageDiskBytes(manifest), options);
+        // When the gzip archive was already downloaded into staging on this
+        // volume, only the extracted database + headroom still needs space.
+        const needed =
+          source === staging.packageDir
+            ? expandedDiskBytes(manifest)
+            : packageDiskBytes(manifest);
+        await requireSpace(home, needed, options);
         await install(source, staging.databasePath);
         return await promote(paths, staging, source, manifest);
       } finally {
@@ -147,6 +161,7 @@ async function promote(
 ): Promise<InstallOutcome> {
   const dir = generationPath(paths, manifest.snapshot);
   let aside: string | null = null;
+  let repairNeeded = false;
   const existing = await readGeneration(dir);
   if (existing) {
     // A readable identity is not a usable generation: when the stored body
@@ -157,41 +172,64 @@ async function promote(
     try {
       await verifyGeneration(existing);
     } catch (err) {
+      repairNeeded = true;
       const reason = err instanceof Error ? err.message : String(err);
       log(
         "WARN",
         `已安装的文本快照代际 ${existing.tag} 校验失败（${reason}），正在用本次校验通过的安装替换`,
       );
+    }
+  }
+  let info = repairNeeded ? null : existing;
+  if (!info) {
+    // Assemble the complete generation directory inside staging first, then
+    // rename atomically into `generations/<snapshot>` so lock-free readers
+    // never observe a half-populated directory.
+    const readyDir = join(staging.root, `ready-${randomUUID()}`);
+    await mkdir(readyDir, { recursive: true });
+    await withFsRetry(
+      () => rename(staging.databasePath, join(readyDir, READING_FILES.database)),
+      { budgetMs: FS_RETRY_LARGE_MS },
+    );
+    await copyFile(
+      join(source, READING_FILES.manifest),
+      join(readyDir, READING_FILES.manifest),
+    );
+    await copyFile(
+      join(source, READING_FILES.coverage),
+      join(readyDir, READING_FILES.coverage),
+    );
+    await writeMeta(readyDir, { installedAt: Date.now(), retiredAt: null });
+
+    if (repairNeeded && existing) {
       // The aside lives in staging, outside `generations/`: a leftover that
       // the next install wipes cannot list as a generation there.
       aside = join(paths.staging, `replaced-${randomUUID()}`);
       try {
-        await rename(dir, aside);
+        await withFsRetry(() => rename(dir, aside!), {
+          budgetMs: FS_RETRY_LARGE_MS,
+        });
       } catch (renameErr) {
         throw Error(
           `损坏的文本快照代际 ${existing.tag} 无法被替换（${renameErr instanceof Error ? renameErr.message : String(renameErr)}）。可能有进程（如正在运行的服务）仍打开该文件，请停止服务后重新运行安装`,
         );
       }
+    } else {
+      // An interrupted install may have left a directory without its files.
+      await withFsRetry(() => rm(dir, { recursive: true, force: true }));
     }
-  }
-  let info = aside === null ? existing : null;
-  if (!info) {
-    // An interrupted install may have left a directory without its files.
-    await withFsRetry(() => rm(dir, { recursive: true, force: true }));
-    await mkdir(dir, { recursive: true });
-    await withFsRetry(
-      () => rename(staging.databasePath, join(dir, READING_FILES.database)),
-      { budgetMs: FS_RETRY_LARGE_MS },
-    );
-    await copyFile(
-      join(source, READING_FILES.manifest),
-      join(dir, READING_FILES.manifest),
-    );
-    await copyFile(
-      join(source, READING_FILES.coverage),
-      join(dir, READING_FILES.coverage),
-    );
-    await writeMeta(dir, { installedAt: Date.now(), retiredAt: null });
+    try {
+      await withFsRetry(() => rename(readyDir, dir), {
+        budgetMs: FS_RETRY_LARGE_MS,
+      });
+    } catch (promoteErr) {
+      if (aside !== null) {
+        await withFsRetry(() => rename(aside!, dir), {
+          budgetMs: FS_RETRY_LARGE_MS,
+        }).catch(() => undefined);
+      }
+      throw promoteErr;
+    }
     info = await readGeneration(dir);
     if (!info) throw Error("安装后的代际目录无法读取");
   }

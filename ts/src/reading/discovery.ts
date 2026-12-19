@@ -24,13 +24,15 @@ export function readingTag(res: string, revision: number): string {
   return `reading-${res.replace(/[^A-Za-z0-9._-]/g, "_")}-r${revision}`;
 }
 
-/** Parse a release tag; `null` for anything that is not a published generation. */
+/** Parse a canonical release tag; `null` for anything that is not a published generation. */
 export function parseReadingTag(tag: string): ReadingTag | null {
   const m = TAG.exec(tag);
-  if (!m?.[1]) return null;
+  if (!m?.[1] || !m[2]) return null;
   const revision = Number(m[2]);
-  if (!Number.isSafeInteger(revision) || revision < 1) return null;
-  return { res: m[1], revision };
+  if (!Number.isSafeInteger(revision) || revision < 1 || String(revision) !== m[2]) {
+    return null;
+  }
+  return readingTag(m[1], revision) === tag ? { res: m[1], revision } : null;
 }
 
 /**

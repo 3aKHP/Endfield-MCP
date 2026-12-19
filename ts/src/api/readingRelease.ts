@@ -38,6 +38,8 @@ export interface ReleaseClientOptions {
   maxPages?: number;
   /** Per-request timeout for metadata requests. */
   timeoutMs?: number;
+  /** Caller-supplied abort signal, combined with the per-page timeout. */
+  signal?: AbortSignal;
 }
 
 export interface DownloadOptions {
@@ -123,10 +125,16 @@ export async function listReleases(
   const releases: Release[] = [];
   for (let page = 1; ; page++) {
     const url = `${origin}/repos/${repo}/releases?per_page=${PAGE_SIZE}&page=${page}`;
+    const pageTimeout = AbortSignal.timeout(
+      options.timeoutMs ?? METADATA_TIMEOUT_MS,
+    );
+    const signal = options.signal
+      ? AbortSignal.any([pageTimeout, options.signal])
+      : pageTimeout;
     const response = await fetcher(url, {
       headers,
       redirect: "manual",
-      signal: AbortSignal.timeout(options.timeoutMs ?? METADATA_TIMEOUT_MS),
+      signal,
     });
     if (REDIRECTS.has(response.status)) {
       await response.body?.cancel();

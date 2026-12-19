@@ -164,9 +164,9 @@ export function characterSection(
     offset: number;
   },
 ): CharacterResult {
+  const reader = access.get();
   const info = getCharacterInfo(p.name, p.lang);
   if (!info) throw Error("未找到干员，请用 ef_catalog 的 character 范围查询");
-  const reader = access.get();
   if (p.section === "basic") return basic(reader, info.id, p.lang);
   if (p.section === "stories")
     return stories(reader, info.id, p.lang, p.offset);

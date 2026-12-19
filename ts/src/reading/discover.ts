@@ -96,8 +96,10 @@ export function discover(ctx: ReaderContext, keyword: string): Discovered[] {
   // step where that character and the invitation wording appear together.
   const actors = archiveActors(ctx).filter((actor) => query.includes(actor));
   const found: Discovered[] = [];
+  const seenIds = new Set<string>();
   for (const actor of actors) {
     for (const hit of ctx.findMissions(actor)) {
+      if (seenIds.has(hit.id)) continue;
       const mission = ctx.mission(hit.id);
       const step = [...mission.primary, ...mission.extra].find((q) =>
         [
@@ -106,6 +108,7 @@ export function discover(ctx: ReaderContext, keyword: string): Discovered[] {
         ].some((v) => v?.includes(actor) && INVITATION_WORDING.test(v)),
       );
       if (!step) continue;
+      seenIds.add(hit.id);
       found.push({
         kind: "invitation",
         id: hit.id,
@@ -154,11 +157,16 @@ export function resolveStory(
   if (kind === "invitation") {
     if (!character)
       return { ...RESOLVED, message: "未找到干员，请用 ef_catalog 查询" };
+    const scopes = invitationScopes(ctx, character);
+    const verified = scopes
+      .filter((e) => e.status === "verified")
+      .flatMap((e) => e.missions);
+    if (verified.length) return { ...RESOLVED, scopes: [...new Set(verified)] };
     const found = discover(ctx, `${character.name}的邀约`);
     if (found.length) return { ...RESOLVED, scopes: found.map((d) => d.id) };
     return {
       scopes: [],
-      candidates: invitationScopes(ctx, character),
+      candidates: scopes,
       message: `没有找到说明里写有「${character.name}邀请」的任务。下面是与该角色相关的任务。`,
     };
   }

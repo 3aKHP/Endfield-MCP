@@ -116,10 +116,15 @@ async function wikiGet(
     headers: defaultHeaders(),
     signal: AbortSignal.timeout(15_000),
   });
-  if (!res.ok) throw new Error(`Endfield wiki API error: HTTP ${res.status}`);
+  if (!res.ok) {
+    await res.body?.cancel().catch(() => undefined);
+    throw new Error(`Endfield wiki API error: HTTP ${res.status}`);
+  }
   const type = res.headers.get("content-type");
-  if (type && !type.toLowerCase().includes("json"))
+  if (type && !type.toLowerCase().includes("json")) {
+    await res.body?.cancel().catch(() => undefined);
     throw new Error(PAGE_NOT_DATA);
+  }
   try {
     return await res.json();
   } catch {
@@ -245,7 +250,7 @@ export async function searchWiki(
   if (data.error) {
     if (data.error.code === "search-title-disabled") {
       throw new Error(
-        "endfield.wiki.gg 禁用了标题搜索（srwhat=title）。请改用默认的全文搜索模式（search_mode=\"text\" 或不传该参数）。",
+        "endfield.wiki.gg 禁用了标题搜索（srwhat=title）。请改用默认的全文搜索模式（mode=\"text\" 或不传该参数）。",
       );
     }
     throw new Error(
