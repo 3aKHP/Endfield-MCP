@@ -22,9 +22,10 @@
  */
 
 import assert from "node:assert/strict";
-import { accessSync, constants, mkdtempSync, rmSync } from "node:fs";
+import { accessSync, constants, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { removeScratch } from "../src/reading/fsRetry.js";
 import { FIRST_RELEASE } from "../src/reading/anchor.js";
 import { GenerationStore } from "../src/reading/store.js";
 import { update } from "../src/reading/updater.js";
@@ -167,7 +168,7 @@ async function main(): Promise<void> {
       `stdio smoke through ${entry}: ${result.smoke.output.split("\n").at(-1)}`,
     );
   } finally {
-    rmSync(home, { recursive: true, force: true });
+    await removeScratch(home);
   }
 }
 

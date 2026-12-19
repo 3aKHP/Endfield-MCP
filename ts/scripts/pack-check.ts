@@ -36,11 +36,11 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
-  rmSync,
   statSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
+import { removeScratch } from "../src/reading/fsRetry.js";
 
 const pkgDir = join(import.meta.dir, "..");
 const fixtureDir = join(pkgDir, "tests", "fixtures", "reading");
@@ -119,7 +119,7 @@ async function runStrict(
 
 // --- 1. build from an empty dist/ ------------------------------------------
 
-rmSync(join(pkgDir, "dist"), { recursive: true, force: true });
+await removeScratch(join(pkgDir, "dist"));
 await runStrict("build", ["bun", "run", "scripts/build.ts"], { cwd: pkgDir });
 
 const builtEntry = join(pkgDir, "dist", "server.js");
@@ -390,5 +390,5 @@ try {
   console.log(`tarball ${tarballs[0]} ${bytes} bytes sha256 ${sha256}`);
   console.log(`installed endfield-mcp ${installedVersion}`);
 } finally {
-  rmSync(workDir, { recursive: true, force: true });
+  await removeScratch(workDir);
 }

@@ -33,9 +33,10 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
+import { removeScratch } from "../src/reading/fsRetry.js";
 import { GenerationStore, localPackage } from "../src/reading/store.js";
 import { READING_FILES } from "../src/reading/contract.js";
 import { buildPackage } from "../tests/reading/helpers.js";
@@ -1109,7 +1110,7 @@ async function main(): Promise<void> {
     process.exitCode = 1;
   } finally {
     await client.close().catch(() => undefined);
-    rmSync(work, { recursive: true, force: true });
+    await removeScratch(work);
   }
 }
 

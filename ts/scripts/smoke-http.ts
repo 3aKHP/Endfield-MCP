@@ -14,9 +14,10 @@
  */
 
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { removeScratch } from "../src/reading/fsRetry.js";
 import { anchorReady } from "../src/reading/anchor.js";
 
 const entry =
@@ -223,7 +224,7 @@ async function withoutSnapshot(): Promise<void> {
     console.log("HTTP ok: no snapshot reports 503 and still lists the tools");
   } finally {
     await server.stop();
-    rmSync(home, { recursive: true, force: true });
+    await removeScratch(home);
   }
 }
 

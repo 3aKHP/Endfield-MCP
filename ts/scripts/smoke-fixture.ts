@@ -21,11 +21,12 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import assert from "node:assert/strict";
-import { accessSync, constants, mkdtempSync, rmSync } from "node:fs";
+import { accessSync, constants, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildPackage } from "../tests/reading/helpers.js";
 import { synthetic } from "../tests/reading/synthetic.js";
+import { removeScratch } from "../src/reading/fsRetry.js";
 
 const pkgDir = join(import.meta.dir, "..");
 const entry = process.env.EF_BIN ?? join(pkgDir, "dist", "server.js");
@@ -484,5 +485,5 @@ try {
   console.log(`fixture OK, ${checks} shaped answers through ${entry}`);
 } finally {
   await client.close();
-  rmSync(work, { recursive: true, force: true });
+  await removeScratch(work);
 }

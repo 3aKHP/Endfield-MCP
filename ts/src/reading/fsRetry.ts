@@ -12,12 +12,27 @@
  * permission problem is never masked.
  */
 
+import { rm } from "node:fs/promises";
+
 /** Total time a Windows retry may spend before the original error surfaces. */
 export const FS_RETRY_BUDGET_MS = 10_000;
 /** First backoff step; each further attempt waits twice as long. */
 export const FS_RETRY_DELAY_MS = 50;
 
 const LOCKED_CODES = new Set(["EBUSY", "EPERM", "ENOTEMPTY"]);
+
+/**
+ * Remove the scratch path a script created. On Windows a path that stays
+ * locked is left behind rather than failing a run that succeeded; on other
+ * platforms the error propagates.
+ */
+export async function removeScratch(path: string): Promise<void> {
+  await withFsRetry(() => rm(path, { recursive: true, force: true })).catch(
+    (err: unknown) => {
+      if (process.platform !== "win32") throw err;
+    },
+  );
+}
 
 export interface FsRetryOptions {
   /** Overrides the Windows-only switch; tests inject it. */
