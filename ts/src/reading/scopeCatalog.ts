@@ -56,7 +56,7 @@ const VERIFIED_INVITATIONS: Array<{ character: string; mission: string }> = [
 /** Whether the reader's words name the main scope: `1.1`, `1.1 主线`, `1.1版本主线`. */
 export function namesMainScope(keyword: string, id: string): boolean {
   const query = keyword.trim();
-  const escaped = id.replace(".", "\\.");
+  const escaped = id.replaceAll(".", "\\.");
   return (
     query === id ||
     (new RegExp(`(?:^|[^\\d.])${escaped}(?![\\d.])`).test(query) &&
@@ -184,6 +184,21 @@ function checkInvitation(
       ok: !!second?.desc?.includes(`${character}邀请`),
     },
   ];
+}
+
+/** Fast lookup of verified invitation missions for `who` without scanning all missions. */
+export function verifiedInvitationMissions(
+  ctx: ReaderContext,
+  who: { id: string; name: string },
+): string[] {
+  const missions: string[] = [];
+  for (const v of VERIFIED_INVITATIONS) {
+    if (v.character !== who.name) continue;
+    if (checkInvitation(ctx, v.character, v.mission).every((c) => c.ok)) {
+      missions.push(v.mission);
+    }
+  }
+  return missions;
 }
 
 /**

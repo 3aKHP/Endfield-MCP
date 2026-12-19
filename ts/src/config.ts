@@ -138,13 +138,37 @@ function nonNegativeNumber(raw: string, label: string): number {
   return value;
 }
 
+const CANONICAL_PIN_RE = /^reading-([A-Za-z0-9._-]+)-r([1-9]\d*)$/;
+
+function validStoryPin(pin: string): boolean {
+  const m = CANONICAL_PIN_RE.exec(pin);
+  if (!m?.[1] || !m[2]) return false;
+  const revision = Number(m[2]);
+  if (!Number.isSafeInteger(revision) || revision < 1) return false;
+  const ranks = m[1].match(/\d+/g);
+  return Boolean(ranks && ranks.every((d) => Number.isSafeInteger(Number(d))));
+}
+
+function parseHttpPort(raw: string | undefined): number {
+  if (raw === undefined || raw.trim() === "") return 3000;
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    throw Error(`PORT 必须是 0–65535 的整数，收到：${raw}`);
+  }
+  const value = Number(trimmed);
+  if (!Number.isInteger(value) || value < 0 || value > 65535) {
+    throw Error(`PORT 必须是 0–65535 的整数，收到：${raw}`);
+  }
+  return value;
+}
+
 export function loadStoryConfig(
   env: Record<string, string | undefined> = process.env,
 ): StoryConfig {
   const explicitDatabase = env["EF_STORY_DB"]?.trim();
   const pin = env["EF_STORY_PIN"]?.trim();
-  if (pin && !/^reading-.+-r[1-9]\d*$/.test(pin)) {
-    throw Error("EF_STORY_PIN 必须是 reading-<资源版本>-r<修订> 形式的标签");
+  if (pin && !validStoryPin(pin)) {
+    throw Error("EF_STORY_PIN 必须是合法的 reading-<资源版本>-r<修订> 标签");
   }
   return {
     explicitDatabase: explicitDatabase ? resolve(explicitDatabase) : null,
@@ -186,13 +210,25 @@ export interface Config {
   story: StoryConfig;
 }
 
+function parseHttpPortOptional(raw: string | undefined): number {
+  try {
+    return parseHttpPort(raw);
+  } catch {
+    return 3000;
+  }
+}
+
 export function loadConfig(): Config {
+  const transport = resolveTransport();
   return {
     wikiEndpoint: process.env["EF_WIKI_ENDPOINT"] ?? DEFAULT_WIKI_ENDPOINT,
     wikiReferer: process.env["EF_WIKI_REFERER"] ?? DEFAULT_WIKI_REFERER,
     wikiUserAgent: process.env["EF_WIKI_UA"] ?? DEFAULT_WIKI_UA,
-    transport: resolveTransport(),
-    httpPort: Number(process.env["PORT"] ?? 3000),
+    transport,
+    httpPort:
+      transport === "http"
+        ? parseHttpPort(process.env["PORT"])
+        : parseHttpPortOptional(process.env["PORT"]),
     httpHost: process.env["HOST"] ?? "0.0.0.0",
     story: loadStoryConfig(),
   };

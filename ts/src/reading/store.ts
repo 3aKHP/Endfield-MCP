@@ -33,6 +33,7 @@ import {
 import {
   installCandidate,
   pruneGenerations,
+  type InstallCandidateOptions,
   type InstallOutcome,
   type PreparePackage,
   type WriterOptions,
@@ -176,29 +177,32 @@ export class GenerationStore {
    * staging area and returns the package directory; nothing changes for
    * readers unless verification succeeds.
    */
-  async install(prepare: PreparePackage): Promise<InstallOutcome> {
-    return installCandidate(this.home, prepare, this.options);
+  async install(
+    prepare: PreparePackage,
+    options?: InstallCandidateOptions,
+  ): Promise<InstallOutcome> {
+    return installCandidate(this.home, prepare, { ...this.options, ...options });
   }
 
   /**
    * Drop generations that are neither current, previous, in `keep` nor being
    * read, once they have been out of use for a day.
    */
-  async prune(keep: readonly string[] = []): Promise<string[]> {
-    return pruneGenerations(this.home, keep, this.options);
+  async prune(
+    keep: readonly string[] = [],
+    keepTags: readonly string[] = [],
+  ): Promise<string[]> {
+    return pruneGenerations(this.home, keep, { ...this.options, keepTags });
   }
 
   /**
    * Prune with the generation an `EF_STORY_PIN` tag kept as well; `null`
-   * keeps nothing beyond the pointers and the live leases.
+   * keeps nothing beyond the pointers and the live leases. Pin resolution
+   * happens inside the writer lock so transient read errors never drop a
+   * pinned generation.
    */
   async pruneForPin(pin: string | null): Promise<string[]> {
-    const keep = pin
-      ? (await this.list())
-          .filter((g) => g.tag === pin)
-          .map((g) => g.snapshot)
-      : [];
-    return this.prune(keep);
+    return this.prune([], pin ? [pin] : []);
   }
 
   /** Full structural verification of one installed generation. */

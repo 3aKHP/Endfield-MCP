@@ -139,7 +139,18 @@ async function upgrade(io: CliIo, run: Run): Promise<number> {
     return 1;
   }
   const runtime = await startReading(config, { background: false, ...run });
-  if (runtime.state !== "ready") return 1;
+  if (runtime.state !== "ready") {
+    emit(io, {
+      state: runtime.state,
+      mode: runtime.mode,
+      snapshot: runtime.snapshot,
+      tag: runtime.tag,
+      reason: runtime.reason,
+      retry: runtime.retry,
+    });
+    if (runtime.reason) io.stderr(runtime.reason);
+    return 1;
+  }
   const result = await update(runtime.store!, {
     repo: FIRST_RELEASE.repo,
     token: config.githubToken,

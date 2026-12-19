@@ -27,7 +27,11 @@ import {
 } from "node:fs/promises";
 import { join } from "node:path";
 import { Database } from "bun:sqlite";
-import { processAlive } from "../utils/process.js";
+import {
+  processAlive,
+  processNamespaceContext,
+  processStartTime,
+} from "../utils/process.js";
 import {
   READING_FILES,
   READING_TABLES,
@@ -118,27 +122,96 @@ export function inspectDatabase(path: string): {
   }
 }
 
+export type GenerationInspection =
+  | { status: "ok"; info: GenerationInfo }
+  | { status: "incomplete"; reason: string }
+  | { status: "unreadable"; reason: string; transient: boolean };
+
+const TRANSIENT_FS_ERRNOS = new Set([
+  "EBUSY",
+  "EACCES",
+  "EPERM",
+  "EIO",
+  "EMFILE",
+  "ENFILE",
+  "EAGAIN",
+]);
+
+export function isTransientFsError(err: unknown): boolean {
+  const code = (err as NodeJS.ErrnoException | null)?.code;
+  return typeof code === "string" && TRANSIENT_FS_ERRNOS.has(code);
+}
+
+/**
+ * Inspect `dir`, distinguishing a complete generation from an abandoned
+ * incomplete remnant (missing database or missing manifest) and from a
+ * present generation that failed validation or hit a transient read error.
+ */
+export async function inspectGenerationDir(
+  dir: string,
+): Promise<GenerationInspection> {
+  const databasePath = join(dir, READING_FILES.database);
+  const manifestPath = join(dir, READING_FILES.manifest);
+  let hasDb = false;
+  try {
+    hasDb = (await stat(databasePath)).isFile();
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {
+      return {
+        status: "unreadable",
+        reason: err instanceof Error ? err.message : String(err),
+        transient: isTransientFsError(err),
+      };
+    }
+  }
+  let hasManifest = false;
+  try {
+    hasManifest = (await stat(manifestPath)).isFile();
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {
+      return {
+        status: "unreadable",
+        reason: err instanceof Error ? err.message : String(err),
+        transient: isTransientFsError(err),
+      };
+    }
+  }
+  if (!hasDb || !hasManifest) {
+    return {
+      status: "incomplete",
+      reason: !hasDb ? "缺少数据库文件" : "缺少清单文件",
+    };
+  }
+  try {
+    const manifest = await readManifest(dir);
+    const meta = await readMeta(dir);
+    return {
+      status: "ok",
+      info: {
+        snapshot: manifest.snapshot,
+        tag: tagForManifest(manifest),
+        dir,
+        databasePath,
+        installedAt: meta.installedAt,
+        retiredAt: meta.retiredAt,
+        manifest,
+      },
+    };
+  } catch (err) {
+    return {
+      status: "unreadable",
+      reason: err instanceof Error ? err.message : String(err),
+      transient: isTransientFsError(err),
+    };
+  }
+}
+
 /** The generation stored in `dir`, or `null` when `dir` is not one. */
 export async function readGeneration(
   dir: string,
 ): Promise<GenerationInfo | null> {
-  try {
-    const manifest = await readManifest(dir);
-    const databasePath = join(dir, READING_FILES.database);
-    if (!(await stat(databasePath)).isFile()) return null;
-    const meta = await readMeta(dir);
-    return {
-      snapshot: manifest.snapshot,
-      tag: tagForManifest(manifest),
-      dir,
-      databasePath,
-      installedAt: meta.installedAt,
-      retiredAt: meta.retiredAt,
-      manifest,
-    };
-  } catch {
-    return null;
-  }
+  const inspected = await inspectGenerationDir(dir);
+  return inspected.status === "ok" ? inspected.info : null;
 }
 
 async function readMeta(
@@ -183,17 +256,70 @@ function leasePaths(dir: string, names: string[]): string[] {
 
 /** Whether a live or recent lease holds the generation directory. */
 export async function hasLiveLease(dir: string): Promise<boolean> {
-  const names = await readdir(dir).catch(() => [] as string[]);
+  let names: string[];
+  try {
+    names = await readdir(dir);
+  } catch (err) {
+    // Missing directory has no leases; any other read failure (e.g. EACCES/EBUSY)
+    // must conservatively preserve the generation.
+    return (err as NodeJS.ErrnoException)?.code !== "ENOENT";
+  }
+  const currentNs = processNamespaceContext();
   for (const path of leasePaths(dir, names)) {
+    let mtimeMs: number;
     try {
-      if (Date.now() - (await stat(path)).mtimeMs < LEASE_GRACE_MS) return true;
-      const owner = JSON.parse(await readFile(path, "utf8")) as {
-        pid?: unknown;
-      };
-      if (typeof owner.pid === "number" && processAlive(owner.pid)) return true;
-    } catch {
-      // unreadable or dead owner: keep checking the other leases
+      mtimeMs = (await stat(path)).mtimeMs;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === "ENOENT") continue;
+      return true;
     }
+    const recent = Date.now() - mtimeMs < LEASE_GRACE_MS;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(await readFile(path, "utf8"));
+    } catch (err) {
+      // Fresh empty/partial/contended leases keep their grace-period protection;
+      // transient OS read errors also preserve conservatively.
+      if (recent || isTransientFsError(err)) return true;
+      continue;
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      if (recent) return true;
+      continue;
+    }
+    const owner = parsed as {
+      pid?: unknown;
+      startTime?: unknown;
+      bootId?: unknown;
+      pidNs?: unknown;
+    };
+    const hasNs =
+      typeof owner.bootId === "string" || typeof owner.pidNs === "string";
+    const sameNs =
+      hasNs &&
+      currentNs !== null &&
+      owner.bootId === currentNs.bootId &&
+      owner.pidNs === currentNs.pidNs;
+    if (hasNs && !sameNs) {
+      // Lease belongs to a different boot or PID namespace (e.g. a sibling
+      // container sharing a snapshot volume). PIDs cannot be verified across
+      // namespaces, so retain conservatively until that process exits and
+      // removes its lease file.
+      return true;
+    }
+    if (typeof owner.pid === "number" && processAlive(owner.pid)) {
+      if (sameNs && typeof owner.startTime === "string") {
+        const currentStart = processStartTime(owner.pid);
+        if (currentStart !== null && currentStart !== owner.startTime) {
+          // Same boot and PID namespace, different process start time: the
+          // original lease holder is positively gone.
+          await unlink(path).catch(() => undefined);
+          continue;
+        }
+      }
+      return true;
+    }
+    if (recent) return true;
   }
   return false;
 }
@@ -203,21 +329,43 @@ export async function hasLiveLease(dir: string): Promise<boolean> {
  * function that releases the lease; it is also released on process exit.
  */
 export async function acquireLease(dir: string): Promise<() => Promise<void>> {
-  const path = join(dir, `lease-${process.pid}-${randomUUID()}`);
-  await writeFile(path, JSON.stringify({ pid: process.pid, at: Date.now() }));
+  const id = `${process.pid}-${randomUUID()}`;
+  const path = join(dir, `lease-${id}`);
+  const temp = join(dir, `.lease-${id}.tmp`);
+  const ns = processNamespaceContext();
+  const payload = JSON.stringify({
+    pid: process.pid,
+    at: Date.now(),
+    startTime: processStartTime(process.pid),
+    ...(ns ? { bootId: ns.bootId, pidNs: ns.pidNs } : {}),
+  });
+  try {
+    await writeFile(temp, payload);
+    await withFsRetry(() => rename(temp, path));
+  } catch (err) {
+    await unlink(temp).catch(() => undefined);
+    throw err;
+  }
+  let released = false;
+  const onExit = () => {
+    if (released) return;
+    try {
+      unlinkSync(path);
+      released = true;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === "ENOENT") released = true;
+    }
+  };
   const release = async (): Promise<void> => {
+    if (released) return;
     await withFsRetry(() => unlink(path)).catch(
       (err: NodeJS.ErrnoException) => {
         if (err.code !== "ENOENT") throw err;
       },
     );
+    released = true;
+    process.off("exit", onExit);
   };
-  process.once("exit", () => {
-    try {
-      unlinkSync(path);
-    } catch {
-      // best effort at exit
-    }
-  });
+  process.once("exit", onExit);
   return release;
 }

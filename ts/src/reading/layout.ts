@@ -75,7 +75,9 @@ export async function writePointer(
 export async function listGenerations(
   paths: StorePaths,
 ): Promise<GenerationInfo[]> {
-  const names = await readdir(paths.generations).catch(() => [] as string[]);
+  const names = (await readdir(paths.generations).catch(() => [] as string[])).filter(
+    (n) => !n.startsWith("."),
+  );
   const found = await Promise.all(
     names.map((n) => readGeneration(generationPath(paths, n))),
   );

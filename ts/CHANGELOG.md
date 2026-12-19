@@ -4,6 +4,16 @@ All notable changes to Endfield-MCP (TypeScript implementation) are recorded
 here. Format follows [Keep a Changelog](https://keepachangelog.com/),
 versioning follows [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- **Runtime query guards & tool openers.** Checks snapshot availability before reading character metadata in `ef_character` (returns graceful `UnavailableError`), adds required `section: "basic"` to `ef_catalog(scope="character")` openers, preserves `lang` on `ef_document(kind="text")` continuations, rejects blank `parent`/`query` arguments and non-zero offsets on empty scenes, deduplicates invitation actor discovery hits, prioritizes verified invitation scopes, and fixes the stale `search_mode` hint in `endfieldWiki`.
+- **Lease lifecycle & atomic generation promotion.** Records Linux `/proc/<pid>/stat` start time on generation leases to prevent recycled PIDs (e.g. PID 1 after container restart) from blocking retired generation cleanup, releases leases gracefully on `SIGTERM`/`SIGINT`, stages complete generation directories before atomic rename into `generations/`, retries repair renames on Windows locks, checks disk space prior to downloading gzip archives, and separates corrupt gzip errors (`Z_*`) from disk-full diagnostics.
+- **Contract, config, and worker hardening.** Enforces canonical `reading-<res>-r<N>` syntax in `parseReadingTag` and `EF_STORY_PIN`, validates `PORT` range, aligns manifest/coverage validation (`inputs.indexes`, `producer.commit`, `coverage.levels`), forwards `AbortSignal` into release discovery, skips regex offsets inside the worker thread, and reports unavailability reasons on `story update`.
+- **Cross-generation acceptance gate completeness (`accept:reading`).** Records all forked dialogue and chat scenes deterministically without early truncation, walks full `ef_timeline` pages and records full `.total` counts for timeline/character sections, requires `baselineDatabaseSha256` on `efdp-reading-approval/1` waivers, and emits `strictBaseline`, `baselineDatabaseSha256`, `baselineSha256`, and `approvalSha256` cryptographic bindings in the JSON report.
+- **Cross-platform scripts & CD release notes.** Marks `scripts/check-runtime.sh` executable, passes `--timeout 60000` in `scripts/check-runtime.ps1` with clean missing-Bun exits on both scripts, and corrects `.github/workflows/cd.yml` release install instructions to reflect Bun `>= 1.2` and default `stdio` transport.
+
 ## [0.5.2] — 2026-12-19 — Strict acceptance baseline keySets and blanked-text detection
 
 ### Fixed

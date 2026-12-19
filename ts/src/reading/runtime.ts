@@ -61,6 +61,8 @@ export interface ReadingRuntime {
   retry: string | null;
   store: GenerationStore | null;
   update: { enabled: boolean; hours: number } | null;
+  /** Release the advisory lease held on the bound generation, if any. */
+  release?: () => Promise<void>;
 }
 
 export interface RuntimeOptions {
@@ -315,16 +317,18 @@ const accessible = (path: string): Promise<boolean> =>
 async function bindGeneration(
   store: GenerationStore,
   verifiedSnapshot?: string,
-): Promise<Resolution | null> {
+): Promise<{ resolution: Resolution; release: (() => Promise<void>) | null } | null> {
   for (let attempt = 0; attempt < 3; attempt++) {
     const found = await store.resolve({ verifiedSnapshot });
-    if (!found.info) return found;
+    if (!found.info) return { resolution: found, release: null };
     const release = await store.lease(found.info).catch((err: unknown) => {
       // A lease is advisory; a store that cannot record one is still readable.
       log("WARN", `无法登记代际占用：${describe(err)}`);
       return null;
     });
-    if (await accessible(found.info.databasePath)) return found;
+    if (await accessible(found.info.databasePath)) {
+      return { resolution: found, release };
+    }
     await release?.().catch(() => undefined);
   }
   return null;
@@ -358,7 +362,9 @@ async function fromStore(
     lockWaitMs: options.lockWaitMs,
   });
   await store.open();
-  let found = await bindGeneration(store);
+  let bound = await bindGeneration(store);
+  let found = bound?.resolution ?? null;
+  let release = bound?.release ?? null;
   if (
     found &&
     !found.info &&
@@ -410,7 +416,9 @@ async function fromStore(
       );
     }
     await pruneAfterInstall(store, config.pin);
-    found = await bindGeneration(store, result.snapshot);
+    bound = await bindGeneration(store, result.snapshot);
+    found = bound?.resolution ?? null;
+    release = bound?.release ?? null;
   }
   const info = found?.info;
   if (!found || !info)
@@ -436,6 +444,7 @@ async function fromStore(
     retry: null,
     store,
     update: { enabled: config.updateHours > 0, hours: config.updateHours },
+    release: release ?? undefined,
   };
 }
 

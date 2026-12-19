@@ -10,11 +10,18 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   compareBaseline,
+  inspectDatabaseBranches,
   loadApproval,
+  readDatabaseBranches,
+  validateStrictBaseline,
   type Approval,
   type Baseline,
 } from "../../scripts/reading-accept.js";
-import { rmTemp } from "./helpers.js";
+import { Database } from "bun:sqlite";
+import { readFileSync } from "node:fs";
+import { READING_FILES } from "../../src/reading/contract.js";
+import { buildPackage, rmTemp } from "./helpers.js";
+import { synthetic } from "./synthetic.js";
 
 const asset = (bytes: number): { bytes: number; sha256: string } => ({
   bytes,
@@ -258,6 +265,106 @@ describe("acceptance comparison", () => {
     expect(r4.reviewFailures).toEqual(["words EN blank increased: 0 → 1"]);
   });
 
+  test("appending a main mission is pure growth while removing or swapping fails", () => {
+    const appended = baseline();
+    appended.questions.main.missions = ["ma", "mb", "mc"];
+    const rAppended = compareBaseline(baseline(), appended);
+    expect(rAppended.failures).toEqual([]);
+    expect(rAppended.notes.some((n) => n.includes("missions grew"))).toBe(true);
+
+    const removed = baseline();
+    removed.questions.main.missions = ["ma"];
+    const rRemoved = compareBaseline(baseline(), removed);
+    expect(rRemoved.reviewFailures.some((f) => f.includes("missions removed"))).toBe(true);
+  });
+
+  test("validateStrictBaseline rejects coerced non-strings and missing counts; readDatabaseBranches catches compensated losses", () => {
+    const bad = structuredClone(baseline({
+      keySets: {
+        mainScenes: ["dlg_1"],
+        mainSources: ["src_1"],
+        branches: { "dlg_1#n1": ["n2", "n3"] },
+      },
+      words: { CN: { total: 10, nonEmpty: 10, blank: 0 } },
+    })) as unknown as Record<string, any>;
+    bad.package.database.sha256 = ["a".repeat(64)];
+    expect(validateStrictBaseline(bad as Baseline).some((m) => m.includes("database.sha256"))).toBe(true);
+
+    const missingVoices = structuredClone(baseline({
+      keySets: {
+        mainScenes: ["dlg_1"],
+        mainSources: ["src_1"],
+        branches: { "dlg_1#n1": ["n2", "n3"] },
+      },
+      words: { CN: { total: 10, nonEmpty: 10, blank: 0 } },
+    })) as unknown as Record<string, any>;
+    delete missingVoices.character.voices;
+    expect(validateStrictBaseline(missingVoices as Baseline).some((m) => m.includes("character.voices"))).toBe(true);
+    const cmpMissing = compareBaseline(missingVoices as Baseline, baseline());
+    expect(cmpMissing.hardFailures.some((f) => f.includes("character voices"))).toBe(true);
+
+    // Missing required catalog scope (e.g. chat) fails strict baseline validation.
+    const missingChatScope = structuredClone(baseline({
+      keySets: {
+        mainScenes: ["dlg_1"],
+        mainSources: ["src_1"],
+        branches: { "dlg_1#n1": ["n2", "n3"] },
+      },
+      words: { CN: { total: 10, nonEmpty: 10, blank: 0 } },
+    }));
+    delete missingChatScope.catalog.chat;
+    expect(
+      validateStrictBaseline(missingChatScope).some((m) => m.includes("required catalog scope chat")),
+    ).toBe(true);
+
+    // Full branch inventory includes dlg_pref_1::entry, dlg_tmain1_1#n1, and sns_tmain1_1#2,
+    // catches compensated successor swaps, AND rejects dangling SNS choice destinations.
+    const tmp = mkdtempSync(join(tmpdir(), "ef-branches-"));
+    try {
+      const pkg = join(tmp, "pkg");
+      buildPackage(pkg, { mutate: synthetic });
+      const dbPath = join(tmp, "f.sqlite");
+      writeFileSync(
+        dbPath,
+        Bun.gunzipSync(new Uint8Array(readFileSync(join(pkg, READING_FILES.gzip)))),
+      );
+      const audit1 = inspectDatabaseBranches(dbPath);
+      expect(audit1.integrityErrors).toEqual([]);
+      const b1 = audit1.branches;
+      expect("dlg_pref_1::entry" in b1).toBe(true);
+      expect(Object.keys(b1).some((k) => k.startsWith("dlg_tmain1_1#"))).toBe(true);
+      expect(Object.keys(b1).some((k) => k.startsWith("sns_tmain1_1#"))).toBe(true);
+
+      const rw = new Database(dbPath);
+      const row = rw
+        .query<{ data: string }, [string]>("select data from graph where id=?")
+        .get("dlg_tmain1_1")!;
+      const mutated = row.data.replaceAll('"n3"', '"n4"');
+      rw.query("update graph set data=? where id=?").run(mutated, "dlg_tmain1_1");
+      const snsRow = rw
+        .query<{ data: string }, [string]>("select data from sns where id=?")
+        .get("sns_tmain1_1")!;
+      const snsData = JSON.parse(snsRow.data) as { nodes: Record<string, { choices?: Array<{ to: unknown }> }> };
+      snsData.nodes["2"]!.choices![1]!.to = "nonexistent_node_999";
+      rw.query("update sns set data=? where id=?").run(JSON.stringify(snsData), "sns_tmain1_1");
+      rw.close();
+
+      const audit2 = inspectDatabaseBranches(dbPath);
+      expect(audit2.integrityErrors.some((e) => e.includes("nonexistent_node_999"))).toBe(true);
+      const b2 = audit2.branches;
+      const baseSummary = baseline({
+        keySets: { mainScenes: ["dlg_tmain1_1"], mainSources: ["s1"], branches: b1 },
+      });
+      const candSummary = baseline({
+        keySets: { mainScenes: ["dlg_tmain1_1"], mainSources: ["s1"], branches: b2 },
+      });
+      const diff = compareBaseline(baseSummary, candSummary);
+      expect(diff.reviewFailures.some((f) => f.includes("dlg_tmain1_1#") && f.includes(":n3"))).toBe(true);
+    } finally {
+      rmTemp(tmp);
+    }
+  });
+
   test("approval waives exact review findings only for matching generations and blocks reuse", () => {
     const base = baseline();
     const candidate = baseline();
@@ -269,6 +376,7 @@ describe("acceptance comparison", () => {
       schema: "efdp-reading-approval/1",
       reason: "official revision removed 2 obsolete stub lines",
       baselineSnapshot: base.package.snapshot,
+      baselineDatabaseSha256: base.package.database.sha256,
       candidateSnapshot: candidate.package.snapshot,
       candidateDatabaseSha256: candidate.package.database.sha256,
       approvedChanges: ["mission rows dropped: 30 → 28"],
@@ -277,6 +385,12 @@ describe("acceptance comparison", () => {
     const ok = compareBaseline(base, candidate, approval);
     expect(ok.failures).toEqual([]);
     expect(ok.notes.some((n) => n.includes("[approved]"))).toBe(true);
+
+    // Reusing the exact same approval on a different baseline DB MUST block.
+    const otherBase = structuredClone(base);
+    otherBase.package.database = { bytes: 20, sha256: "f".repeat(64) };
+    const blockedBase = compareBaseline(otherBase, candidate, approval);
+    expect(blockedBase.hardFailures.some((f) => f.includes("approval record does not match"))).toBe(true);
 
     // Reusing the exact same approval on a different candidate MUST block.
     const other = structuredClone(candidate);
@@ -302,7 +416,7 @@ describe("approval record validation", () => {
     if (root) rmTemp(root);
   });
 
-  test("rejects wildcard or empty approvedChanges", () => {
+  test("rejects wildcard, empty approvedChanges, or missing baselineDatabaseSha256", () => {
     const wildcard = join(root, "wild.json");
     writeFileSync(
       wildcard,
@@ -310,6 +424,7 @@ describe("approval record validation", () => {
         schema: "efdp-reading-approval/1",
         reason: "blanket",
         baselineSnapshot: "a".repeat(64),
+        baselineDatabaseSha256: "d".repeat(64),
         candidateSnapshot: "b".repeat(64),
         candidateDatabaseSha256: "c".repeat(64),
         approvedChanges: ["*"],
@@ -324,11 +439,26 @@ describe("approval record validation", () => {
         schema: "efdp-reading-approval/1",
         reason: "none",
         baselineSnapshot: "a".repeat(64),
+        baselineDatabaseSha256: "d".repeat(64),
         candidateSnapshot: "b".repeat(64),
         candidateDatabaseSha256: "c".repeat(64),
         approvedChanges: [],
       }),
     );
     expect(loadApproval(empty).ok).toBe(false);
+
+    const missingBaseDb = join(root, "no-base-db.json");
+    writeFileSync(
+      missingBaseDb,
+      JSON.stringify({
+        schema: "efdp-reading-approval/1",
+        reason: "missing baseline DB digest",
+        baselineSnapshot: "a".repeat(64),
+        candidateSnapshot: "b".repeat(64),
+        candidateDatabaseSha256: "c".repeat(64),
+        approvedChanges: ["mission rows dropped: 30 → 28"],
+      }),
+    );
+    expect(loadApproval(missingBaseDb).ok).toBe(false);
   });
 });

@@ -24,13 +24,15 @@ export function readingTag(res: string, revision: number): string {
   return `reading-${res.replace(/[^A-Za-z0-9._-]/g, "_")}-r${revision}`;
 }
 
-/** Parse a release tag; `null` for anything that is not a published generation. */
+/** Parse a canonical release tag; `null` for anything that is not a published generation. */
 export function parseReadingTag(tag: string): ReadingTag | null {
   const m = TAG.exec(tag);
-  if (!m?.[1]) return null;
+  if (!m?.[1] || !m[2]) return null;
   const revision = Number(m[2]);
-  if (!Number.isSafeInteger(revision) || revision < 1) return null;
-  return { res: m[1], revision };
+  if (!Number.isSafeInteger(revision) || revision < 1 || String(revision) !== m[2]) {
+    return null;
+  }
+  return readingTag(m[1], revision) === tag ? { res: m[1], revision } : null;
 }
 
 /**
@@ -49,6 +51,19 @@ function compareRank(a: number[], b: number[]): number {
     if (a[i]! !== b[i]!) return a[i]! < b[i]! ? -1 : 1;
   }
   return Math.sign(a.length - b.length);
+}
+
+/**
+ * Compare two canonical reading tags by resource version rank then revision.
+ * Returns -1, 0, 1, or `null` when either resource version cannot be ranked.
+ */
+export function compareReadingTags(a: ReadingTag, b: ReadingTag): number | null {
+  const rankA = rankResVersion(a.res);
+  const rankB = rankResVersion(b.res);
+  if (!rankA || !rankB) return null;
+  const cmp = compareRank(rankA, rankB);
+  if (cmp !== 0) return cmp;
+  return Math.sign(a.revision - b.revision);
 }
 
 /** Tag of the publication a manifest describes; also its canonical form. */

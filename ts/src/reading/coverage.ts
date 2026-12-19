@@ -23,7 +23,7 @@ export interface ReadingCoverage {
   selected: string;
   counts: Record<CountedTable, number>;
   locales: Array<{ lang: string; n: number }>;
-  levels: unknown;
+  levels: Record<string, number>;
 }
 
 /** Read a file that must stay small; a larger one is rejected unread. */
@@ -71,8 +71,22 @@ export function parseCoverage(
     selected: manifest.inputs.selected,
     counts: counts(c.counts),
     locales: locales(c.locales),
-    levels: c.levels,
+    levels: levels(c.levels),
   };
+}
+
+function levels(value: unknown): Record<string, number> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw Error("覆盖统计缺少 levels");
+  }
+  const out: Record<string, number> = {};
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    if (typeof v !== "number" || !Number.isSafeInteger(v) || v < 0) {
+      throw Error(`覆盖统计的 levels.${k} 无效`);
+    }
+    out[k] = v;
+  }
+  return out;
 }
 
 function counts(value: unknown): Record<CountedTable, number> {
