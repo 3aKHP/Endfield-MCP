@@ -22,6 +22,10 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 import {
+  FIRST_RELEASE,
+  type FirstReleaseAnchor,
+} from "../../src/reading/anchor.js";
+import {
   COUNTED_TABLES,
   READING_FILES,
   READING_SCHEMA,
@@ -64,6 +68,31 @@ export function fixtureManifest(): ReadingManifest {
   return JSON.parse(
     readFileSync(join(FIXTURE, READING_FILES.manifest), "utf8"),
   );
+}
+
+/** Anchor values a test can apply to `FIRST_RELEASE` for its duration. */
+type AnchorValues = Pick<FirstReleaseAnchor, "tag" | "manifestSha256">;
+
+/** The anchor values of the committed, unfilled first release. */
+export const ANCHOR_EMPTY: AnchorValues = { tag: null, manifestSha256: null };
+
+/** The anchor values of the shared fixture release. */
+export const ANCHOR_FIXTURE: AnchorValues = {
+  tag: FIXTURE_TAG,
+  manifestSha256: sha256(readFileSync(join(FIXTURE, READING_FILES.manifest))),
+};
+
+/**
+ * Apply the given tag and manifest digest to `FIRST_RELEASE` for the
+ * duration of a test, whichever anchor state is committed. Returns the
+ * function that restores the committed values; call it in a `finally`, so a
+ * failing assertion cannot leak the values into later tests.
+ */
+export function useAnchor(values: AnchorValues): () => void {
+  const saved = { ...FIRST_RELEASE };
+  FIRST_RELEASE.tag = values.tag;
+  FIRST_RELEASE.manifestSha256 = values.manifestSha256;
+  return () => Object.assign(FIRST_RELEASE, saved);
 }
 
 export function tempDir(prefix = "ef-reading-"): string {

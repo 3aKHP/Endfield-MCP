@@ -9,9 +9,10 @@ import {
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { loadStoryConfig } from "../../src/config.js";
-import { FIRST_RELEASE } from "../../src/reading/anchor.js";
 import { READING_FILES } from "../../src/reading/contract.js";
 import {
+  ANCHOR_EMPTY,
+  ANCHOR_FIXTURE,
   FIXTURE_TAG,
   buildPackage,
   captureStderr,
@@ -23,8 +24,8 @@ import {
   retireAgo,
   rmTemp,
   selectedVariant,
-  sha256,
   tempDir,
+  useAnchor,
 } from "./helpers.js";
 import { startReading } from "../../src/reading/runtime.js";
 import {
@@ -85,75 +86,58 @@ describe("text snapshot runtime", () => {
   });
 
   test("without a generation there is either a bounded install or a retry command", async () => {
-    process.env.EF_STORY_AUTO_INSTALL = "0";
-    // The anchor is unfilled: the install command could only repeat the
-    // failure, so the hint names the import form instead.
-    const off = await startReading(loadStoryConfig());
-    expect(off).toMatchObject({
-      state: "unavailable",
-      mode: "store",
-      retry: "endfield-mcp story import <数据包目录>",
-    });
-    expect(off.reason).toMatch(/EF_STORY_AUTO_INSTALL/);
-
-    // With an anchor the hint is the install command, which overrides the
-    // switch because a person asked.
-    const dir = copyFixture(join(root, "pkg"));
-    const saved = { ...FIRST_RELEASE };
-    FIRST_RELEASE.tag = FIXTURE_TAG;
-    FIRST_RELEASE.manifestSha256 = sha256(
-      readPackage(dir)[READING_FILES.manifest]!,
-    );
+    // All three halves below state the unfilled behavior themselves, so the
+    // whole test runs with the empty anchor whatever is committed.
+    const restore = useAnchor(ANCHOR_EMPTY);
     try {
-      const anchored = await startReading(loadStoryConfig());
-      expect(anchored.retry).toBe("endfield-mcp story install");
-      expect(anchored.reason).toMatch(/EF_STORY_AUTO_INSTALL/);
-    } finally {
-      Object.assign(FIRST_RELEASE, saved);
-    }
+      process.env.EF_STORY_AUTO_INSTALL = "0";
+      // The anchor is empty: the install command could only repeat the
+      // failure, so the hint names the import form instead.
+      const off = await startReading(loadStoryConfig());
+      expect(off).toMatchObject({
+        state: "unavailable",
+        mode: "store",
+        retry: "endfield-mcp story import <数据包目录>",
+      });
+      expect(off.reason).toMatch(/EF_STORY_AUTO_INSTALL/);
 
-    delete process.env.EF_STORY_AUTO_INSTALL;
-    const net = offlineReleases();
-    // The program carries no first-release anchor yet: nothing is downloaded.
-    const unanchored = await startReading(loadStoryConfig(), {
-      fetcher: net.fetcher,
-    });
-    expect(unanchored.state).toBe("unavailable");
-    expect(unanchored.reason).toMatch(/story import/);
-    expect(unanchored.retry).toBe("endfield-mcp story import <数据包目录>");
-    expect(net.calls).toEqual([]);
-    expect(await new GenerationStore(home).list()).toEqual([]);
+      // With an anchor the hint is the install command, which overrides the
+      // switch because a person asked.
+      const restoreFixture = useAnchor(ANCHOR_FIXTURE);
+      try {
+        const anchored = await startReading(loadStoryConfig());
+        expect(anchored.retry).toBe("endfield-mcp story install");
+        expect(anchored.reason).toMatch(/EF_STORY_AUTO_INSTALL/);
+      } finally {
+        restoreFixture();
+      }
+
+      delete process.env.EF_STORY_AUTO_INSTALL;
+      const net = offlineReleases();
+      // The anchor is empty again: nothing is downloaded.
+      const unanchored = await startReading(loadStoryConfig(), {
+        fetcher: net.fetcher,
+      });
+      expect(unanchored.state).toBe("unavailable");
+      expect(unanchored.reason).toMatch(/story import/);
+      expect(unanchored.retry).toBe("endfield-mcp story import <数据包目录>");
+      expect(net.calls).toEqual([]);
+      expect(await new GenerationStore(home).list()).toEqual([]);
+    } finally {
+      restore();
+    }
   });
 
   test("a first install that fails inside the budget is reported as failed", async () => {
-    const refusing = (async () => {
-      throw Error("connect ECONNREFUSED 127.0.0.1:443");
-    }) as typeof fetch;
-
-    // Without an anchor the install throws at once: nothing is running, so
-    // the failure is reported and the retry names the import form.
-    let runtime!: Awaited<ReturnType<typeof startReading>>;
-    await captureStderr(async () => {
-      runtime = await startReading(loadStoryConfig(), {
-        fetcher: refusing,
-        firstInstallWaitMs: 5_000,
-      });
-    });
-    expect(runtime.state).toBe("unavailable");
-    expect(runtime.reason).toMatch(/自动安装文本快照失败/);
-    expect(runtime.reason).toMatch(/没有内置首发文本快照锚点/);
-    expect(runtime.reason).not.toMatch(/后台/);
-    expect(runtime.retry).toBe("endfield-mcp story import <数据包目录>");
-
-    // With an anchor the fetch failure is the reason and the hint is the
-    // install command, which will really retry the download.
-    const dir = copyFixture(join(root, "pkg"));
-    const saved = { ...FIRST_RELEASE };
-    FIRST_RELEASE.tag = FIXTURE_TAG;
-    FIRST_RELEASE.manifestSha256 = sha256(
-      readPackage(dir)[READING_FILES.manifest]!,
-    );
+    const restore = useAnchor(ANCHOR_EMPTY);
     try {
+      const refusing = (async () => {
+        throw Error("connect ECONNREFUSED 127.0.0.1:443");
+      }) as typeof fetch;
+
+      // With the anchor empty the install throws at once: nothing is
+      // running, so the failure is reported and the retry names import.
+      let runtime!: Awaited<ReturnType<typeof startReading>>;
       await captureStderr(async () => {
         runtime = await startReading(loadStoryConfig(), {
           fetcher: refusing,
@@ -162,31 +146,46 @@ describe("text snapshot runtime", () => {
       });
       expect(runtime.state).toBe("unavailable");
       expect(runtime.reason).toMatch(/自动安装文本快照失败/);
-      expect(runtime.reason).toMatch(/ECONNREFUSED/);
+      expect(runtime.reason).toMatch(/没有内置首发文本快照锚点/);
       expect(runtime.reason).not.toMatch(/后台/);
-      expect(runtime.retry).toBe("endfield-mcp story install");
+      expect(runtime.retry).toBe("endfield-mcp story import <数据包目录>");
+
+      // With an anchor the fetch failure is the reason and the hint is the
+      // install command, which will really retry the download.
+      const restoreFixture = useAnchor(ANCHOR_FIXTURE);
+      try {
+        await captureStderr(async () => {
+          runtime = await startReading(loadStoryConfig(), {
+            fetcher: refusing,
+            firstInstallWaitMs: 5_000,
+          });
+        });
+        expect(runtime.state).toBe("unavailable");
+        expect(runtime.reason).toMatch(/自动安装文本快照失败/);
+        expect(runtime.reason).toMatch(/ECONNREFUSED/);
+        expect(runtime.reason).not.toMatch(/后台/);
+        expect(runtime.retry).toBe("endfield-mcp story install");
+      } finally {
+        restoreFixture();
+      }
     } finally {
-      Object.assign(FIRST_RELEASE, saved);
+      restore();
     }
   });
 
   test("a slow first install does not block startup and lands on the next start", async () => {
-    const dir = copyFixture(join(root, "pkg"));
-    const saved = { ...FIRST_RELEASE };
-    // The anchor is inert in this branch; fill it so the first install really
-    // downloads, and stall the archive so the budget runs out first.
-    FIRST_RELEASE.tag = FIXTURE_TAG;
-    FIRST_RELEASE.manifestSha256 = sha256(
-      readPackage(dir)[READING_FILES.manifest]!,
-    );
-    let openGate!: () => void;
-    const gate = new Promise<void>((resolve) => (openGate = resolve));
-    const net = offlineReleases({ [FIXTURE_TAG]: dir });
-    const stalled = (async (input: string | URL | Request) => {
-      if (String(input).endsWith(READING_FILES.gzip)) await gate;
-      return net.fetcher(input);
-    }) as typeof fetch;
+    // The fixture anchor makes the first install really download; the
+    // stalled archive lets the budget run out first.
+    const restore = useAnchor(ANCHOR_FIXTURE);
     try {
+      const dir = copyFixture(join(root, "pkg"));
+      let openGate!: () => void;
+      const gate = new Promise<void>((resolve) => (openGate = resolve));
+      const net = offlineReleases({ [FIXTURE_TAG]: dir });
+      const stalled = (async (input: string | URL | Request) => {
+        if (String(input).endsWith(READING_FILES.gzip)) await gate;
+        return net.fetcher(input);
+      }) as typeof fetch;
       const t0 = Date.now();
       const runtime = await startReading(loadStoryConfig(), {
         fetcher: stalled,
@@ -221,7 +220,7 @@ describe("text snapshot runtime", () => {
       });
       expect(later).toMatchObject({ state: "ready", tag: FIXTURE_TAG });
     } finally {
-      Object.assign(FIRST_RELEASE, saved);
+      restore();
     }
   });
 
@@ -278,29 +277,37 @@ describe("text snapshot runtime", () => {
   });
 
   test("with every generation unusable startup reports the reasons and true hints", async () => {
-    const store = new GenerationStore(home);
-    const only = await store.install(
-      localPackage(copyFixture(join(root, "a"))),
-    );
-    // Damage past the identity fields: the store has a generation, and it
-    // is not usable. Startup must say so instead of trying to install.
-    const bytes = readFileSync(only.info.databasePath);
-    for (let i = 0; i < 32; i++) bytes[8192 + i] ^= 0xff;
-    writeFileSync(only.info.databasePath, bytes);
+    // With the anchor empty startup reports instead of trying to install.
+    const restore = useAnchor(ANCHOR_EMPTY);
+    try {
+      const store = new GenerationStore(home);
+      const only = await store.install(
+        localPackage(copyFixture(join(root, "a"))),
+      );
+      // Damage past the identity fields: the store has a generation, and it
+      // is not usable. Startup must say so instead of trying to install.
+      const bytes = readFileSync(only.info.databasePath);
+      for (let i = 0; i < 32; i++) bytes[8192 + i] ^= 0xff;
+      writeFileSync(only.info.databasePath, bytes);
 
-    let runtime!: Awaited<ReturnType<typeof startReading>>;
-    const output = await captureStderr(async () => {
-      runtime = await startReading(loadStoryConfig(), { background: false });
-    });
-    expect(runtime.state).toBe("unavailable");
-    expect(runtime.reason).toMatch(/没有可用的文本快照代际/);
-    // The anchor is unfilled, so the hint names verify first, then import.
-    expect(runtime.retry).toMatch(/story verify/);
-    expect(runtime.retry).toMatch(/story import/);
-    expect(output).toMatch(/跳过代际/);
-    // Nothing was installed over the damaged generation; it stays in place.
-    expect(await store.list()).toHaveLength(1);
-    expect(await store.pointers()).toMatchObject({ current: only.info.snapshot });
+      let runtime!: Awaited<ReturnType<typeof startReading>>;
+      const output = await captureStderr(async () => {
+        runtime = await startReading(loadStoryConfig(), { background: false });
+      });
+      expect(runtime.state).toBe("unavailable");
+      expect(runtime.reason).toMatch(/没有可用的文本快照代际/);
+      // The anchor is empty, so the hint names verify first, then import.
+      expect(runtime.retry).toMatch(/story verify/);
+      expect(runtime.retry).toMatch(/story import/);
+      expect(output).toMatch(/跳过代际/);
+      // Nothing was installed over the damaged generation; it stays in place.
+      expect(await store.list()).toHaveLength(1);
+      expect(await store.pointers()).toMatchObject({
+        current: only.info.snapshot,
+      });
+    } finally {
+      restore();
+    }
   });
 
   test("the background check installs a newer generation without switching this process", async () => {
