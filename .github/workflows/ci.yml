@@ -41,7 +41,10 @@ jobs:
 
       - name: Test
         working-directory: ts
-        run: bun test
+        # On the Windows runner a virus scanner holds freshly written files
+        # for seconds; the store's retries wait that out inside the tests,
+        # which takes longer than Bun's default per-test timeout.
+        run: bun test ${{ runner.os == 'Windows' && '--timeout 60000' || '' }}
 
       - name: Build smoke (tsc emit)
         working-directory: ts
