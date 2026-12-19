@@ -32,6 +32,19 @@ export const READING_INDEXES = [
   "scene",
 ] as const;
 
+/**
+ * The refusal for a quick_check report that is not a single "ok". The first
+ * lines carry the damage; a long report (real damage lists every never-used
+ * page, and a driver may deliver the whole report as one multi-line row) is
+ * capped with the total, so the reason stays one short line.
+ */
+export function quickCheckFailure(report: string[]): Error {
+  const lines = report.flatMap((row) => row.split("\n"));
+  const head = lines.slice(0, 5).join("；");
+  const more = lines.length > 5 ? `；共 ${lines.length} 行` : "";
+  return Error(`数据库完整性检查（quick_check）未通过（${head}${more}）`);
+}
+
 function parseJson(text: string, label: string): unknown {
   try {
     return JSON.parse(text);
@@ -68,12 +81,8 @@ function checkIdentity(db: Database, manifest: ReadingManifest): void {
     );
   }
   // The pragma reports page damage across several rows instead of only
-  // "ok"; every row is part of the diagnosis, so all of them go into the
-  // reason.
-  if (report.length !== 1 || report[0] !== "ok")
-    throw Error(
-      `数据库完整性检查（quick_check）未通过（${report.join("；")}）`,
-    );
+  // "ok"; the reason keeps the leading rows of the diagnosis.
+  if (report.length !== 1 || report[0] !== "ok") throw quickCheckFailure(report);
 
   const ids = db.query<{ id: string }, []>("select id from snapshot").all();
   if (ids.length !== 1 || ids[0]?.id !== manifest.snapshot) {

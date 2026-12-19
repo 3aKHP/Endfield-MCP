@@ -34,7 +34,10 @@ import {
   localPackage,
   type GenerationStore as Store,
 } from "../../src/reading/store.js";
-import { verifyDatabase } from "../../src/reading/verifyDatabase.js";
+import {
+  quickCheckFailure,
+  verifyDatabase,
+} from "../../src/reading/verifyDatabase.js";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -150,14 +153,13 @@ describe("generation store", () => {
     );
   });
 
-  test("a quick_check that reports instead of throwing keeps every row", async () => {
+  test("a quick_check that reports instead of throwing keeps the diagnosis", async () => {
     const { dir, store } = sandbox();
     await store.install(localPackage(copyFixture(join(dir, "a"))));
     buildPackage(join(dir, "b"), { selected: selectedVariant(2) });
     const newer = await store.install(localPackage(join(dir, "b")));
     // This page damage makes the pragma report several rows instead of
-    // throwing; the recorded reason must carry all of them, not just the
-    // first.
+    // throwing; the recorded reason must carry them, not just the first.
     const bytes = readFileSync(newer.info.databasePath);
     for (let i = 0; i < 32; i++) bytes[20480 + i] ^= 0xff;
     writeFileSync(newer.info.databasePath, bytes);
@@ -168,6 +170,7 @@ describe("generation store", () => {
     const reason = resolution.rejected[newer.info.snapshot]!;
     expect(reason).toMatch(/btreeInitPage\(\) returns error code 11/);
     expect(reason).toMatch(/wrong # of entries in index/);
+    expect(reason).not.toMatch(/共 \d+ 行/);
 
     // The install-time verifier reports the same rows for the same damage.
     const damaged = join(dir, "damaged.sqlite");
@@ -179,6 +182,31 @@ describe("generation store", () => {
     expect(() =>
       verifyDatabase(damaged, fixtureManifest(), coverage),
     ).toThrow(/wrong # of entries in index/);
+
+    // A long report (real damage lists every never-used page) is capped:
+    // the leading lines survive and the total is stated.
+    const long = Array.from(
+      { length: 101 },
+      (_, i) => `Page ${i + 3}: never used`,
+    );
+    const capped = quickCheckFailure(long).message;
+    expect(capped).toMatch(/共 101 行/);
+    expect(capped.length).toBeLessThan(400);
+    expect(quickCheckFailure(long.slice(0, 4)).message).not.toMatch(/共/);
+
+    // The real library delivers the whole report as one row with embedded
+    // newlines; the cap counts lines, so that form is capped as well.
+    const oneRow = quickCheckFailure([
+      "*** in database main ***\nTree 3 page 3: btreeInitPage() returns error code 11\n" +
+        Array.from({ length: 99 }, (_, i) => `Page ${i + 18}: never used`).join(
+          "\n",
+        ),
+    ]).message;
+    expect(oneRow).toMatch(/btreeInitPage\(\) returns error code 11/);
+    expect(oneRow).toMatch(/共 101 行/);
+    expect(oneRow).not.toMatch(/Page 30/);
+    expect(oneRow.length).toBeLessThan(400);
+    expect(oneRow).not.toMatch(/\n/);
   });
 
   test("a repeated install replaces a damaged generation and keeps a healthy one", async () => {

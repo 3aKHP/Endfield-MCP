@@ -37,6 +37,7 @@ import {
   type PreparePackage,
   type WriterOptions,
 } from "./storeWriter.js";
+import { quickCheckFailure } from "./verifyDatabase.js";
 
 export type { GenerationInfo } from "./generation.js";
 export type {
@@ -82,12 +83,8 @@ function quickCheck(path: string): void {
       );
     }
     // The pragma reports page damage across several rows instead of only
-    // "ok"; every row is part of the diagnosis, so all of them go into the
-    // reason.
-    if (report.length !== 1 || report[0] !== "ok")
-      throw Error(
-        `数据库完整性检查（quick_check）未通过（${report.join("；")}）`,
-      );
+    // "ok"; the reason keeps the leading rows of the diagnosis.
+    if (report.length !== 1 || report[0] !== "ok") throw quickCheckFailure(report);
   } finally {
     db.close();
   }
