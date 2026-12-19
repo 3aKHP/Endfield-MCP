@@ -188,14 +188,12 @@ export async function withLock<T>(
       break;
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
-      if (Date.now() >= limit) {
-        throw busyError(lock);
-      }
-      if (isStale(lock)) {
-        takeover(lock);
-        await Bun.sleep(POLL_MS);
-        continue;
-      }
+      // A stale lock is taken over however short the wait: waiting is for
+      // live writers. A takeover that cannot win the rename (a foreign
+      // rename error, say) backs off instead of spinning, and the limit
+      // ends the wait with the honest busy error.
+      if (isStale(lock) && takeover(lock)) continue;
+      if (Date.now() >= limit) throw busyError(lock);
       await Bun.sleep(POLL_MS);
     }
   }
@@ -242,15 +240,24 @@ function release(lock: string, token: string): void {
   withFsRetrySync(() => rmSync(lock, { recursive: true, force: true }));
 }
 
-function takeover(lock: string): void {
+/**
+ * Rename a stale lock out of the way. False when this caller did not win:
+ * the lock was refreshed or removed meanwhile, or another taker got it.
+ */
+function takeover(lock: string): boolean {
   // Re-checked right before the rename: whoever refreshed or removed the
   // lock meanwhile keeps it, and only one taker can win the rename.
-  if (!isStale(lock)) return;
+  if (!isStale(lock)) return false;
   const aside = `${lock}.stale-${randomUUID()}`;
   try {
     withFsRetrySync(() => renameSync(lock, aside));
   } catch {
-    return; // another process took it over first
+    return false;
   }
-  withFsRetrySync(() => rmSync(aside, { recursive: true, force: true }));
+  try {
+    withFsRetrySync(() => rmSync(aside, { recursive: true, force: true }));
+  } catch {
+    // Best effort: a leftover directory beside the lock is inert.
+  }
+  return true;
 }

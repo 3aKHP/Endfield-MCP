@@ -182,6 +182,21 @@ describe("store lock", () => {
     rmSync(successor, { recursive: true, force: true });
   });
 
+  test("a stale lock is taken over even when the caller does not wait", async () => {
+    const home = sandbox();
+    const child = Bun.spawn([process.execPath, "-e", "process.exit(0)"]);
+    await child.exited;
+    mkdirSync(join(home, "lock"));
+    writeFileSync(
+      join(home, "lock", "owner"),
+      JSON.stringify({ pid: child.pid, at: Date.now() }),
+    );
+    // `waitMs: 0` refuses to wait for a live writer; an ended one is not
+    // waited for but replaced.
+    expect(await withLock(home, async () => "ran", { waitMs: 0 })).toBe("ran");
+    expect(existsSync(join(home, "lock"))).toBe(false);
+  });
+
   // Blocking the takeover needs directory permissions, which Windows' rename
   // semantics ignore; the message branch stays POSIX-checked.
   test.skipIf(process.platform === "win32")(
