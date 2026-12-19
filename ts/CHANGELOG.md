@@ -177,12 +177,16 @@ versioning follows [Semantic Versioning](https://semver.org/).
   (~0.6 s on the current 365 MB snapshot): byte changes inside a page's
   payload are not detected at startup. The only per-byte check is the
   manifest's SHA-256, computed at download and install time, not at startup.
-- The scheduled background update has never run against a real upstream
-  release (discovery → download → install is covered by offline tests only),
-  and the CD chain (real tag push → npm → GitHub Release) can only be
-  verified by the first actual tag.
-- Windows is exercised by CI (typecheck / test / build on `windows-latest`)
-  but has not been verified on a real Windows machine.
+- The path of the background update (discovery → download → install →
+  pointer move) ran against the first real release by hand, through
+  `story update` and through the first check of a running server; a periodic
+  check has not yet fired in a long-running deployment. The CD chain (real
+  tag push → npm → GitHub Release) can only be verified by the first actual
+  tag.
+- Windows is covered by CI (typecheck / test / build on `windows-latest`,
+  green) but has not been verified by hand on a desktop Windows machine, and
+  a virus scanner there can hold a freshly written library for seconds, which
+  the installer waits out.
 - Reading-level limits carried over from the experiment: dialog graphs without
   any edge cannot be entered (3 of 3,243 graph rows on the accepted
   candidate), chat reading skips the option and end nodes' own text, and
