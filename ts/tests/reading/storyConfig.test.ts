@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { basename, dirname, isAbsolute, join } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import {
   DEFAULT_DATA_PATH,
   DEFAULT_STORY_HOME,
@@ -30,8 +30,11 @@ describe("text snapshot configuration", () => {
       EF_MCP_ROOT: "/app",
     });
     // The Docker convention keeps both inside the mounted volume, apart.
-    expect(cfg.home).toBe(join("/data/endfield", "reading"));
-    expect(cfg.home.startsWith("/data/endfield/data")).toBe(false);
+    // The store home is always an absolute, resolved path, which reads
+    // differently on Windows: expect it resolved rather than spelt out.
+    const volume = resolve("/data/endfield");
+    expect(cfg.home).toBe(join(volume, "reading"));
+    expect(cfg.home.startsWith(join(volume, "data"))).toBe(false);
   });
 
   test("explicit paths are resolved and switches are honored", () => {
@@ -44,7 +47,7 @@ describe("text snapshot configuration", () => {
       GITHUB_TOKEN: " token ",
     });
     expect(isAbsolute(cfg.explicitDatabase!)).toBe(true);
-    expect(cfg.home).toBe("/var/lib/example/reading");
+    expect(cfg.home).toBe(resolve("/var/lib/example/reading"));
     expect(cfg.autoInstall).toBe(false);
     expect(cfg.updateHours).toBe(0);
     expect(cfg.pin).toBe("reading-initial_9-1_main_10-0-r7");
