@@ -4,7 +4,7 @@
 
 Endfield-MCP 是面向《明日方舟：终末地》同人创作的 MCP Server，**单一 TypeScript / Bun 实现**（位于 `ts/` 目录），一套代码同时覆盖 stdio（默认）与 Streamable HTTP stateless（`Bun.serve`）。
 
-| 维度 | 现状（`0.6.0-dev`；公开稳定版 `v0.5.0`） |
+| 维度 | 现状（`0.6.0-dev.0`；公开稳定版 `v0.5.2`） |
 | --- | --- |
 | 语言 / 运行时 | TypeScript on Bun `>= 1.2`（CI 矩阵锁定 `1.3`） |
 | 传输层 | stdio（默认）+ Streamable HTTP stateless（`EF_TRANSPORT=http`） |
@@ -62,7 +62,7 @@ bun run pack:check               # 发布打包检查：重建 dist → npm pack
 
 除注明「零网络」外，以上脚本会发起真实网络请求，**不进 `bun test`**（CI 单元测试保持零网络依赖）。禁止在单元测试或普通导入路径里访问外部 API。
 
-- `smoke-sync.ts`：上游还没有 `reading-` 系列发布时以 exit 2 列出全部跳过标签与原因（预期行为）；临时 store 用完即删。
+- `smoke-sync.ts`：尚未存在 `reading-` 系列发布时以 exit 2 列出跳过标签与原因（`r1` 发布上线后正常走发现与下载校验）；临时 store 用完即删。
 - `smoke-stdio.ts`：需要一个本地快照（`EF_STORY_DB=<数据库>` 或 `EF_STORY_HOME=<store>`），零网络。
 - `smoke-http.ts`：快照腿只用 `EF_STORY_DB=<数据库>`（环境里的 `EF_STORY_HOME` 不会传给它）；不带快照也能跑，此时只测无快照的 503 腿并以 0 退出——CI 打包检查正是这样运行的，exit 0 不代表快照链路已被测过。零网络。
 - 验收门禁 `bun run accept:reading -- <数据包目录>`：零网络，用法与退出码见 [`docs/admin/text-snapshot-workflow.md`](docs/admin/text-snapshot-workflow.md)。

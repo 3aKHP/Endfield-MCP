@@ -1,14 +1,17 @@
 # Endfield-MCP Roadmap
 
-_Last updated: 2026-12-19_
+_Last updated: 2026-12-20_
 
 Endfield-MCP is pre-1.0. This document tracks **what comes next**. For
 shipped features, see the TypeScript CHANGELOG (`ts/CHANGELOG.md`).
 
 ## Current Release
 
-- TypeScript: `0.5.0` — Text snapshot release. Game text now arrives as a
-  verified, read-only SQLite snapshot (`efdp-reading/v1`) installed from the
+- TypeScript: `0.5.2` — Text snapshot release line (`0.5.0` architecture
+  switch plus `0.5.1` default text-mode scene navigation / cross-generation
+  gate fixes and `0.5.2` strict baseline `keySets` + per-language `words`
+  completeness enforcement). Game text arrives as a verified, read-only SQLite
+  snapshot (`efdp-reading/v1`) installed from the
   `reading-<resource version>-r<N>` releases of `3aKHP/endfield-data-pipeline`:
   per-generation store, atomic pointer switch, installer-side verification of
   manifest, coverage statistics, digests and database structure. The 19 `ef_*`
@@ -17,7 +20,7 @@ shipped features, see the TypeScript CHANGELOG (`ts/CHANGELOG.md`).
   (`accept:reading`) guards releases and CD publishes exactly the tarball the
   packaging check built.
 - 8 public MCP tools (6 snapshot + 2 Wiki)
-- 226 unit tests passing (zero network; plus a real-database test leg)
+- 245 unit tests passing on Linux (zero network; plus a real-database test leg)
 - Single implementation: TypeScript / Bun
 - See `STATUS.md` for the verification matrix
 
@@ -95,8 +98,7 @@ shipped features, see the TypeScript CHANGELOG (`ts/CHANGELOG.md`).
 
 **工程闭环**（不新增工具面）：
 
-- **定时快照更新实测**：后台定时检查与 `story update` 的端到端链路目前
-  只有单测覆盖；对首个真实 `reading-` 发布跑通一次并留档。
+- **定时快照更新实测**：`story update` 与首装后切代已在首个真实 `reading-` 发布（`r1`）上手工验证通过；长期运行部署中按 `EF_STORY_UPDATE_HOURS` 周期性触发的端到端观察仍待留档。
 - **Windows 实机验证**：在真实 Windows 机器上验证安装、快照 store 目录
   与 `check-runtime.ps1`（CI 矩阵只覆盖 typecheck/test/build）。
 - **历史字幕回归自动化**：ADR-0003 的 2026-06 过场字幕 220 条样例追踪
