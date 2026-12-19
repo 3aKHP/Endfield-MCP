@@ -6,7 +6,7 @@ _Last updated: 2026-12-19_
 
 | 实现 | 版本 | 状态 |
 |------|------|------|
-| TypeScript（Bun） | 0.5.0 | 发布准备中——文本快照首个 minor：游戏文本改由本地文本快照（`efdp-reading/v1`）供数，工具面收敛为 8 个 `ef_*` 工具，217 单测全绿 |
+| TypeScript（Bun） | 0.5.0 | 发布准备中——文本快照首个 minor：游戏文本改由本地文本快照（`efdp-reading/v1`）供数，工具面收敛为 8 个 `ef_*` 工具，219 单测全绿 |
 
 - 当前工具：8 个（6 快照 + 2 Wiki）
 - 单实现：仅 TypeScript / Bun（不搞双实现——TS 一套覆盖 stdio + HTTP）
@@ -75,7 +75,7 @@ Endfield-MCP/
 │   │   │   ├── stdio.ts         # StdioServerTransport 封装
 │   │   │   └── http.ts          # Stateless Streamable HTTP（`/health` 无可用快照时 503）
 │   │   └── utils/
-│   ├── tests/                   # bun:test（217 pass / 24 skip，零网络；`tests/reading/` 含门禁基线）
+│   ├── tests/                   # bun:test（219 pass / 24 skip，零网络；`tests/reading/` 含门禁基线）
 │   ├── scripts/
 │   │   ├── build.ts             # tsc emit 构建
 │   │   ├── pack-check.ts        # 打包检查：pack → 内容清单 → 干净安装 → 夹具导入与工具握手
@@ -113,13 +113,14 @@ Endfield-MCP/
 | 检查项 | 结果 |
 |--------|------|
 | `bun run typecheck` | ✅ 零错误（Bun 1.3.14） |
-| `bun test` | ✅ **217 pass / 24 skip / 0 fail**（零网络；真库腿 `EF_STORY_DB=<库> bun test` 0 fail） |
-| 验收门禁 `accept:reading`（候选三件套，零网络） | ✅ exit 0；安装 9.7 s + 检查 16.3 s，共 2167 次调用，墙钟 29.2 s。数字：591 任务 / 1983 页 / 50295 行；主线 1.1 默认 63 页/2014 行 + guide+appendix 68 页/2174 行/149 步；邀约提弗洛斯 13 页/392 行/38 步；与随仓基线比较 `failures=[] notes=[] problems=[]` |
-| 打包检查 `pack-check.ts --smoke-db`（真快照腿） | ✅ exit 0（1:20.9）；tarball 182335 B（sha256 `7238f801…`，220 entries，byte-identical 复现）；安装后 bin 依次过 stdio 握手（8 工具）、smoke-fixture（24 项）、smoke-http、smoke-stdio（真库 111 次调用） |
-| 全量驱动遍历（loopback HTTP） | ✅ 6089 次调用 0 错误（墙钟 2:34）；592 范围 / 58007 行 / 2186 页遍历 0 失败；ADR-0003 对照 219/220 可检索并打开（唯一缺失 `cutscene_e0m2_2_03`，所属场景仍可解析）；150 条未知引用集合与上一轮逐条一致。延迟 p50 11.1 ms / p95 46.2 ms / max 865 ms，RSS ≈250 MiB（共享机器，仅作参考） |
-| 跨代际行为 | ✅ 运行中导入新代际不切换当前进程（重启后生效）；重启后服务新代际；旧代游标被拒并附重开参数，按参数重读首页成功；双代际共存、`previous` 指针就位、`story verify` 通过。`EF_STORY_PIN` 锁定旧代际实测有效（两个候选包同 tag，tag≠pin 的拒绝分支仅代码走读） |
+| `bun test` | ✅ **219 pass / 24 skip / 0 fail**（零网络；真库腿 `EF_STORY_DB=<库> bun test` 0 fail） |
+| 验收门禁 `accept:reading`（候选三件套，零网络） | ✅ exit 0；安装 10.6 s + 检查 20.6 s，共 2167 次调用，墙钟 34.7 s（共享机器带载测量）。数字：591 任务 / 1983 页 / 50295 行；主线 1.1 默认 63 页/2014 行 + guide+appendix 68 页/2174 行/149 步；邀约提弗洛斯 13 页/392 行/38 步；与随仓基线比较 `failures=[] notes=[] problems=[]` |
+| 打包检查 `pack-check.ts --smoke-db`（真快照腿） | ✅ exit 0（101 s）；tarball `endfield-mcp-0.5.0-dev.0.tgz` 197533 B（sha256 `32d2aaa8…d773`，223 entries）；安装后 bin 依次过 stdio 握手（8 工具）、smoke-fixture（24 项）、smoke-http 两腿、smoke-stdio（真库 111 次调用）。复测曾因 `smoke-http.ts` 未跟进 `retryHint()` 改动的一条旧断言失败，断言已修复，修复后同一代码上复跑通过 |
+| 全量驱动遍历（loopback HTTP） | ✅ 6089 次调用 0 错误（墙钟 2:59）；592 范围 / 58007 行 / 2186 页遍历 0 失败；ADR-0003 对照 219/220 可检索并打开（唯一缺失 `cutscene_e0m2_2_03`，所属场景仍可解析）；150 条未知引用集合与上一轮逐条一致，阅读内容与上一轮逐字节一致（报告对比零内容差异）。延迟 p50 12.2 ms / p95 57.5 ms / max 531 ms，RSS ≈215 MiB（共享机器带载，仅作参考） |
+| 启动到可用（真快照，5 次） | ✅ 中位 863 ms（678–1269 ms，共享机器带载波动；含绑定代际时的 `quick_check`），五次均正确报告代际 `869ef7172a82` |
+| 跨代际行为 | ✅ 运行中导入新代际不切换当前进程（重启后生效）；重启后服务新代际；旧代游标被拒并附重开参数，按参数重读首页成功；双代际共存、`previous` 指针就位、`story verify` 通过。`EF_STORY_PIN` 锁定旧代际实测有效（两个候选包同 tag；tag≠pin 的拒绝分支已在复测中经真实 CLI 验证，导入被拒且不写任何文件） |
 | 离线行为 | ✅ 断网下六个快照工具与 `/health` 200 全部可用；wiki 工具快速失败且不影响后续本地调用；退役设置 `EF_DATA_PATH` 启动 WARN，指向的旧目录逐字节未动 |
-| 故障演练（10 项注入） | ✅ 8 项按设计（交叉配对包、错 schema/rules、截断与摘要不符下载、SIGKILL 中断、磁盘满、残锁与新导入并发、双导入并发、断电式杀循环）；2 项缺陷已修复——启动对所选代际增加 `quick_check` 完整性检查（当前 365 MB 快照约 0.6 s，损坏代际被跳过并回退上一代），无主残锁经短宽限即可接管（不再阻塞 30 分钟） |
+| 故障演练（10 项注入，复测） | ✅ 10 项按设计（交叉配对包、错 schema/rules、截断/翻转/摘要不符下载、SIGINT/SIGKILL 中断、磁盘满、损坏代际、store 杂物、只读 `EF_STORY_DB`、双导入并发、断电式杀循环）；上一轮的 2 项缺陷经真实路径复核已修复——损坏代际被启动 `quick_check` 跳过并回退上一代（当前 365 MB 快照约 0.6 s），无主残锁短宽限接管（busy 消息带属主 pid 与重试时机，不再阻塞 30 分钟）；修复轮新增行为逐项实测通过（首装失败即报真因、全部代际不可用时 `story install` 经锚点修复、重复导入先校验已装副本且损坏即替换、写锁 5 分钟心跳、pin 拒绝分支） |
 | live Wiki 探测（`smoke-live.ts`） | ✅ 描述性 bot UA 实测 `ef_wiki_search` 3679 hits、`ef_wiki_page` 五种 action 全过（2026-12-18 实测）；浏览器风格 UA 同环境收到 403 JS 质询（旧默认已弃用） |
 | live 发布发现（`smoke-sync.ts`） | ⚠️ 上游尚无 `reading-` 系列 Release，按设计 exit 2 并列出全部跳过标签与原因；发现→下载→安装链路由零网络单测覆盖 |
 | 生产部署 | `0.4.x` 在线稳定运行；`0.5.0` 待 tag 发布 |
