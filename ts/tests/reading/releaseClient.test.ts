@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   downloadAsset,
   listReleases,
@@ -43,7 +45,9 @@ const json = (
 ) => new Response(JSON.stringify(body), { status, headers });
 const API = "https://api.example";
 
-const SCRATCH = "/tmp/ef-release-client-test";
+// One scratch dir per test process: the downloads are created exclusively,
+// so a shared path would collide with a concurrent `bun test` run.
+const SCRATCH = join(tmpdir(), `ef-release-client-${process.pid}`);
 beforeEach(() => mkdirSync(SCRATCH, { recursive: true }));
 afterEach(() => rmTemp(SCRATCH));
 
