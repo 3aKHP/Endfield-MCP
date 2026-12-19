@@ -251,6 +251,11 @@ describe("acceptance comparison", () => {
     expect(r3.reviewFailures).toContain(
       "candidate summary is missing words integrity counts required by baseline",
     );
+
+    const compensated = structuredClone(base);
+    compensated.words!.EN = { total: 101, nonEmpty: 100, blank: 1 };
+    const r4 = compareBaseline(base, compensated);
+    expect(r4.reviewFailures).toEqual(["words EN blank increased: 0 → 1"]);
   });
 
   test("approval waives exact review findings only for matching generations and blocks reuse", () => {

@@ -223,7 +223,8 @@ function hasCompleteWords(base: Baseline): boolean {
   const entries = Object.entries(w);
   if (entries.length === 0) return false;
   return entries.every(
-    ([, v]) =>
+    ([lang, v]) =>
+      lang.length > 0 &&
       v !== null &&
       typeof v === "object" &&
       !Array.isArray(v) &&
@@ -232,7 +233,8 @@ function hasCompleteWords(base: Baseline): boolean {
       Number.isInteger(v.nonEmpty) &&
       v.nonEmpty >= 0 &&
       Number.isInteger(v.blank) &&
-      v.blank >= 0,
+      v.blank >= 0 &&
+      v.nonEmpty + v.blank === v.total,
   );
 }
 
@@ -1083,20 +1085,20 @@ async function main(): Promise<void> {
     ];
     const mainSources: string[] = [];
     const mainScenes: string[] = [];
-    const mainSourceSet = new Set<string>();
-    const mainSceneSet = new Set<string>();
     const branches: Record<string, string[]> = {};
     const collectKeySets = async (args: Record<string, unknown>, targetScenes: string[], targetSources: string[]) => {
+      const seenScenes = new Set(targetScenes);
+      const seenSources = new Set(targetSources);
       let cur: string | undefined;
       do {
         const pg = await dataOf("story", { ...args, cursor: cur });
         for (const row of pg.rows as Data[]) {
-          if (row.kind === "scene" && typeof row.id === "string" && !mainSceneSet.has(row.id)) {
-            mainSceneSet.add(row.id);
+          if (row.kind === "scene" && typeof row.id === "string" && !seenScenes.has(row.id)) {
+            seenScenes.add(row.id);
             targetScenes.push(row.id);
           }
-          if (typeof row.src === "string" && row.src && !mainSourceSet.has(row.src)) {
-            mainSourceSet.add(row.src);
+          if (typeof row.src === "string" && row.src && !seenSources.has(row.src)) {
+            seenSources.add(row.src);
             targetSources.push(row.src);
           }
         }
