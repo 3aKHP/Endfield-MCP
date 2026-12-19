@@ -12,9 +12,9 @@ versioning follows [Semantic Versioning](https://semver.org/).
   `ef_catalog`, `ef_story`, `ef_timeline`, `ef_character`, `ef_document`,
   `ef_wiki_search`, `ef_wiki_page`. Old tool names, parameters, return shapes
   and cursors are not kept as aliases. The per-tool mapping is listed in the
-  migration table in `README.md`; the tool-surface rationale and the recorded
-  `tools/list` size (10,641 bytes) are in
-  `docs/dev/adr/ADR-0004-tool-surface.md`.
+  migration table in `docs/migration-0.5.md` (linked from `README.md`); the
+  tool-surface rationale and the recorded `tools/list` size (10,641 bytes)
+  are in `docs/dev/adr/ADR-0004-tool-surface.md`.
 - **Game text now comes from an installed text snapshot, not synced bundles.**
   The mirror-synced zip assets (`endfield-tables.zip`, `endfield-story-CN.zip`,
   `endfield-worldview.zip`), their GitHub sync with the `GITHUB_MIRRORS`
@@ -36,12 +36,15 @@ versioning follows [Semantic Versioning](https://semver.org/).
   interrupted install never touches the generation in use. The generation a
   process starts on is integrity-checked (`quick_check`, ~0.6 s on the current
   365 MB snapshot) and a damaged one is skipped in favor of the previous one.
-  Writes are serialized by a single-writer lock with stale-lock takeover: a
-  lock left without an owner record is taken over after a 10 s grace, the
-  owner record carries a random token, and a writer whose lock was taken over
-  cannot delete the new holder's lock. Retired generations are pruned
-  automatically after an install or update, keeping the current, the previous
-  usable, the pinned and the in-use generations.
+  Writes are serialized by a single-writer lock with stale-lock takeover: the
+  holder refreshes the lock with a heartbeat every 5 minutes, and a lock that
+  nothing has refreshed for 30 minutes is taken over; a lock left without an
+  owner record is taken over after a 10 s grace, the owner record carries a
+  random token, and a writer whose lock was taken over cannot delete the new
+  holder's lock. Retired generations are pruned automatically after an
+  install or update — a retired generation is deleted only once it has been
+  out of use for a day, at the first install or update after that — keeping
+  the current, the previous usable, the pinned and the in-use generations.
 - **`endfield-mcp story` commands.** `status`, `install`, `update`,
   `import <dir>` and `verify` install, inspect and re-verify snapshots; each
   prints one JSON report to stdout, diagnostics go to stderr, and the server
@@ -99,7 +102,8 @@ versioning follows [Semantic Versioning](https://semver.org/).
   asserts the content list, exec bit and shebang, installs the tarball into a
   clean prefix and exercises the installed binary (fixture import, stdio
   handshake with all eight tools, smoke-http). CI runs that check on every
-  push and pull request (new Linux `package` job); on `v*` tag pushes CD runs
+  push to `main`/`dev` and on pull requests targeting them (new Linux
+  `package` job); on `v*` tag pushes CD runs
   it behind a tag/version gate (`scripts/release-refs.ts`: strict SemVer, tag
   must equal `ts/package.json` verbatim) and then publishes that one file via
   OIDC Trusted Publishing and attaches it to the GitHub Release. Manual
@@ -137,6 +141,25 @@ versioning follows [Semantic Versioning](https://semver.org/).
   instead of a raw `SyntaxError`; a challenge page served as HTTP 200
   produces the same readable error; and the structural errors inside the
   dialogue graph and level scripts are Chinese now.
+- **The first install reports its real outcome.** An install that fails
+  within the startup wait budget (no anchor, refused connection, HTTP 404) is
+  reported as failed with its reason and a retry command that works in that
+  state (`endfield-mcp story import <package dir>` while the anchor is
+  unfilled), instead of being announced as an install "running in the
+  background".
+- **`story install` repairs a store with no usable generation.** When every
+  installed generation fails the startup integrity check, the explicit
+  command goes on to the anchored install instead of repeating the same
+  unavailable hint forever; server startup keeps reporting and never
+  re-downloads on its own. The damaged generation stays as `previous` until
+  the next pointer move retires it and the prune drops it.
+- **A repeated install or import of an already-installed snapshot verifies
+  the installed copy first.** A healthy generation is left untouched
+  (`changed: false`); a damaged one is replaced by the freshly verified copy,
+  with a WARN on stderr saying so.
+- **The integrity failure reason stays readable on heavy damage.** When
+  `pragma quick_check` reports page damage across many rows, the reason
+  carries the first rows plus a total instead of quoting every row.
 
 ### Known issues
 
@@ -155,7 +178,7 @@ versioning follows [Semantic Versioning](https://semver.org/).
 - Windows is exercised by CI (typecheck / test / build on `windows-latest`)
   but has not been verified on a real Windows machine.
 - Reading-level limits carried over from the experiment: dialog graphs without
-  any edge cannot be entered (3 of 3,241 graph rows on the accepted
+  any edge cannot be entered (3 of 3,243 graph rows on the accepted
   candidate), chat reading skips the option and end nodes' own text, and
   unresolved targets return structured candidates instead of errors. The full
   list is in `STATUS.md`.
