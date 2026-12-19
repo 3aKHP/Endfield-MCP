@@ -88,7 +88,14 @@
       "scope": "1.1",
       "missions": [
         "e7m1",
-        "e7m2"
+        "e7m2",
+        "e7m3",
+        "e7m4",
+        "c27m1",
+        "c27m2",
+        "c27m3",
+        "c27m4",
+        "c27m5"
       ],
       "rows": 2014,
       "steps": 149,
@@ -119,16 +126,16 @@
   },
   "timeline": {
     "main": {
-      "rows": 5,
-      "scenes": 3
+      "rows": 89,
+      "scenes": 114
     },
     "invitation": {
-      "rows": 5
+      "rows": 8
     }
   },
   "character": {
-    "voices": 15,
-    "archives": 4,
+    "voices": 81,
+    "archives": 6,
     "stories": 12,
     "invitations": 2
   },
@@ -2017,11 +2024,89 @@
       "RichContentTable/text_e7m4_1/1"
     ],
     "branches": {
+      "dlg_c27m2_1": [
+        "1",
+        "21"
+      ],
+      "dlg_c27m2_14": [
+        "0",
+        "11"
+      ],
+      "dlg_c27m2_16": [
+        "6",
+        "7"
+      ],
+      "dlg_c27m4_14": [
+        "2",
+        "5"
+      ],
+      "dlg_e7m1_6": [
+        "7",
+        "26"
+      ],
       "dlg_e7m2_3d5": [
         "2",
         "6",
         "10",
         "14"
+      ],
+      "dlg_e7m2_6d5": [
+        "0",
+        "63"
+      ],
+      "dlg_e7m3_13": [
+        "2",
+        "10",
+        "12"
+      ],
+      "dlg_e7m3_14": [
+        "10",
+        "11"
+      ],
+      "dlg_e7m3_15": [
+        "2",
+        "14"
+      ],
+      "dlg_e7m4_4": [
+        "1",
+        "2"
+      ],
+      "dlg_e7m4_5": [
+        "4",
+        "16",
+        "22"
+      ],
+      "dlg_e7m4_8": [
+        "2",
+        "4"
+      ],
+      "dlg_sm2l9m1_7": [
+        "15",
+        "16"
+      ],
+      "dlg_sm2l9m1_8": [
+        "2",
+        "5"
+      ],
+      "sns_c27m1_1": [
+        "option_sns_c27m1_1_2_001",
+        "option_sns_c27m1_1_2_002"
+      ],
+      "sns_c27m1_2": [
+        "option_sns_c27m1_2_1_001",
+        "option_sns_c27m1_2_1_002"
+      ],
+      "sns_c27m2_1": [
+        "option_sns_c27m2_1_1_001",
+        "option_sns_c27m2_1_1_002"
+      ],
+      "sns_c27m5_1": [
+        "option_sns_c27m5_1_1_001",
+        "option_sns_c27m5_1_1_002"
+      ],
+      "sns_sm2l9m1_1": [
+        "option_sns_sm2l9m1_1_3_001",
+        "option_sns_sm2l9m1_1_3_002"
       ]
     }
   },

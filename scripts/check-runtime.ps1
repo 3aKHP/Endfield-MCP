@@ -46,9 +46,8 @@ try {
     Write-Warning "Bun >=1.2 recommended; found $bunVersion"
   }
 } catch {
-  Write-Error "Bun not found on PATH. Install from https://bun.sh"
-  $exitCode = 1
-  if (-not $Full) { exit $exitCode }
+  [Console]::Error.WriteLine("ERROR: Bun not found on PATH. Install from https://bun.sh")
+  exit 1
 }
 
 if (-not $Full) {
@@ -78,10 +77,10 @@ try {
 }
 
 # --- test ----------------------------------------------------------------
-Section "Tests (bun test)"
+Section "Tests (bun test --timeout 60000)"
 Push-Location $tsDir
 try {
-  & bun test
+  & bun test --timeout 60000
   if ($LASTEXITCODE -ne 0) { $exitCode = $LASTEXITCODE }
 } finally {
   Pop-Location

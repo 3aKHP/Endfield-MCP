@@ -35,10 +35,7 @@ if command -v bun >/dev/null 2>&1; then
   fi
 else
   echo "ERROR: Bun not found on PATH. Install from https://bun.sh" >&2
-  exit_code=1
-  if [[ "$full" -eq 0 ]]; then
-    exit "$exit_code"
-  fi
+  exit 1
 fi
 
 if [[ "$full" -eq 0 ]]; then

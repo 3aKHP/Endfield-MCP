@@ -127,7 +127,12 @@
     "mainSources": [
       "DialogTextTable/dlg_tmain1_2_1"
     ],
-    "branches": {}
+    "branches": {
+      "sns_tmain1_1": [
+        "c1",
+        "c2"
+      ]
+    }
   },
   "words": {
     "BR": {

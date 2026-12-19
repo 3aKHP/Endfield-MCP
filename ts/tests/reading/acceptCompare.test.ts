@@ -269,6 +269,7 @@ describe("acceptance comparison", () => {
       schema: "efdp-reading-approval/1",
       reason: "official revision removed 2 obsolete stub lines",
       baselineSnapshot: base.package.snapshot,
+      baselineDatabaseSha256: base.package.database.sha256,
       candidateSnapshot: candidate.package.snapshot,
       candidateDatabaseSha256: candidate.package.database.sha256,
       approvedChanges: ["mission rows dropped: 30 → 28"],
@@ -277,6 +278,12 @@ describe("acceptance comparison", () => {
     const ok = compareBaseline(base, candidate, approval);
     expect(ok.failures).toEqual([]);
     expect(ok.notes.some((n) => n.includes("[approved]"))).toBe(true);
+
+    // Reusing the exact same approval on a different baseline DB MUST block.
+    const otherBase = structuredClone(base);
+    otherBase.package.database = { bytes: 20, sha256: "f".repeat(64) };
+    const blockedBase = compareBaseline(otherBase, candidate, approval);
+    expect(blockedBase.hardFailures.some((f) => f.includes("approval record does not match"))).toBe(true);
 
     // Reusing the exact same approval on a different candidate MUST block.
     const other = structuredClone(candidate);
@@ -302,7 +309,7 @@ describe("approval record validation", () => {
     if (root) rmTemp(root);
   });
 
-  test("rejects wildcard or empty approvedChanges", () => {
+  test("rejects wildcard, empty approvedChanges, or missing baselineDatabaseSha256", () => {
     const wildcard = join(root, "wild.json");
     writeFileSync(
       wildcard,
@@ -310,6 +317,7 @@ describe("approval record validation", () => {
         schema: "efdp-reading-approval/1",
         reason: "blanket",
         baselineSnapshot: "a".repeat(64),
+        baselineDatabaseSha256: "d".repeat(64),
         candidateSnapshot: "b".repeat(64),
         candidateDatabaseSha256: "c".repeat(64),
         approvedChanges: ["*"],
@@ -324,11 +332,26 @@ describe("approval record validation", () => {
         schema: "efdp-reading-approval/1",
         reason: "none",
         baselineSnapshot: "a".repeat(64),
+        baselineDatabaseSha256: "d".repeat(64),
         candidateSnapshot: "b".repeat(64),
         candidateDatabaseSha256: "c".repeat(64),
         approvedChanges: [],
       }),
     );
     expect(loadApproval(empty).ok).toBe(false);
+
+    const missingBaseDb = join(root, "no-base-db.json");
+    writeFileSync(
+      missingBaseDb,
+      JSON.stringify({
+        schema: "efdp-reading-approval/1",
+        reason: "missing baseline DB digest",
+        baselineSnapshot: "a".repeat(64),
+        candidateSnapshot: "b".repeat(64),
+        candidateDatabaseSha256: "c".repeat(64),
+        approvedChanges: ["mission rows dropped: 30 → 28"],
+      }),
+    );
+    expect(loadApproval(missingBaseDb).ok).toBe(false);
   });
 });
