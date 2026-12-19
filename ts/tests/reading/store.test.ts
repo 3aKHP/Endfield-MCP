@@ -13,6 +13,7 @@ import { gunzipSync } from "node:zlib";
 import {
   FIXTURE_TAG,
   buildPackage,
+  captureStderr,
   copyFixture,
   fixtureManifest,
   readPackage,
@@ -178,6 +179,45 @@ describe("generation store", () => {
     expect(() =>
       verifyDatabase(damaged, fixtureManifest(), coverage),
     ).toThrow(/wrong # of entries in index/);
+  });
+
+  test("a repeated install replaces a damaged generation and keeps a healthy one", async () => {
+    const { dir, home, store } = sandbox();
+    const pkg = copyFixture(join(dir, "a"));
+    await store.install(localPackage(pkg));
+    const snapshot = (await store.current())!.snapshot;
+    const dbPath = join(home, "generations", snapshot, READING_FILES.database);
+    const metaPath = join(home, "generations", snapshot, "meta.json");
+    const pristine = readFileSync(dbPath);
+    const metaBefore = readFileSync(metaPath, "utf8");
+
+    // A healthy generation is trusted as it is: same report, bytes and
+    // metadata untouched.
+    const healthy = await captureStderr(async () => {
+      const outcome = await store.install(localPackage(pkg));
+      expect(outcome.changed).toBe(false);
+    });
+    expect(readFileSync(dbPath).equals(pristine)).toBe(true);
+    expect(readFileSync(metaPath, "utf8")).toBe(metaBefore);
+    expect(healthy).not.toMatch(/替换/);
+
+    // Damage past the identity fields: the identity reads fine, so the
+    // repeat install is the only repair — it must replace the directory
+    // with the copy it just verified. The pointer already names this
+    // snapshot, so `changed` stays false and the WARN line is the record.
+    const bytes = Buffer.from(pristine);
+    for (let i = 0; i < 32; i++) bytes[8192 + i] ^= 0xff;
+    writeFileSync(dbPath, bytes);
+    const output = await captureStderr(async () => {
+      const outcome = await store.install(localPackage(pkg));
+      expect(outcome.changed).toBe(false);
+    });
+    expect(output).toMatch(/校验失败/);
+    expect(output).toMatch(/替换/);
+    expect(readFileSync(dbPath).equals(pristine)).toBe(true);
+    expect(listing(join(home, "staging"))).toEqual([]);
+    expect((await store.resolve()).info?.snapshot).toBe(snapshot);
+    await store.verify();
   });
 
   test("a held lock blocks a second writer and a stale lock is taken over", async () => {

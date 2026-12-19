@@ -20,11 +20,13 @@ import {
   statfs,
 } from "node:fs/promises";
 import { join } from "node:path";
+import { createLogger } from "../utils/log.js";
 import { READING_FILES, type ReadingManifest } from "./contract.js";
 import { withFsRetry } from "./fsRetry.js";
 import {
   hasLiveLease,
   readGeneration,
+  verifyGeneration,
   writeMeta,
   type GenerationInfo,
 } from "./generation.js";
@@ -39,6 +41,8 @@ import {
   writePointer,
   type StorePaths,
 } from "./layout.js";
+
+const log = createLogger("ef.reading");
 
 /** A generation out of use for this long, and unread, may be dropped. */
 const RETIRE_GRACE_MS = 24 * 60 * 60_000;
@@ -136,7 +140,35 @@ async function promote(
   manifest: ReadingManifest,
 ): Promise<InstallOutcome> {
   const dir = generationPath(paths, manifest.snapshot);
-  let info = await readGeneration(dir);
+  let aside: string | null = null;
+  const existing = await readGeneration(dir);
+  if (existing) {
+    // A readable identity is not a usable generation: when the stored body
+    // of this very snapshot is damaged, the repeat install (a repeated
+    // `story import`, or the anchored install of an all-unusable store) is
+    // the repair, so the staged copy that just passed every check replaces
+    // the directory instead of being discarded.
+    try {
+      await verifyGeneration(existing);
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      log(
+        "WARN",
+        `已安装的文本快照代际 ${existing.tag} 校验失败（${reason}），正在用本次校验通过的安装替换`,
+      );
+      // The aside lives in staging, outside `generations/`: a leftover that
+      // the next install wipes cannot list as a generation there.
+      aside = join(paths.staging, `replaced-${randomUUID()}`);
+      try {
+        await rename(dir, aside);
+      } catch (renameErr) {
+        throw Error(
+          `损坏的文本快照代际 ${existing.tag} 无法被替换（${renameErr instanceof Error ? renameErr.message : String(renameErr)}）。可能有进程（如正在运行的服务）仍打开该文件，请停止服务后重新运行安装`,
+        );
+      }
+    }
+  }
+  let info = aside === null ? existing : null;
   if (!info) {
     // An interrupted install may have left a directory without its files.
     await withFsRetry(() => rm(dir, { recursive: true, force: true }));
@@ -155,6 +187,9 @@ async function promote(
     await writeMeta(dir, { installedAt: Date.now(), retiredAt: null });
     info = await readGeneration(dir);
     if (!info) throw Error("安装后的代际目录无法读取");
+  }
+  if (aside !== null) {
+    await rm(aside, { recursive: true, force: true }).catch(() => undefined);
   }
   const before = await readPointer(paths, "current");
   if (before !== info.snapshot) {
