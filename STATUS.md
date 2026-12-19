@@ -6,7 +6,7 @@ _Last updated: 2026-12-19_
 
 | 实现 | 版本 | 状态 |
 |------|------|------|
-| TypeScript（Bun） | 0.5.0 | 发布准备中——文本快照首个 minor：游戏文本改由本地文本快照（`efdp-reading/v1`）供数，工具面收敛为 8 个 `ef_*` 工具，208 单测全绿 |
+| TypeScript（Bun） | 0.5.0 | 发布准备中——文本快照首个 minor：游戏文本改由本地文本快照（`efdp-reading/v1`）供数，工具面收敛为 8 个 `ef_*` 工具，217 单测全绿 |
 
 - 当前工具：8 个（6 快照 + 2 Wiki）
 - 单实现：仅 TypeScript / Bun（不搞双实现——TS 一套覆盖 stdio + HTTP）
@@ -44,7 +44,7 @@ Wiki 内容以英文为主；调用方 LLM 负责桥接到用户语言。快照�
 | 8 | `ef_wiki_page` | endfield.wiki.gg | 0.5.0 |
 
 - 19 个旧工具不保留别名；按调用任务组织的工具面决策见 [ADR-0004](docs/dev/adr/ADR-0004-tool-surface.md)。
-- `tools/list` 序列化字节数 **10,641**（实验版 5,836；差距主要为受保护的参数描述与枚举，参数 schema 约 7.2 KB 是不削弱参数指引的地板）。该度量为 ADR-0004 要求记录的指标。
+- `tools/list` 序列化字节数 **10,641**（实验版 5,836；差距主要为受保护的参数描述与枚举，参数 schema 实测 6,867 B，约 6.7 KB，是不削弱参数指引的地板）。该度量为 ADR-0004 要求记录的指标。
 
 ## 仓库结构
 
@@ -75,7 +75,7 @@ Endfield-MCP/
 │   │   │   ├── stdio.ts         # StdioServerTransport 封装
 │   │   │   └── http.ts          # Stateless Streamable HTTP（`/health` 无可用快照时 503）
 │   │   └── utils/
-│   ├── tests/                   # bun:test（208 pass / 24 skip，零网络；`tests/reading/` 含门禁基线）
+│   ├── tests/                   # bun:test（217 pass / 24 skip，零网络；`tests/reading/` 含门禁基线）
 │   ├── scripts/
 │   │   ├── build.ts             # tsc emit 构建
 │   │   ├── pack-check.ts        # 打包检查：pack → 内容清单 → 干净安装 → 夹具导入与工具握手
@@ -113,7 +113,7 @@ Endfield-MCP/
 | 检查项 | 结果 |
 |--------|------|
 | `bun run typecheck` | ✅ 零错误（Bun 1.3.14） |
-| `bun test` | ✅ **208 pass / 24 skip / 0 fail**（零网络；真库腿 `EF_STORY_DB=<库> bun test` 0 fail） |
+| `bun test` | ✅ **217 pass / 24 skip / 0 fail**（零网络；真库腿 `EF_STORY_DB=<库> bun test` 0 fail） |
 | 验收门禁 `accept:reading`（候选三件套，零网络） | ✅ exit 0；安装 9.7 s + 检查 16.3 s，共 2167 次调用，墙钟 29.2 s。数字：591 任务 / 1983 页 / 50295 行；主线 1.1 默认 63 页/2014 行 + guide+appendix 68 页/2174 行/149 步；邀约提弗洛斯 13 页/392 行/38 步；与随仓基线比较 `failures=[] notes=[] problems=[]` |
 | 打包检查 `pack-check.ts --smoke-db`（真快照腿） | ✅ exit 0（1:20.9）；tarball 182335 B（sha256 `7238f801…`，220 entries，byte-identical 复现）；安装后 bin 依次过 stdio 握手（8 工具）、smoke-fixture（24 项）、smoke-http、smoke-stdio（真库 111 次调用） |
 | 全量驱动遍历（loopback HTTP） | ✅ 6089 次调用 0 错误（墙钟 2:34）；592 范围 / 58007 行 / 2186 页遍历 0 失败；ADR-0003 对照 219/220 可检索并打开（唯一缺失 `cutscene_e0m2_2_03`，所属场景仍可解析）；150 条未知引用集合与上一轮逐条一致。延迟 p50 11.1 ms / p95 46.2 ms / max 865 ms，RSS ≈250 MiB（共享机器，仅作参考） |
@@ -128,7 +128,7 @@ Endfield-MCP/
 
 ### 阅读能力边界（代码如此，属设计或实验既有行为）
 
-- 零边对话图走不到入口（路由要求入口有出边），其正文只以未映射行出现在附录；候选库口径 3 / 3241 条 graph 行。
+- 零边对话图走不到入口（路由要求入口有出边），其正文只以未映射行出现在附录；候选库口径 3 / 3243 条 graph 行。
 - 有边但无来源记录的对话图（样本库 348 条，其中零边且无来源 3 条）与无来源记录的通讯（样本库 10 条）：`ef_document` 返回空页并带 `read` 入口，可按 ID 直达，但不出现在任何来源引用里。
 - 通讯阅读不读选项节点与结束节点自身的正文。
 - `review` 清单按设计包含停在分支或选择点的场景与缺文本的场景；翻完不保证完整演出（候选库上主线 1.1 review 46、邀约 3）。
