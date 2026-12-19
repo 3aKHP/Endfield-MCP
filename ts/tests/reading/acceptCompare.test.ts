@@ -4,8 +4,17 @@
  * order fails, and an empty baseline category stays acceptable.
  */
 
-import { describe, expect, test } from "bun:test";
-import { compareBaseline, type Baseline } from "../../scripts/reading-accept.js";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  compareBaseline,
+  loadApproval,
+  type Approval,
+  type Baseline,
+} from "../../scripts/reading-accept.js";
+import { rmTemp } from "./helpers.js";
 
 const asset = (bytes: number): { bytes: number; sha256: string } => ({
   bytes,
@@ -137,5 +146,157 @@ describe("acceptance comparison", () => {
     expect(failures).toEqual([]);
     expect(notes.some((n) => n.includes("snapshot"))).toBe(true);
     expect(notes.some((n) => n.includes("database digest"))).toBe(true);
+  });
+
+  test("halved chat, mission rows, and main rows fail with three specific regressions", () => {
+    const doubled = baseline();
+    doubled.catalog.chat.total = 804;
+    doubled.missions.rows = 100590;
+    doubled.questions.main.rows = 4028;
+
+    const observed = baseline();
+    observed.catalog.chat.total = 402;
+    observed.missions.rows = 50295;
+    observed.questions.main.rows = 2014;
+
+    const result = compareBaseline(doubled, observed);
+    expect(result.hardFailures).toEqual([]);
+    expect(result.reviewFailures).toHaveLength(3);
+    expect(result.failures).toContain("catalog chat dropped: 804 → 402");
+    expect(result.failures).toContain("mission rows dropped: 100590 → 50295");
+    expect(result.failures).toContain("main rows dropped: 4028 → 2014");
+  });
+
+  test("pure paging shift and gzip-only change do not fail", () => {
+    const now = baseline();
+    now.missions.pages = 6;
+    now.questions.main.pages = 3;
+    now.package.gzip = { bytes: 11, sha256: "f".repeat(64) };
+    const { failures, notes } = compareBaseline(baseline(), now);
+    expect(failures).toEqual([]);
+    expect(notes.some((n) => n.includes("mission pages"))).toBe(true);
+    expect(notes.some((n) => n.includes("gzip digest"))).toBe(true);
+  });
+
+  test("removed source, lost branch, or swapped scenes fail even if total grew", () => {
+    const base = baseline({
+      keySets: {
+        mainScenes: ["dlg_1", "dlg_2", "dlg_3"],
+        mainSources: ["DialogTextTable/a", "DialogTextTable/b"],
+        branches: { dlg_1: ["n2", "n3"] },
+      },
+    });
+
+    const removedSrc = structuredClone(base);
+    removedSrc.missions.rows = 50; // total grew
+    removedSrc.keySets!.mainSources = [
+      "DialogTextTable/b",
+      "DialogTextTable/c",
+      "DialogTextTable/d",
+    ];
+    const r1 = compareBaseline(base, removedSrc);
+    expect(r1.failures.some((f) => f.includes("DialogTextTable/a"))).toBe(true);
+
+    const lostBranch = structuredClone(base);
+    lostBranch.missions.rows = 50;
+    lostBranch.keySets!.branches = { dlg_1: ["n2", "n4"] };
+    const r2 = compareBaseline(base, lostBranch);
+    expect(r2.failures.some((f) => f.includes("dlg_1:n3"))).toBe(true);
+
+    const swappedScenes = structuredClone(base);
+    swappedScenes.keySets!.mainScenes = ["dlg_2", "dlg_1", "dlg_3"];
+    const r3 = compareBaseline(base, swappedScenes);
+    expect(r3.failures.some((f) => f.includes("dlg_1↔dlg_2"))).toBe(true);
+
+    const removedChat = structuredClone(base);
+    removedChat.questions.invitation.chats = ["sns_2"];
+    const r4 = compareBaseline(base, removedChat);
+    expect(r4.failures.some((f) => f.includes("sns_1"))).toBe(true);
+  });
+
+  test("search drop and zeroed domain are diagnosed distinctly", () => {
+    const droppedSearch = baseline();
+    droppedSearch.search.literal = 2;
+    const r1 = compareBaseline(baseline(), droppedSearch);
+    expect(r1.failures).toContain("search literal dropped: 4 → 2");
+
+    const zeroDomain = baseline();
+    zeroDomain.catalog.chat.total = 0;
+    const r2 = compareBaseline(baseline(), zeroDomain);
+    expect(r2.hardFailures).toContain("catalog scope chat is empty");
+  });
+
+  test("approval waives exact review findings only for matching generations and blocks reuse", () => {
+    const base = baseline();
+    const candidate = baseline();
+    candidate.package.snapshot = "c".repeat(64);
+    candidate.package.database = { bytes: 25, sha256: "d".repeat(64) };
+    candidate.missions.rows = 28;
+
+    const approval: Approval = {
+      schema: "efdp-reading-approval/1",
+      reason: "official revision removed 2 obsolete stub lines",
+      baselineSnapshot: base.package.snapshot,
+      candidateSnapshot: candidate.package.snapshot,
+      candidateDatabaseSha256: candidate.package.database.sha256,
+      approvedChanges: ["mission rows dropped: 30 → 28"],
+    };
+
+    const ok = compareBaseline(base, candidate, approval);
+    expect(ok.failures).toEqual([]);
+    expect(ok.notes.some((n) => n.includes("[approved]"))).toBe(true);
+
+    // Reusing the exact same approval on a different candidate MUST block.
+    const other = structuredClone(candidate);
+    other.package.database = { bytes: 26, sha256: "e".repeat(64) };
+    const blocked = compareBaseline(base, other, approval);
+    expect(blocked.hardFailures.some((f) => f.includes("approval record does not match"))).toBe(true);
+    expect(blocked.failures.some((f) => f.includes("mission rows dropped"))).toBe(true);
+
+    // Approval can never waive a hard failure.
+    const hard = structuredClone(candidate);
+    hard.catalog.chat.total = 0;
+    const hardBlocked = compareBaseline(base, hard, approval);
+    expect(hardBlocked.hardFailures).toContain("catalog scope chat is empty");
+  });
+});
+
+describe("approval record validation", () => {
+  let root = "";
+  beforeAll(() => {
+    root = mkdtempSync(join(tmpdir(), "ef-approval-"));
+  });
+  afterAll(() => {
+    if (root) rmTemp(root);
+  });
+
+  test("rejects wildcard or empty approvedChanges", () => {
+    const wildcard = join(root, "wild.json");
+    writeFileSync(
+      wildcard,
+      JSON.stringify({
+        schema: "efdp-reading-approval/1",
+        reason: "blanket",
+        baselineSnapshot: "a".repeat(64),
+        candidateSnapshot: "b".repeat(64),
+        candidateDatabaseSha256: "c".repeat(64),
+        approvedChanges: ["*"],
+      }),
+    );
+    expect(loadApproval(wildcard).ok).toBe(false);
+
+    const empty = join(root, "empty.json");
+    writeFileSync(
+      empty,
+      JSON.stringify({
+        schema: "efdp-reading-approval/1",
+        reason: "none",
+        baselineSnapshot: "a".repeat(64),
+        candidateSnapshot: "b".repeat(64),
+        candidateDatabaseSha256: "c".repeat(64),
+        approvedChanges: [],
+      }),
+    );
+    expect(loadApproval(empty).ok).toBe(false);
   });
 });

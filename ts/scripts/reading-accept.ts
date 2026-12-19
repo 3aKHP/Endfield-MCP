@@ -33,6 +33,7 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
@@ -118,35 +119,131 @@ export interface Baseline {
     lore: { category: string; group: string; item: string } | null;
     wiki: { category: string; group: string; entry: string } | null;
   };
+  /** Optional stable ID sets for detecting hidden losses even when totals grow. */
+  keySets?: {
+    mainScenes?: string[];
+    mainSources?: string[];
+    branches?: Record<string, string[]>;
+  };
+}
+
+export interface Approval {
+  schema: "efdp-reading-approval/1";
+  reason: string;
+  baselineSnapshot: string;
+  candidateSnapshot: string;
+  candidateDatabaseSha256: string;
+  baselineDatabaseSha256?: string;
+  /** Exact reviewable finding messages approved for this generation pair. */
+  approvedChanges: string[];
 }
 
 export interface Comparison {
   failures: string[];
+  /** Hard structural failures that an approval record cannot waive. */
+  hardFailures: string[];
+  /** Reviewable regressions or losses that require a matching approval. */
+  reviewFailures: string[];
   notes: string[];
 }
 
 const grew = (label: string, base: number, now: number): string =>
   `${label} ${base} → ${now} (${now > base ? "grew" : "changed"})`;
 
+const dropped = (label: string, base: number, now: number): string =>
+  `${label} dropped: ${base} → ${now}`;
+
+const HEX64 = /^[0-9a-f]{64}$/;
+
 /**
- * Compare an observed summary with the baseline. Fatal when a whole category
- * is empty, the tool list changed, or a key identifier moved; everything
- * else — growth, small count changes, a different package — is a note.
+ * Validate and load a reviewed revision approval record.
+ * Wildcards or empty reason/approvedChanges are rejected outright.
  */
-export function compareBaseline(base: Baseline, now: Baseline): Comparison {
-  const failures: string[] = [];
+export function loadApproval(
+  path: string,
+): { ok: true; approval: Approval } | { ok: false; reason: string } {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(path, "utf8"));
+  } catch (err) {
+    return {
+      ok: false,
+      reason: `approval ${path} cannot be read: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+  const a = parsed as Partial<Approval>;
+  if (
+    !a ||
+    a.schema !== "efdp-reading-approval/1" ||
+    typeof a.reason !== "string" ||
+    !a.reason.trim() ||
+    typeof a.baselineSnapshot !== "string" ||
+    !HEX64.test(a.baselineSnapshot) ||
+    typeof a.candidateSnapshot !== "string" ||
+    !HEX64.test(a.candidateSnapshot) ||
+    typeof a.candidateDatabaseSha256 !== "string" ||
+    !HEX64.test(a.candidateDatabaseSha256) ||
+    (a.baselineDatabaseSha256 !== undefined &&
+      (typeof a.baselineDatabaseSha256 !== "string" ||
+        !HEX64.test(a.baselineDatabaseSha256))) ||
+    !Array.isArray(a.approvedChanges) ||
+    a.approvedChanges.length === 0 ||
+    a.approvedChanges.some((c) => typeof c !== "string" || !c.trim() || c.includes("*"))
+  ) {
+    return {
+      ok: false,
+      reason: `approval ${path} is malformed (requires efdp-reading-approval/1, reason, 64-hex identities, and explicit non-wildcard approvedChanges)`,
+    };
+  }
+  return { ok: true, approval: a as Approval };
+}
+
+/** Check whether relative order of surviving baseline items changed. */
+function orderChanged(baseList: string[], nowList: string[]): string[] {
+  const pos = new Map(nowList.map((id, i) => [id, i]));
+  const surviving = baseList.filter((id) => pos.has(id));
+  const swapped: string[] = [];
+  for (let i = 1; i < surviving.length; i++) {
+    const prev = surviving[i - 1]!;
+    const cur = surviving[i]!;
+    if (pos.get(cur)! < pos.get(prev)!) {
+      swapped.push(`${prev}↔${cur}`);
+    }
+  }
+  return swapped;
+}
+
+/**
+ * Compare an observed summary with the previous approved baseline.
+ *
+ * - Hard failures (missing domain/scope, tool change, broken layering, empty
+ *   timeline/invitations) can never be waived.
+ * - Reviewable regressions (any count drop, removed ID/source/branch, or
+ *   reordered key scenes) fail non-zero unless waived verbatim by a valid
+ *   approval record bound to both generation snapshots and the candidate DB digest.
+ * - Pure growth, pure paging adjustments, and gzip-only changes are notes.
+ */
+export function compareBaseline(
+  base: Baseline,
+  now: Baseline,
+  approval: Approval | null = null,
+): Comparison {
+  const hardFailures: string[] = [];
+  const reviewFailures: string[] = [];
   const notes: string[] = [];
   const differ = (a: unknown, b: unknown): boolean =>
     JSON.stringify(a) !== JSON.stringify(b);
 
-  if (differ(base.tools, now.tools)) failures.push("the tool list changed");
+  if (differ(base.tools, now.tools)) hardFailures.push("the tool list changed");
 
   for (const [scope, entry] of Object.entries(base.catalog)) {
     const seen = now.catalog[scope];
-    if (!seen) failures.push(`catalog scope ${scope} disappeared`);
+    if (!seen) hardFailures.push(`catalog scope ${scope} disappeared`);
     else if (entry.total > 0 && seen.total === 0)
-      failures.push(`catalog scope ${scope} is empty`);
-    else if (seen.total !== entry.total)
+      hardFailures.push(`catalog scope ${scope} is empty`);
+    else if (seen.total < entry.total)
+      reviewFailures.push(dropped(`catalog ${scope}`, entry.total, seen.total));
+    else if (seen.total > entry.total)
       notes.push(grew(`catalog ${scope}`, entry.total, seen.total));
     if (seen && differ(entry.sample, seen.sample))
       notes.push(`catalog ${scope} sample changed`);
@@ -165,20 +262,22 @@ export function compareBaseline(base: Baseline, now: Baseline): Comparison {
   const q = base.questions.main;
   const n = now.questions.main;
   if (q.scope !== n.scope)
-    failures.push(`main scope moved: ${q.scope} → ${n.scope}`);
+    hardFailures.push(`main scope moved: ${q.scope} → ${n.scope}`);
   if (differ(q.missions, n.missions))
-    failures.push("the main scope mission order changed");
+    reviewFailures.push(
+      `main scope mission order changed: ${q.missions.join(",")} → ${n.missions.join(",")}`,
+    );
   if (base.questions.invitation.scope !== now.questions.invitation.scope)
-    failures.push(
+    hardFailures.push(
       `invitation scope moved: ${base.questions.invitation.scope} → ${now.questions.invitation.scope}`,
     );
   if (q.target !== n.target)
     notes.push(`main question target ${q.target} → ${n.target}`);
 
-  const counts: Array<[string, number, number]> = [
+  // Counts whose decrease signals content/accessibility loss (reviewable).
+  const strictCounts: Array<[string, number, number]> = [
     ["missions traversed", base.missions.traversed, now.missions.traversed],
     ["mission rows", base.missions.rows, now.missions.rows],
-    ["mission pages", base.missions.pages, now.missions.pages],
     ["main rows", q.rows, n.rows],
     ["main steps", q.steps, n.steps],
     [
@@ -187,15 +286,30 @@ export function compareBaseline(base: Baseline, now: Baseline): Comparison {
       now.questions.mainGuide.rows,
     ],
     [
+      "guide+appendix steps",
+      base.questions.mainGuide.steps,
+      now.questions.mainGuide.steps,
+    ],
+    [
       "invitation rows",
       base.questions.invitation.rows,
       now.questions.invitation.rows,
+    ],
+    [
+      "invitation steps",
+      base.questions.invitation.steps,
+      now.questions.invitation.steps,
     ],
     ["search literal", base.search.literal, now.search.literal],
     ["search speaker", base.search.speaker, now.search.speaker],
     ["search voice", base.search.voice, now.search.voice],
     ["search regex", base.search.regex, now.search.regex],
     ["timeline main rows", base.timeline.main.rows, now.timeline.main.rows],
+    [
+      "timeline main scenes",
+      base.timeline.main.scenes,
+      now.timeline.main.scenes,
+    ],
     [
       "timeline invitation rows",
       base.timeline.invitation.rows,
@@ -204,24 +318,137 @@ export function compareBaseline(base: Baseline, now: Baseline): Comparison {
     ["character voices", base.character.voices, now.character.voices],
     ["character archives", base.character.archives, now.character.archives],
     ["character stories", base.character.stories, now.character.stories],
+    [
+      "character invitations",
+      base.character.invitations,
+      now.character.invitations,
+    ],
     ["scene records", base.document.scene, now.document.scene],
     ["translations", base.document.translations, now.document.translations],
   ];
-  for (const [label, a, b] of counts) if (a !== b) notes.push(grew(label, a, b));
+  for (const [label, a, b] of strictCounts) {
+    if (b < a) reviewFailures.push(dropped(label, a, b));
+    else if (b > a) notes.push(grew(label, a, b));
+  }
 
-  if (differ(base.questions.invitation.chats, now.questions.invitation.chats))
-    notes.push("the invitation chat threads changed");
+  // Pure paging count shifts are reported as notes, never false-positive drops.
+  const pagingCounts: Array<[string, number, number]> = [
+    ["mission pages", base.missions.pages, now.missions.pages],
+    ["main pages", q.pages, n.pages],
+    [
+      "guide+appendix pages",
+      base.questions.mainGuide.pages,
+      now.questions.mainGuide.pages,
+    ],
+    [
+      "invitation pages",
+      base.questions.invitation.pages,
+      now.questions.invitation.pages,
+    ],
+  ];
+  for (const [label, a, b] of pagingCounts)
+    if (a !== b) notes.push(grew(label, a, b));
+
+  // Removed invitation chats fail even if total counts grew.
+  const nowChatSet = new Set(now.questions.invitation.chats);
+  const removedChats = base.questions.invitation.chats.filter(
+    (id) => !nowChatSet.has(id),
+  );
+  if (removedChats.length) {
+    reviewFailures.push(
+      `invitation chat threads removed: ${removedChats.join(",")}`,
+    );
+  } else if (differ(base.questions.invitation.chats, now.questions.invitation.chats)) {
+    notes.push("the invitation chat threads changed (new threads added)");
+  }
+
+  // Optional key-set integrity checks catch silent losses even when totals grow.
+  if (base.keySets && now.keySets) {
+    if (base.keySets.mainSources && now.keySets.mainSources) {
+      const present = new Set(now.keySets.mainSources);
+      const lost = base.keySets.mainSources.filter((id) => !present.has(id));
+      if (lost.length) {
+        const preview = lost.slice(0, 10).join(",");
+        reviewFailures.push(
+          `main sources removed (${lost.length}): ${preview}${lost.length > 10 ? ",..." : ""}`,
+        );
+      }
+    }
+    if (base.keySets.mainScenes && now.keySets.mainScenes) {
+      const present = new Set(now.keySets.mainScenes);
+      const lost = base.keySets.mainScenes.filter((id) => !present.has(id));
+      if (lost.length) {
+        reviewFailures.push(
+          `main scenes removed (${lost.length}): ${lost.slice(0, 10).join(",")}`,
+        );
+      }
+      const swapped = orderChanged(base.keySets.mainScenes, now.keySets.mainScenes);
+      if (swapped.length) {
+        reviewFailures.push(
+          `main scene order changed: ${swapped.slice(0, 10).join(",")}`,
+        );
+      }
+    }
+    if (base.keySets.branches && now.keySets.branches) {
+      const lostBranches: string[] = [];
+      for (const [sceneId, baseChoices] of Object.entries(base.keySets.branches)) {
+        const nowChoices = new Set(now.keySets.branches[sceneId] ?? []);
+        for (const ch of baseChoices) {
+          if (!nowChoices.has(ch)) lostBranches.push(`${sceneId}:${ch}`);
+        }
+      }
+      if (lostBranches.length) {
+        reviewFailures.push(
+          `branch choices removed (${lostBranches.length}): ${lostBranches.slice(0, 10).join(",")}`,
+        );
+      }
+    }
+  }
+
   if (!now.timeline.main.scenes)
-    failures.push("the main timeline has no scenes");
+    hardFailures.push("the main timeline has no scenes");
   if (base.character.invitations > 0 && now.character.invitations === 0)
-    failures.push("the character lost every invitation scope");
+    hardFailures.push("the character lost every invitation scope");
   for (const kind of ["lore", "wiki"] as const) {
     const a = base.document[kind];
     const b = now.document[kind];
-    if (a && !b) failures.push(`the ${kind} layering disappeared`);
+    if (a && !b) hardFailures.push(`the ${kind} layering disappeared`);
     if (a && b && differ(a, b)) notes.push(`the ${kind} sample path changed`);
   }
-  return { failures, notes };
+
+  // Apply approval waivers ONLY if bound to the exact baseline & candidate identities.
+  let activeReview = reviewFailures;
+  if (approval) {
+    const identityMatches =
+      approval.baselineSnapshot === base.package.snapshot &&
+      approval.candidateSnapshot === now.package.snapshot &&
+      approval.candidateDatabaseSha256 === now.package.database.sha256 &&
+      (approval.baselineDatabaseSha256 === undefined ||
+        approval.baselineDatabaseSha256 === base.package.database.sha256);
+    if (!identityMatches) {
+      hardFailures.push(
+        "approval record does not match the compared baseline/candidate identity",
+      );
+    } else {
+      const waived = new Set(approval.approvedChanges);
+      const remaining: string[] = [];
+      for (const item of reviewFailures) {
+        if (waived.has(item)) {
+          notes.push(`[approved] ${item} (${approval.reason})`);
+        } else {
+          remaining.push(item);
+        }
+      }
+      activeReview = remaining;
+    }
+  }
+
+  return {
+    failures: [...hardFailures, ...activeReview],
+    hardFailures,
+    reviewFailures: activeReview,
+    notes,
+  };
 }
 
 export type BaselineLoad =
@@ -425,15 +652,19 @@ async function readAll(
 async function main(): Promise<void> {
   let packageArg: string | null = null;
   let baselinePath: string | null = null;
+  let approvalPath: string | null = null;
   let writeBaseline = false;
   let noBaseline = false;
+  let strictBaseline = false;
   let fixtureMode = false;
   const argv = process.argv.slice(2);
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
     if (arg === "--baseline") baselinePath = argv[++i] ?? null;
+    else if (arg === "--approval") approvalPath = argv[++i] ?? null;
     else if (arg === "--write-baseline") writeBaseline = true;
     else if (arg === "--no-baseline") noBaseline = true;
+    else if (arg === "--strict-baseline") strictBaseline = true;
     else if (arg === "--fixture") fixtureMode = true;
     else if (arg.startsWith("-")) {
       console.error(`reading-accept: unknown option ${arg}`);
@@ -446,13 +677,13 @@ async function main(): Promise<void> {
   }
   if (!fixtureMode && !packageArg) {
     console.error(
-      "usage: bun run accept:reading -- <package-directory> [--baseline <path>] [--write-baseline] [--no-baseline] [--fixture]",
+      "usage: bun run accept:reading -- <package-directory> [--baseline <path>] [--approval <path>] [--strict-baseline] [--write-baseline] [--no-baseline] [--fixture]",
     );
     process.exit(2);
   }
-  if (noBaseline && (baselinePath !== null || writeBaseline)) {
+  if (noBaseline && (baselinePath !== null || writeBaseline || strictBaseline || approvalPath !== null)) {
     console.error(
-      "reading-accept: --no-baseline cannot be combined with --baseline or --write-baseline",
+      "reading-accept: --no-baseline cannot be combined with --baseline, --approval, --strict-baseline or --write-baseline",
     );
     process.exit(2);
   }
@@ -480,6 +711,7 @@ async function main(): Promise<void> {
   // missing or unusable baseline fails before anything is installed, so a
   // regression can never pass acceptance un-compared.
   let base: Baseline | null = null;
+  let approval: Approval | null = null;
   if (!noBaseline && !writeBaseline) {
     const loaded = loadBaseline(baselinePath);
     if (!loaded.ok) {
@@ -500,6 +732,27 @@ async function main(): Promise<void> {
       return;
     }
     base = loaded.baseline;
+    if (approvalPath !== null) {
+      const loadedApproval = loadApproval(approvalPath);
+      if (!loadedApproval.ok) {
+        console.error(`reading-accept: ${loadedApproval.reason}`);
+        console.log(
+          JSON.stringify(
+            {
+              ok: false,
+              mode: fixtureMode ? "fixture" : "real",
+              entry: entryLabel,
+              problems: [loadedApproval.reason],
+            },
+            null,
+            2,
+          ),
+        );
+        process.exitCode = 1;
+        return;
+      }
+      approval = loadedApproval.approval;
+    }
   }
 
   const work = mkdtempSync(join(tmpdir(), "ef-accept-"));
@@ -956,8 +1209,75 @@ async function main(): Promise<void> {
       "an unknown text key did not answer with the Chinese not-found",
     );
 
+    // --- default text-mode smoke (no EF_STRUCTURED) ---------------------------
+    const textClient = new Client({ name: "endfield-mcp-accept-text", version: "1" });
+    let textModeChecks = 0;
+    try {
+      await textClient.connect(
+        new StdioClientTransport({
+          ...(entry
+            ? { command: entry }
+            : { command: "bun", args: [join(pkgDir, "src", "server.ts")] }),
+          env: {
+            PATH: process.env.PATH ?? "",
+            EF_STORY_HOME: home,
+            EF_STORY_AUTO_INSTALL: "0",
+            EF_STORY_UPDATE_HOURS: "0",
+          },
+        }),
+      );
+      const callMd = async (name: string, args: Record<string, unknown>): Promise<string> => {
+        const res = (await textClient.callTool({ name, arguments: args })) as CallResult;
+        calls++;
+        textModeChecks++;
+        expect(!res.isError, `default-mode ${name} failed: ${(res.content[0]?.text ?? "").slice(0, 120)}`);
+        expect(res.structuredContent === undefined, `default-mode ${name} unexpectedly included structuredContent`);
+        return res.content[0]?.text ?? "";
+      };
+      const mainMd = await callMd("ef_story", { kind: mainKind, target: mainTarget });
+      if (main.pages > 1) {
+        expect(/下次调用：/.test(mainMd), "default-mode story page omits next-call JSON");
+      }
+      if (firstScene?.open?.tool === "ef_story") {
+        const openedMd = await callMd("ef_story", firstScene.open.arguments as Record<string, unknown>);
+        expect(openedMd.includes("状态："), "default-mode scene page omits status line");
+      }
+      for (const id of sceneIds.slice(0, 40)) {
+        const probe = await dataOf("story", { kind: "scene", target: id });
+        if (probe.next) {
+          const md1 = await callMd("ef_story", { kind: "scene", target: id });
+          const nextMatch = md1.match(/续读下一页：调用 `ef_story`，参数：\s*```json\s*(\{[^\n]+\})\s*```/);
+          expect(!!nextMatch, `default-mode paged scene ${id} omits continue JSON`);
+          if (nextMatch) {
+            const md2 = await callMd("ef_story", JSON.parse(nextMatch[1]!) as Record<string, unknown>);
+            expect(md2.includes("状态："), `default-mode paged scene ${id} page 2 omits status`);
+          }
+          break;
+        }
+      }
+      if (!branchNote.startsWith("no forked")) {
+        const [forkId] = branchNote.split(" ");
+        const forkKind = forkId!.startsWith("sns_") ? "chat" : "scene";
+        const forkMd = await callMd("ef_story", { kind: forkKind, target: forkId });
+        if (forkMd.includes("分支选择（共")) {
+          const callMatch = forkMd.match(/`(\{"tool":"ef_story","arguments":.*?\}\})`/);
+          expect(!!callMatch, `default-mode forked ${forkKind} ${forkId} omits branch call JSON`);
+          if (callMatch) {
+            const parsedCall = JSON.parse(callMatch[1]!) as Data;
+            await callMd(String(parsedCall.tool), parsedCall.arguments as Record<string, unknown>);
+          }
+        }
+      }
+      progress(`default text mode: ${textModeChecks} calls passed`);
+    } finally {
+      await textClient.close().catch(() => undefined);
+    }
+
     // --- the summary and the baseline -----------------------------------------
 
+    const manifestSha256 = createHash("sha256")
+      .update(readFileSync(join(packageDir, READING_FILES.manifest)))
+      .digest("hex");
     const digests = packageDigests(manifest);
     const observed: Baseline = {
       package: {
@@ -1031,7 +1351,12 @@ async function main(): Promise<void> {
       },
     };
 
-    let comparison: Comparison = { failures: [], notes: [] };
+    let comparison: Comparison = {
+      failures: [],
+      hardFailures: [],
+      reviewFailures: [],
+      notes: [],
+    };
     let wrote: string | null = null;
     let compared: string | null = null;
     if (writeBaseline) {
@@ -1048,7 +1373,7 @@ async function main(): Promise<void> {
       comparison.notes.push("comparison skipped on request (--no-baseline)");
     } else {
       compared = baselinePath!;
-      comparison = compareBaseline(base!, observed);
+      comparison = compareBaseline(base!, observed, approval);
     }
 
     const failures = [...problems, ...comparison.failures];
@@ -1065,6 +1390,10 @@ async function main(): Promise<void> {
             res: observed.package.res,
             revision: observed.package.revision,
             databaseBytes: observed.package.database.bytes,
+            databaseSha256: observed.package.database.sha256,
+            gzipSha256: observed.package.gzip.sha256,
+            coverageSha256: observed.package.coverage.sha256,
+            manifestSha256,
           },
           entry: entryLabel,
           calls,
@@ -1083,8 +1412,12 @@ async function main(): Promise<void> {
           },
           baseline: {
             compared,
+            baselineSnapshot: base?.package.snapshot ?? null,
             wrote,
+            approval: approvalPath,
             failures: comparison.failures,
+            hardFailures: comparison.hardFailures,
+            reviewFailures: comparison.reviewFailures,
             notes: comparison.notes,
           },
           problems: failures,
