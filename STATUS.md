@@ -6,7 +6,7 @@ _Last updated: 2026-12-19_
 
 | 实现 | 版本 | 状态 |
 |------|------|------|
-| TypeScript（Bun） | 0.5.0 | 发布准备中——文本快照首个 minor：游戏文本改由本地文本快照（`efdp-reading/v1`）供数，工具面收敛为 8 个 `ef_*` 工具，219 单测全绿 |
+| TypeScript（Bun） | 0.5.0 | 发布准备中——文本快照首个 minor：游戏文本改由本地文本快照（`efdp-reading/v1`）供数，工具面收敛为 8 个 `ef_*` 工具，226 单测全绿 |
 
 - 当前工具：8 个（6 快照 + 2 Wiki）
 - 单实现：仅 TypeScript / Bun（不搞双实现——TS 一套覆盖 stdio + HTTP）
@@ -75,7 +75,7 @@ Endfield-MCP/
 │   │   │   ├── stdio.ts         # StdioServerTransport 封装
 │   │   │   └── http.ts          # Stateless Streamable HTTP（`/health` 无可用快照时 503）
 │   │   └── utils/
-│   ├── tests/                   # bun:test（219 pass / 24 skip，零网络；`tests/reading/` 含门禁基线）
+│   ├── tests/                   # bun:test（226 pass / 24 skip，零网络；`tests/reading/` 含门禁基线）
 │   ├── scripts/
 │   │   ├── build.ts             # tsc emit 构建
 │   │   ├── pack-check.ts        # 打包检查：pack → 内容清单 → 干净安装 → 夹具导入与工具握手
@@ -113,7 +113,8 @@ Endfield-MCP/
 | 检查项 | 结果 |
 |--------|------|
 | `bun run typecheck` | ✅ 零错误（Bun 1.3.14） |
-| `bun test` | ✅ **219 pass / 24 skip / 0 fail**（零网络；真库腿 `EF_STORY_DB=<库> bun test` 0 fail） |
+| `bun test` | ✅ **226 pass / 24 skip / 0 fail**（零网络；真库腿 `EF_STORY_DB=<库> bun test` 0 fail） |
+| CI 矩阵（GitHub Actions：ubuntu + windows 双平台 test job 与 Linux package job，head `2424349`＝代码 `60cebf8` + 仅改 CI 的超时提交） | ✅ 三 job 全过：Linux test 51 s、Windows test 2m22s（**224 pass / 26 skip / 0 fail**，两个平台专属用例按设计只在其他平台跑）、打包检查 1m17s。代码 head `60cebf8` 的首次 Windows 跑因两个 runtime 用例超过 Bun 默认 5 s 单测超时而失败（用例内安装等待 Windows 文件锁释放计入耗时），CI 提交 `2424349` 为 Windows job 传 `--timeout 60000` 后全绿 |
 | 验收门禁 `accept:reading`（候选三件套，零网络） | ✅ exit 0；安装 10.6 s + 检查 20.6 s，共 2167 次调用，墙钟 34.7 s（共享机器带载测量）。数字：591 任务 / 1983 页 / 50295 行；主线 1.1 默认 63 页/2014 行 + guide+appendix 68 页/2174 行/149 步；邀约提弗洛斯 13 页/392 行/38 步；与随仓基线比较 `failures=[] notes=[] problems=[]` |
 | 打包检查 `pack-check.ts --smoke-db`（真快照腿） | ✅ exit 0（101 s）；tarball `endfield-mcp-0.5.0-dev.0.tgz` 197533 B（sha256 `32d2aaa8…d773`，223 entries）；安装后 bin 依次过 stdio 握手（8 工具）、smoke-fixture（24 项）、smoke-http 两腿、smoke-stdio（真库 111 次调用）。复测曾因 `smoke-http.ts` 未跟进 `retryHint()` 改动的一条旧断言失败，断言已修复，修复后同一代码上复跑通过 |
 | 全量驱动遍历（loopback HTTP） | ✅ 6089 次调用 0 错误（墙钟 2:59）；592 范围 / 58007 行 / 2186 页遍历 0 失败；ADR-0003 对照 219/220 可检索并打开（唯一缺失 `cutscene_e0m2_2_03`，所属场景仍可解析）；150 条未知引用集合与上一轮逐条一致，阅读内容与上一轮逐字节一致（报告对比零内容差异）。延迟 p50 12.2 ms / p95 57.5 ms / max 531 ms，RSS ≈215 MiB（共享机器带载，仅作参考） |
@@ -149,6 +150,6 @@ Endfield-MCP/
 - 上游尚无 `reading-` 系列 Release：首发锚点未填充（`anchorReady` 为假），自动首装按设计关闭，当前路径是 `endfield-mcp story import <数据包目录>`。
 - 定时后台更新（首查 1 分钟后、之后每 `EF_STORY_UPDATE_HOURS` 小时）的发现→下载→安装→指针切换代码路径有单测覆盖，但从未对真实 Release 运行过。
 - CD 端到端（真实 tag push → npm publish → GitHub Release）只能在打 tag 后验证。
-- Windows 实机未验证：CI 的 `windows-latest` 矩阵跑 typecheck/test/build，跨平台 `.ps1` 脚本未在真实 Windows 机器实跑。
+- Windows 验证口径：CI 的 `windows-latest` 矩阵覆盖 typecheck/test/build 且通过——该矩阵曾暴露一处仅 Windows 可见的安装缺陷（文件关闭后可能短暂被锁导致重命名/删除失败，已随 Windows 限定的重试修复），但尚未在桌面 Windows 实机人工验证，跨平台 `.ps1` 脚本也未实跑。Windows 上杀毒软件可能让刚写入的整库短暂保持锁定，安装器会等待其释放（至多 1 分钟），首次安装可能明显慢于 Linux。
 - 门禁对 quest 行数与 steps 的全量一致性目前为致命断言（591/591 实测全符）；若未来官方数据出现合法例外，放宽为 note 需维护者裁定。
 - 范围目录与导读中的部分依据文字（官方公告链接、任务标题）为实验期人工撰写，公开发布前待维护者确认。
