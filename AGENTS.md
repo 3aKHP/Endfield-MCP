@@ -4,7 +4,7 @@
 
 Endfield-MCP 是面向《明日方舟：终末地》同人创作的 MCP Server，**单一 TypeScript / Bun 实现**（位于 `ts/` 目录），一套代码同时覆盖 stdio（默认）与 Streamable HTTP stateless（`Bun.serve`）。
 
-| 维度 | 现状（`0.5.0`，当前公开稳定版） |
+| 维度 | 现状（`0.6.0-dev`；公开稳定版 `v0.5.0`） |
 | --- | --- |
 | 语言 / 运行时 | TypeScript on Bun `>= 1.2`（CI 矩阵锁定 `1.3`） |
 | 传输层 | stdio（默认）+ Streamable HTTP stateless（`EF_TRANSPORT=http`） |
