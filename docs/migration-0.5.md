@@ -21,12 +21,12 @@
 | `ef_get_wiki_template(page_title)` | `ef_wiki_page(action=template)` | |
 | `ef_list_characters(lang?)` | `ef_catalog(scope=character)` | 不带 `query` 列出全部干员 |
 | `ef_search_characters(pattern, max_results?, lang?)` | `ef_catalog(scope=character, query=…)` | 改为不区分大小写的子串匹配，**不再支持正则**；分页用 `offset` |
-| `ef_get_character_basic_info(char_id)` | `ef_character(section=basic)` | 干员按名字或 ID 定位；另有新增的 `section=stories`（相关任务） |
-| `ef_get_character_archives(char_id)` | `ef_character(section=archives)` | |
-| `ef_get_character_voices(char_id)` | `ef_character(section=voices)` | |
+| `ef_get_character_basic_info(id_or_name, lang?)` | `ef_character(section=basic)` | 干员按名字或 ID 定位；另有新增的 `section=stories`（相关任务） |
+| `ef_get_character_archives(id_or_name, lang?)` | `ef_character(section=archives)` | |
+| `ef_get_character_voices(id_or_name, lang?)` | `ef_character(section=voices)` | |
 | `ef_list_story_chapters()` | `ef_catalog(scope=mission)` | 直接列出任务（ID、标题、类型、关联干员）；按前缀分组的章节显示名不再提供 |
 | `ef_list_stories(chapter_id)` | `ef_timeline`（`target=任务`，`section=primary`）或 `ef_catalog(scope=mission, query=<任务前缀>)` | `primary` 各步骤的 `scenes` 带场景 ID 与打开方式 |
-| `ef_read_story(story_key)` | `ef_story(kind=scene)` 读完整演出；`ef_document(kind=scene)` 读场景的原始记录 | `include_narration=false` 无对应，见下文 |
+| `ef_read_story(conv_key, include_narration?)` | `ef_story(kind=scene)` 读完整演出；`ef_document(kind=scene)` 读场景的原始记录 | `include_narration=false` 无对应，见下文 |
 | `ef_search_stories(pattern, max_results?)` | `ef_search(mode=literal 或 regex)` | `scope` 可缩小资料域，`speaker` 可按说话人过滤；检索范围是全部游戏文本而不仅是剧情 |
 | `ef_list_lore_categories()` | `ef_catalog(scope=lore)` | 用 `parent` 逐级下钻到文档 |
 | `ef_search_lore(pattern, max_results?)` | `ef_search`（`scope=table` 或 `all`） | 命中 `origins` 里的 `open` 直接打开文献（`ef_document kind=lore`） |
