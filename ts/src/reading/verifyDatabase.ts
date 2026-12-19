@@ -63,23 +63,29 @@ function sameIndexEntry(a: unknown, b: unknown): boolean {
   return [...keys].every((k) => left[k] === right[k]);
 }
 
+/**
+ * Run `pragma quick_check` and return its report. A damaged library can make
+ * the pragma itself throw; the throw is kept as the reason.
+ */
+export function runQuickCheck(db: Database): string[] {
+  try {
+    return db
+      .query<{ quick_check: string }, []>("pragma quick_check")
+      .all()
+      .map((row) => row.quick_check);
+  } catch (err) {
+    throw Error(
+      `数据库完整性检查（quick_check）未通过（${err instanceof Error ? err.message : String(err)}）`,
+    );
+  }
+}
+
 function checkIdentity(db: Database, manifest: ReadingManifest): void {
   const version = db
     .query<{ user_version: number }, []>("pragma user_version")
     .get();
   if (version?.user_version !== 1) throw Error("数据库的 user_version 不是 1");
-  let report: string[];
-  try {
-    report = db
-      .query<{ quick_check: string }, []>("pragma quick_check")
-      .all()
-      .map((row) => row.quick_check);
-  } catch (err) {
-    // A damaged library can make the pragma itself throw; keep the reason.
-    throw Error(
-      `数据库完整性检查（quick_check）未通过（${err instanceof Error ? err.message : String(err)}）`,
-    );
-  }
+  const report = runQuickCheck(db);
   // The pragma reports page damage across several rows instead of only
   // "ok"; the reason keeps the leading rows of the diagnosis.
   if (report.length !== 1 || report[0] !== "ok") throw quickCheckFailure(report);

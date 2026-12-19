@@ -7,9 +7,10 @@
  * a fresh install depends on nothing but this package and the pinned release.
  * Later generations arrive through the discovery rules in `discovery.ts`.
  *
- * `manifestSha256` is `null` until the first data release has been accepted;
- * while it is, the automatic first install stays off and users import a
- * package explicitly.
+ * The anchor names the first data release that passed acceptance. A build
+ * whose anchor is empty (`tag` or `manifestSha256` null) keeps the automatic
+ * first install off and asks for an explicit import instead; the anchor is
+ * not advanced by later releases — they are reached through discovery.
  */
 
 export interface FirstReleaseAnchor {
@@ -20,8 +21,9 @@ export interface FirstReleaseAnchor {
 
 export const FIRST_RELEASE: FirstReleaseAnchor = {
   repo: "3aKHP/endfield-data-pipeline",
-  tag: null,
-  manifestSha256: null,
+  tag: "reading-initial_12641590-7_main_12641590-7-r1",
+  manifestSha256:
+    "0630a84a93ef50f3f72540a6b79c794a1993964dabc8b0c8f54fd7ffd9aeec91",
 };
 
 /** Whether the anchor is complete enough to install from. */

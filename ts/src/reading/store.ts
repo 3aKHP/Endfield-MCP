@@ -37,7 +37,7 @@ import {
   type PreparePackage,
   type WriterOptions,
 } from "./storeWriter.js";
-import { quickCheckFailure } from "./verifyDatabase.js";
+import { quickCheckFailure, runQuickCheck } from "./verifyDatabase.js";
 
 export type { GenerationInfo } from "./generation.js";
 export type {
@@ -70,20 +70,9 @@ const PACKAGE_FILES = [
 function quickCheck(path: string): void {
   const db = new Database(path, { readonly: true });
   try {
-    let report: string[];
-    try {
-      report = db
-        .query<{ quick_check: string }, []>("pragma quick_check")
-        .all()
-        .map((row) => row.quick_check);
-    } catch (err) {
-      // A damaged library can make the pragma itself throw; keep the reason.
-      throw Error(
-        `数据库完整性检查（quick_check）未通过（${err instanceof Error ? err.message : String(err)}）`,
-      );
-    }
     // The pragma reports page damage across several rows instead of only
     // "ok"; the reason keeps the leading rows of the diagnosis.
+    const report = runQuickCheck(db);
     if (report.length !== 1 || report[0] !== "ok") throw quickCheckFailure(report);
   } finally {
     db.close();

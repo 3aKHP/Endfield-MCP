@@ -3,6 +3,8 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
 import {
+  ANCHOR_EMPTY,
+  ANCHOR_FIXTURE,
   FIXTURE_TAG,
   buildPackage,
   captureStderr,
@@ -16,8 +18,8 @@ import {
   selectedVariant,
   sha256,
   tempDir,
+  useAnchor,
 } from "./helpers.js";
-import { FIRST_RELEASE } from "../../src/reading/anchor.js";
 import { READING_FILES } from "../../src/reading/contract.js";
 import { runStoryCommand } from "../../src/reading/cli.js";
 import { GenerationStore } from "../../src/reading/store.js";
@@ -79,21 +81,40 @@ async function story(args: string[], fetcher?: typeof fetch) {
 
 describe("story commands", () => {
   test("status describes an empty store and the configuration in force", async () => {
-    const r = await story(["status"]);
-    expect(r.code).toBe(0);
-    expect(r.json).toMatchObject({
-      mode: "store",
-      state: "unavailable",
-      home,
-      current: null,
-      previous: null,
-      generations: [],
-      pin: null,
-      anchor: { tag: null, ready: false },
-      update: { hours: 24, enabled: true },
-      autoInstall: true,
-    });
-    expect(String(r.json.releaseRepository)).toMatch(/^[\w.-]+\/[\w.-]+$/);
+    // The status names the anchor in force, so each half states its own.
+    const restoreEmpty = useAnchor(ANCHOR_EMPTY);
+    try {
+      const r = await story(["status"]);
+      expect(r.code).toBe(0);
+      expect(r.json).toMatchObject({
+        mode: "store",
+        state: "unavailable",
+        home,
+        current: null,
+        previous: null,
+        generations: [],
+        pin: null,
+        anchor: { tag: null, ready: false },
+        update: { hours: 24, enabled: true },
+        autoInstall: true,
+      });
+      expect(String(r.json.releaseRepository)).toMatch(/^[\w.-]+\/[\w.-]+$/);
+    } finally {
+      restoreEmpty();
+    }
+    // A filled anchor is reported as ready to install from, by its tag.
+    const restoreFixture = useAnchor(ANCHOR_FIXTURE);
+    try {
+      const r = await story(["status"]);
+      expect(r.code).toBe(0);
+      expect(r.json).toMatchObject({
+        state: "unavailable",
+        current: null,
+        anchor: { tag: FIXTURE_TAG, ready: true },
+      });
+    } finally {
+      restoreFixture();
+    }
   });
 
   test("import installs a local package, which becomes the generation to start from", async () => {
@@ -258,70 +279,78 @@ describe("story commands", () => {
   });
 
   test("story install repairs a store whose every generation is unusable", async () => {
-    await story(["import", copyFixture(join(root, "a"))]);
-    const store = new GenerationStore(home);
-    const flip = (databasePath: string) => {
-      const bytes = readFileSync(databasePath);
-      for (let i = 0; i < 32; i++) bytes[8192 + i] ^= 0xff;
-      writeFileSync(databasePath, bytes);
-    };
-    flip((await store.current())!.databasePath);
-
-    // Without an anchor the command reports the failed install, and the
-    // hinted import form does repair the store.
-    const unanchored = await story(["install"]);
-    expect(unanchored.code).toBe(1);
-    expect(String(unanchored.json.reason)).toMatch(/自动安装文本快照失败/);
-    expect(String(unanchored.json.retry)).toMatch(/story import/);
-    const second = buildPackage(join(root, "b"), {
-      selected: selectedVariant(2),
-    });
-    expect((await story(["import", join(root, "b")])).code).toBe(0);
-    expect((await story(["status"])).json).toMatchObject({
-      state: "ready",
-      current: FIXTURE_TAG,
-      previous: FIXTURE_TAG,
-    });
-
-    // With an anchor the same command re-downloads the anchored release and
-    // repairs the store by itself.
-    flip((await store.current())!.databasePath);
-    const anchoredTag = "reading-fixture_5_main_1-r1";
-    const anchored = buildPackage(join(root, "c"), {
-      selected: selectedVariant(3),
-      res: "fixture_5_main_1",
-    });
-    const saved = { ...FIRST_RELEASE };
-    FIRST_RELEASE.tag = anchoredTag;
-    FIRST_RELEASE.manifestSha256 = sha256(
-      readPackage(join(root, "c"))[READING_FILES.manifest]!,
-    );
+    // The first half below states the unfilled behavior itself, so it runs
+    // with the empty anchor no matter what is committed.
+    const restore = useAnchor(ANCHOR_EMPTY);
     try {
-      const net = offlineReleases({ [anchoredTag]: join(root, "c") });
-      const repaired = await story(["install"], net.fetcher);
-      expect(repaired.code).toBe(0);
-      expect(repaired.json).toMatchObject({
-        state: "ready",
-        mode: "store",
-        tag: anchoredTag,
+      await story(["import", copyFixture(join(root, "a"))]);
+      const store = new GenerationStore(home);
+      const flip = (databasePath: string) => {
+        const bytes = readFileSync(databasePath);
+        for (let i = 0; i < 32; i++) bytes[8192 + i] ^= 0xff;
+        writeFileSync(databasePath, bytes);
+      };
+      flip((await store.current())!.databasePath);
+
+      // With the anchor empty the command reports the failed install, and
+      // the hinted import form does repair the store.
+      const unanchored = await story(["install"]);
+      expect(unanchored.code).toBe(1);
+      expect(String(unanchored.json.reason)).toMatch(/自动安装文本快照失败/);
+      expect(String(unanchored.json.retry)).toMatch(/story import/);
+      const second = buildPackage(join(root, "b"), {
+        selected: selectedVariant(2),
       });
-      expect(await store.pointers()).toEqual({
-        current: anchored.snapshot,
-        previous: second.snapshot,
+      expect((await story(["import", join(root, "b")])).code).toBe(0);
+      expect((await story(["status"])).json).toMatchObject({
+        state: "ready",
+        current: FIXTURE_TAG,
+        previous: FIXTURE_TAG,
       });
 
-      // The unusable generation is not kept forever: once out of the
-      // pointers it retires, and a later install drops it.
-      buildPackage(join(root, "d"), { selected: selectedVariant(4) });
-      buildPackage(join(root, "e"), { selected: selectedVariant(5) });
-      await story(["import", join(root, "d")]);
-      retireAgo(home, second.snapshot);
-      await story(["import", join(root, "e")]);
-      expect(
-        existsSync(join(home, "generations", second.snapshot)),
-      ).toBe(false);
+      // With an anchor the same command re-downloads the anchored release
+      // and repairs the store by itself.
+      flip((await store.current())!.databasePath);
+      const anchoredTag = "reading-fixture_5_main_1-r1";
+      const anchored = buildPackage(join(root, "c"), {
+        selected: selectedVariant(3),
+        res: "fixture_5_main_1",
+      });
+      const restoreAnchored = useAnchor({
+        tag: anchoredTag,
+        manifestSha256: sha256(
+          readPackage(join(root, "c"))[READING_FILES.manifest]!,
+        ),
+      });
+      try {
+        const net = offlineReleases({ [anchoredTag]: join(root, "c") });
+        const repaired = await story(["install"], net.fetcher);
+        expect(repaired.code).toBe(0);
+        expect(repaired.json).toMatchObject({
+          state: "ready",
+          mode: "store",
+          tag: anchoredTag,
+        });
+        expect(await store.pointers()).toEqual({
+          current: anchored.snapshot,
+          previous: second.snapshot,
+        });
+
+        // The unusable generation is not kept forever: once out of the
+        // pointers it retires, and a later install drops it.
+        buildPackage(join(root, "d"), { selected: selectedVariant(4) });
+        buildPackage(join(root, "e"), { selected: selectedVariant(5) });
+        await story(["import", join(root, "d")]);
+        retireAgo(home, second.snapshot);
+        await story(["import", join(root, "e")]);
+        expect(
+          existsSync(join(home, "generations", second.snapshot)),
+        ).toBe(false);
+      } finally {
+        restoreAnchored();
+      }
     } finally {
-      Object.assign(FIRST_RELEASE, saved);
+      restore();
     }
   });
 

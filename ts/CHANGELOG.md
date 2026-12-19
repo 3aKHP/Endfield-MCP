@@ -142,11 +142,11 @@ versioning follows [Semantic Versioning](https://semver.org/).
   produces the same readable error; and the structural errors inside the
   dialogue graph and level scripts are Chinese now.
 - **The first install reports its real outcome.** An install that fails
-  within the startup wait budget (no anchor, refused connection, HTTP 404) is
-  reported as failed with its reason and a retry command that works in that
-  state (`endfield-mcp story import <package dir>` while the anchor is
-  unfilled), instead of being announced as an install "running in the
-  background".
+  within the startup wait budget (refused connection, HTTP 404) is reported
+  as failed with its reason and a retry command that can succeed
+  (`endfield-mcp story install`; a build whose anchor is empty names
+  `story import <package dir>` instead), instead of being announced as an
+  install "running in the background".
 - **`story install` repairs a store with no usable generation.** When every
   installed generation fails the startup integrity check, the explicit
   command goes on to the anchored install instead of repeating the same
@@ -173,20 +173,20 @@ versioning follows [Semantic Versioning](https://semver.org/).
 
 ### Known issues
 
-- The first-release anchor (`ts/src/reading/anchor.ts`) ships empty: no
-  upstream `reading-` release exists yet, so automatic first install stays off
-  by design — import a trusted package with
-  `endfield-mcp story import <package dir>`.
 - The startup integrity check is `pragma quick_check`, a structural check
   (~0.6 s on the current 365 MB snapshot): byte changes inside a page's
   payload are not detected at startup. The only per-byte check is the
   manifest's SHA-256, computed at download and install time, not at startup.
-- The scheduled background update has never run against a real upstream
-  release (discovery → download → install is covered by offline tests only),
-  and the CD chain (real tag push → npm → GitHub Release) can only be
-  verified by the first actual tag.
-- Windows is exercised by CI (typecheck / test / build on `windows-latest`)
-  but has not been verified on a real Windows machine.
+- The path of the background update (discovery → download → install →
+  pointer move) ran against the first real release by hand, through
+  `story update` and through the first check of a running server; a periodic
+  check has not yet fired in a long-running deployment. The CD chain (real
+  tag push → npm → GitHub Release) can only be verified by the first actual
+  tag.
+- Windows is covered by CI (typecheck / test / build on `windows-latest`,
+  green) but has not been verified by hand on a desktop Windows machine, and
+  a virus scanner there can hold a freshly written library for seconds, which
+  the installer waits out.
 - Reading-level limits carried over from the experiment: dialog graphs without
   any edge cannot be entered (3 of 3,243 graph rows on the accepted
   candidate), chat reading skips the option and end nodes' own text, and
