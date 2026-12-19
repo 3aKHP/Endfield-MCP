@@ -248,7 +248,7 @@ server.tool(
 | `STATUS.md` | 当前版本号 |
 | `ROADMAP.md` | 当前版本号 |
 
-tag 名**不带**实现前缀（本项目单实现，与 PRTS-MCP 的 `ts/v`/`python/v` 双 tag 模式不同）：`v0.3.4`。含 `-` 后缀的 tag 会被 CD workflow 识别为 prerelease，并打 `dev` dist-tag（不污染 `latest`）。Tag 必须打在 `main` 分支上。CD 的版本提取用 `${GITHUB_REF_NAME#v}`（不带 `ts/` 前缀剥离）。
+tag 名**不带**实现前缀（本项目单实现，与 PRTS-MCP 的 `ts/v`/`python/v` 双 tag 模式不同）：`v0.3.4`。Tag 必须打在 `main` 分支上。CD 的版本经 `ts/scripts/release-refs.ts` 校验并解析：tag 须为严格 SemVer（不带 build 元数据）且与 `ts/package.json` 逐字相等；含 `-` 后缀的 prerelease tag 不进 `latest`，npm dist-tag 取首个预发布标识（`0.5.0-dev.0` → `dev`，`1.0.0-rc.2` → `rc`）。
 
 ## Commit 规范
 
