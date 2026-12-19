@@ -173,10 +173,6 @@ versioning follows [Semantic Versioning](https://semver.org/).
 
 ### Known issues
 
-- The first-release anchor (`ts/src/reading/anchor.ts`) ships empty: no
-  upstream `reading-` release exists yet, so automatic first install stays off
-  by design — import a trusted package with
-  `endfield-mcp story import <package dir>`.
 - The startup integrity check is `pragma quick_check`, a structural check
   (~0.6 s on the current 365 MB snapshot): byte changes inside a page's
   payload are not detected at startup. The only per-byte check is the

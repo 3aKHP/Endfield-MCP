@@ -24,7 +24,7 @@ _Last updated: 2026-12-19_
 | 文本快照三件套（`efdp-reading/v1`） | 剧情对话、干员档案/语音、文献与百科、通讯、时间线与全局检索等全部本地游戏文本 | 安装自 `3aKHP/endfield-data-pipeline` 的 `reading-<资源版本>-r<N>` 系列 GitHub Release；或 `endfield-mcp story import <数据包目录>` 导入受信任三件套；或 `EF_STORY_DB` 直读单个库 | ✅ 0.5.0 |
 | [endfield.wiki.gg](https://endfield.wiki.gg/api.php) | 世界观词条、页面（英文原文） | 实时 HTTP，默认描述性 bot UA（`endfield-mcp/<版本> (+<项目 URL>)`，`EF_WIKI_UA` 可覆盖） | ✅ 0.1 起；0.5.0 更换默认 UA |
 
-当前消费口径：schema `efdp-reading/v1`、提取规则 `rules=2`、地区 `CN`。`0.5.0` 受纳候选为快照 `869ef717…`（365,023,232 B，tag `reading-initial_12641590-7_main_12641590-7-r1`）。首个上游 `reading-` 发布受纳时，首发锚点（`ts/src/reading/anchor.ts` 的发布仓、tag 与清单 SHA-256）填入本次发布值：TODO(release)。
+当前消费口径：schema `efdp-reading/v1`、提取规则 `rules=2`、地区 `CN`。`0.5.0` 受纳候选为快照 `869ef717…`（365,023,232 B，tag `reading-initial_12641590-7_main_12641590-7-r1`）。该发布已受纳并正式发布，首发锚点（`ts/src/reading/anchor.ts`）指向它：清单 SHA-256 `0630a84a93ef50f3…f7ffd9aeec91`（1,481 B）；全新安装的第一份快照即由此锚定，不参与发现。
 
 快照生命周期：安装（`story install` / `update` / `import`）经单写者锁串行，全部校验通过后才原子移动指针，任何一步失败都不动现役代际；运行中的进程始终读取启动时绑定的那一代，新代际重启后生效；退役代际在安装或更新后自动清理，保留当前、上一可用、`EF_STORY_PIN` 锁定与在用代际。无快照且锚点就绪时，首次安装在后台进行，启动数秒内先以 `unavailable` 状态就绪；`EF_STORY_PIN` 锁定时后台更新不会改变下一次启动绑定的代际。发布发现、信任边界、安装校验与发版门禁见 [`docs/admin/text-snapshot-workflow.md`](docs/admin/text-snapshot-workflow.md)。
 
@@ -145,9 +145,9 @@ Endfield-MCP/
 - `tools/list` 10,641 字节（见工具清单一节）。
 - 启动对所选代际的 `quick_check` 只查库结构（当前 365 MB 快照约 0.6 s），不覆盖每一个字节：页内载荷的字节损坏启动时查不出，要等读取该页时才可能暴露。逐字节校验只有清单的 SHA-256，且它在下载与安装时计算，启动不重算。
 
-### 发布与验证前提（待首个真实发布与实机闭环）
+### 发布与验证前提（待实机闭环）
 
-- 上游尚无 `reading-` 系列 Release：首发锚点未填充（`anchorReady` 为假），自动首装按设计关闭，当前路径是 `endfield-mcp story import <数据包目录>`。
+- 首个 `reading-` 发布已上线且首发锚点已填入；锚点不随后续发布推进，新代际只经发现规则到达。
 - 定时后台更新（首查 1 分钟后、之后每 `EF_STORY_UPDATE_HOURS` 小时）的发现→下载→安装→指针切换代码路径有单测覆盖，但从未对真实 Release 运行过。
 - CD 端到端（真实 tag push → npm publish → GitHub Release）只能在打 tag 后验证。
 - Windows 验证口径：CI 的 `windows-latest` 矩阵覆盖 typecheck/test/build 且通过——该矩阵曾暴露一处仅 Windows 可见的安装缺陷（文件关闭后可能短暂被锁导致重命名/删除失败，已随 Windows 限定的重试修复），但尚未在桌面 Windows 实机人工验证，跨平台 `.ps1` 脚本也未实跑。Windows 上杀毒软件可能让刚写入的整库短暂保持锁定，安装器会等待其释放（至多 1 分钟），首次安装可能明显慢于 Linux。
