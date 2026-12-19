@@ -212,8 +212,10 @@ export async function withLock<T>(
     );
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === "EEXIST") {
-      // Another writer's record is already there: this writer was taken
-      // over, and the lock is not ours to remove.
+      // Another writer's record already sits under this path: this writer
+      // stalled and was taken over, or a deposed predecessor wrote into the
+      // directory that replaced its own. Either way one writer holds the
+      // store and this one does not, so the lock is not ours to remove.
       throw busyError(lock);
     }
     // The owner file is what keeps the lock from reading as debris; without
