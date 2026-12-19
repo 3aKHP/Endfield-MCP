@@ -19,6 +19,7 @@ import {
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { processAlive } from "../utils/process.js";
+import { withFsRetrySync } from "./fsRetry.js";
 
 /** No bounded install may run longer than this; an older lock is stale. */
 export const LOCK_STALE_AFTER_MS = 30 * 60_000;
@@ -85,16 +86,16 @@ export async function withLock<T>(
   try {
     return await run();
   } finally {
-    rmSync(lock, { recursive: true, force: true });
+    withFsRetrySync(() => rmSync(lock, { recursive: true, force: true }));
   }
 }
 
 function takeover(lock: string): void {
   const aside = `${lock}.stale-${randomUUID()}`;
   try {
-    renameSync(lock, aside);
+    withFsRetrySync(() => renameSync(lock, aside));
   } catch {
     return; // another process took it over first
   }
-  rmSync(aside, { recursive: true, force: true });
+  withFsRetrySync(() => rmSync(aside, { recursive: true, force: true }));
 }

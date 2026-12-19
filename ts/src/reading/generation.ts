@@ -34,6 +34,7 @@ import {
   type ReadingManifest,
 } from "./contract.js";
 import { readCoverage } from "./coverage.js";
+import { withFsRetry } from "./fsRetry.js";
 import { readManifest } from "./install.js";
 import { tagForManifest } from "./discovery.js";
 import { verifyDatabase } from "./verifyDatabase.js";
@@ -154,7 +155,7 @@ export async function writeMeta(
   const path = join(dir, "meta.json");
   const temporary = `${path}.tmp`;
   await writeFile(temporary, JSON.stringify(meta));
-  await rename(temporary, path);
+  await withFsRetry(() => rename(temporary, path));
 }
 
 /** Run the complete structural verification on an installed generation. */
@@ -192,9 +193,11 @@ export async function acquireLease(dir: string): Promise<() => Promise<void>> {
   const path = join(dir, `lease-${process.pid}-${randomUUID()}`);
   await writeFile(path, JSON.stringify({ pid: process.pid, at: Date.now() }));
   const release = async (): Promise<void> => {
-    await unlink(path).catch((err: NodeJS.ErrnoException) => {
-      if (err.code !== "ENOENT") throw err;
-    });
+    await withFsRetry(() => unlink(path)).catch(
+      (err: NodeJS.ErrnoException) => {
+        if (err.code !== "ENOENT") throw err;
+      },
+    );
   };
   process.once("exit", () => {
     try {

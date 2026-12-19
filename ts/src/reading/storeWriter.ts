@@ -21,6 +21,7 @@ import {
 } from "node:fs/promises";
 import { join } from "node:path";
 import { READING_FILES, type ReadingManifest } from "./contract.js";
+import { withFsRetry } from "./fsRetry.js";
 import {
   hasLiveLease,
   readGeneration,
@@ -103,7 +104,7 @@ export async function installCandidate(
     home,
     async () => {
       // The lock proves no live install owns a staging directory.
-      await rm(paths.staging, { recursive: true, force: true });
+      await withFsRetry(() => rm(paths.staging, { recursive: true, force: true }));
       await ensureLayout(paths);
       const root = join(paths.staging, randomUUID());
       const packageDir = join(root, "package");
@@ -120,7 +121,7 @@ export async function installCandidate(
         await install(source, staging.databasePath);
         return await promote(paths, staging, source, manifest);
       } finally {
-        await rm(root, { recursive: true, force: true });
+        await withFsRetry(() => rm(root, { recursive: true, force: true }));
       }
     },
     { waitMs: options.lockWaitMs },
@@ -138,9 +139,11 @@ async function promote(
   let info = await readGeneration(dir);
   if (!info) {
     // An interrupted install may have left a directory without its files.
-    await rm(dir, { recursive: true, force: true });
+    await withFsRetry(() => rm(dir, { recursive: true, force: true }));
     await mkdir(dir, { recursive: true });
-    await rename(staging.databasePath, join(dir, READING_FILES.database));
+    await withFsRetry(() =>
+      rename(staging.databasePath, join(dir, READING_FILES.database)),
+    );
     await copyFile(
       join(source, READING_FILES.manifest),
       join(dir, READING_FILES.manifest),
@@ -205,7 +208,7 @@ export async function pruneGenerations(
         const dir = generationPath(paths, name);
         const info = await readGeneration(dir);
         if (!info) {
-          await rm(dir, { recursive: true, force: true });
+          await withFsRetry(() => rm(dir, { recursive: true, force: true }));
           continue;
         }
         const outOfUse =
@@ -217,7 +220,9 @@ export async function pruneGenerations(
           (await hasLiveLease(dir))
         )
           continue;
-        await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+        await withFsRetry(() =>
+          rm(dir, { recursive: true, force: true }),
+        ).catch(() => undefined);
         if (!(await stat(dir).catch(() => null))) removed.push(info.snapshot);
       }
       return removed;

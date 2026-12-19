@@ -21,6 +21,7 @@ import {
   type ReadingManifest,
 } from "./contract.js";
 import { readCoverage, readSmallFile } from "./coverage.js";
+import { withFsRetry } from "./fsRetry.js";
 import { verifyDatabase } from "./verifyDatabase.js";
 
 export { verifyManifest };
@@ -74,12 +75,14 @@ export async function install(
       createWriteStream(temporary, { flags: "wx" }),
     );
     verifyDatabase(temporary, manifest, coverage);
-    await rename(temporary, target);
+    await withFsRetry(() => rename(temporary, target));
     return manifest;
   } finally {
-    await unlink(temporary).catch((err: NodeJS.ErrnoException) => {
-      if (err.code !== "ENOENT") throw err;
-    });
+    await withFsRetry(() => unlink(temporary)).catch(
+      (err: NodeJS.ErrnoException) => {
+        if (err.code !== "ENOENT") throw err;
+      },
+    );
   }
 }
 

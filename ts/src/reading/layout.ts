@@ -13,6 +13,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, readdir, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { withFsRetry } from "./fsRetry.js";
 import { readGeneration, type GenerationInfo } from "./generation.js";
 
 export interface StorePaths {
@@ -67,7 +68,7 @@ export async function writePointer(
   const path = join(paths.home, name);
   const temporary = `${path}.${randomUUID()}.tmp`;
   await writeFile(temporary, `${snapshot}\n`);
-  await rename(temporary, path);
+  await withFsRetry(() => rename(temporary, path));
 }
 
 /** Every complete generation, newest install first. Incomplete directories are skipped. */
