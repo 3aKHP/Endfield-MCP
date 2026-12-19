@@ -121,13 +121,21 @@ function busyError(lock: string): LockBusyError {
   );
 }
 
+/**
+ * Inode numbers a file system reports when it has none to give. There the
+ * directory at the lock path cannot be told apart from a successor's, so
+ * nothing may be removed on that evidence.
+ */
+const NO_INODE = new Set<bigint>([0n, 0xffff_ffff_ffff_ffffn]);
+
 /** Whether `path` is still the directory recorded after the `mkdir`. */
 const sameDirectory = (
   path: string,
-  identity: { dev: number; ino: number },
+  identity: { dev: bigint; ino: bigint },
 ): boolean => {
+  if (NO_INODE.has(identity.ino)) return false; // cannot be proven
   try {
-    const now = statSync(path);
+    const now = statSync(path, { bigint: true });
     return now.dev === identity.dev && now.ino === identity.ino;
   } catch {
     return false; // gone: there is nothing left to remove
@@ -185,9 +193,6 @@ export async function withLock<T>(
       }
       if (isStale(lock)) {
         takeover(lock);
-        // A takeover that cannot win the rename (a foreign rename error,
-        // say) must not spin: back off like a busy lock, and the limit
-        // above ends the wait with the honest busy error.
         await Bun.sleep(POLL_MS);
         continue;
       }
@@ -195,17 +200,28 @@ export async function withLock<T>(
     }
   }
   const token = randomUUID();
-  // The directory is the identity: cleanup may only remove what this writer
-  // created, never whatever a successor could have put in its place.
-  const identity = statSync(lock);
+  // The directory's identity is what cleanup may rely on: it may only
+  // remove what this writer created, never what a successor put in its
+  // place.
+  const identity = statSync(lock, { bigint: true });
   try {
+    // Exclusive: a writer that stalled past the grace, whose lock was taken
+    // over meanwhile, must not overwrite its successor's owner record.
     writeFileSync(
       join(lock, "owner"),
       JSON.stringify({ pid: process.pid, at: Date.now(), token }),
+      { flag: "wx" },
     );
   } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "EEXIST") {
+      // Another writer's record is already there: this writer was taken
+      // over, and the lock is not ours to remove.
+      throw busyError(lock);
+    }
     // The owner file is what keeps the lock from reading as debris; without
-    // it the lock would block the next writer for the grace period.
+    // it the lock would block the next writer for the grace period. Where
+    // the directory cannot be told apart from a successor's, that delay is
+    // the smaller harm.
     if (sameDirectory(lock, identity)) {
       rmSync(lock, { recursive: true, force: true });
     }
