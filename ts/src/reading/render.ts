@@ -52,9 +52,10 @@ function show(row: StoryRow): string {
       const time = row.start !== undefined ? `[${cell(row.start)}s] ` : "";
       const option = row.option || row.sourceKind === "option" ? "[选项] " : "";
       const speaker = row.actor ? `${cell(row.actor)}　` : "";
-      const media = row.mediaRefs
-        ? `[图片消息 ${(row.mediaRefs as string[]).join(" / ")}]`
-        : "";
+      const media =
+        Array.isArray(row.mediaRefs) && row.mediaRefs.length > 0
+          ? `[图片消息 ${(row.mediaRefs as string[]).join(" / ")}]`
+          : "";
       const content = cell(row.body) || cell(row.label);
       const text = media
         ? content
@@ -160,7 +161,11 @@ function renderSceneFooter(data: RenderSceneInput): string[] {
       JSON.stringify(data.continue.arguments),
       "```",
     ];
-    if (data.status === "fork" || data.status === "choose") {
+    if (
+      (data.status === "fork" || data.status === "choose") &&
+      Array.isArray(data.choices) &&
+      data.choices.length > 0
+    ) {
       lines.push("提示：本路径末尾存在分支，翻至末页后展示可选动作。");
     }
     return lines;

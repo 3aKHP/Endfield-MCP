@@ -363,7 +363,9 @@ export function compareBaseline(
   }
 
   // Optional key-set integrity checks catch silent losses even when totals grow.
-  if (base.keySets && now.keySets) {
+  if (base.keySets && !now.keySets) {
+    reviewFailures.push("candidate summary is missing keySets required by baseline");
+  } else if (base.keySets && now.keySets) {
     if (base.keySets.mainSources && now.keySets.mainSources) {
       const present = new Set(now.keySets.mainSources);
       const lost = base.keySets.mainSources.filter((id) => !present.has(id));
@@ -660,9 +662,21 @@ async function main(): Promise<void> {
   const argv = process.argv.slice(2);
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
-    if (arg === "--baseline") baselinePath = argv[++i] ?? null;
-    else if (arg === "--approval") approvalPath = argv[++i] ?? null;
-    else if (arg === "--write-baseline") writeBaseline = true;
+    if (arg === "--baseline") {
+      const val = argv[++i];
+      if (!val || val.startsWith("-")) {
+        console.error("reading-accept: --baseline requires a path");
+        process.exit(2);
+      }
+      baselinePath = val;
+    } else if (arg === "--approval") {
+      const val = argv[++i];
+      if (!val || val.startsWith("-")) {
+        console.error("reading-accept: --approval requires a path");
+        process.exit(2);
+      }
+      approvalPath = val;
+    } else if (arg === "--write-baseline") writeBaseline = true;
     else if (arg === "--no-baseline") noBaseline = true;
     else if (arg === "--strict-baseline") strictBaseline = true;
     else if (arg === "--fixture") fixtureMode = true;
@@ -684,6 +698,12 @@ async function main(): Promise<void> {
   if (noBaseline && (baselinePath !== null || writeBaseline || strictBaseline || approvalPath !== null)) {
     console.error(
       "reading-accept: --no-baseline cannot be combined with --baseline, --approval, --strict-baseline or --write-baseline",
+    );
+    process.exit(2);
+  }
+  if (writeBaseline && (strictBaseline || approvalPath !== null)) {
+    console.error(
+      "reading-accept: --write-baseline cannot be combined with --strict-baseline or --approval",
     );
     process.exit(2);
   }
@@ -732,6 +752,25 @@ async function main(): Promise<void> {
       return;
     }
     base = loaded.baseline;
+    if (strictBaseline && (!base.package?.snapshot || !HEX64.test(base.package.snapshot))) {
+      const reason =
+        "strict baseline mode requires a baseline carrying a valid 64-hex package.snapshot";
+      console.error(`reading-accept: ${reason}`);
+      console.log(
+        JSON.stringify(
+          {
+            ok: false,
+            mode: fixtureMode ? "fixture" : "real",
+            entry: entryLabel,
+            problems: [reason],
+          },
+          null,
+          2,
+        ),
+      );
+      process.exitCode = 1;
+      return;
+    }
     if (approvalPath !== null) {
       const loadedApproval = loadApproval(approvalPath);
       if (!loadedApproval.ok) {
@@ -925,9 +964,29 @@ async function main(): Promise<void> {
     const sceneIds = [
       ...new Set(main.scenes.filter((id) => id.startsWith("dlg_"))),
     ];
+    const mainSources: string[] = [];
+    const mainScenes: string[] = [];
+    const branches: Record<string, string[]> = {};
+    const collectKeySets = async (args: Record<string, unknown>, targetScenes: string[], targetSources: string[]) => {
+      let cur: string | undefined;
+      do {
+        const pg = await dataOf("story", { ...args, cursor: cur });
+        for (const row of pg.rows as Data[]) {
+          if (row.kind === "scene" && typeof row.id === "string" && !targetScenes.includes(row.id)) {
+            targetScenes.push(row.id);
+          }
+          if (typeof row.src === "string" && row.src && !targetSources.includes(row.src)) {
+            targetSources.push(row.src);
+          }
+        }
+        cur = (pg.next as string | null) ?? undefined;
+      } while (cur);
+    };
+    await collectKeySets({ kind: mainKind, target: mainTarget }, mainScenes, mainSources);
     for (const id of sceneIds.slice(0, 60)) {
       const fork = await dataOf("story", { kind: "scene", target: id });
       if (Array.isArray(fork.choices) && fork.choices.length >= 2) {
+        branches[id] = fork.choices.map((c) => String(c));
         const other = await dataOf("story", {
           kind: "scene",
           target: id,
@@ -1258,7 +1317,12 @@ async function main(): Promise<void> {
       if (!branchNote.startsWith("no forked")) {
         const [forkId] = branchNote.split(" ");
         const forkKind = forkId!.startsWith("sns_") ? "chat" : "scene";
-        const forkMd = await callMd("ef_story", { kind: forkKind, target: forkId });
+        let forkMd = await callMd("ef_story", { kind: forkKind, target: forkId });
+        for (let page = 0; page < 10 && !forkMd.includes("分支选择（共"); page++) {
+          const nextMatch = forkMd.match(/续读下一页：调用 `ef_story`，参数：\s*```json\s*(\{[^\n]+\})\s*```/);
+          if (!nextMatch) break;
+          forkMd = await callMd("ef_story", JSON.parse(nextMatch[1]!) as Record<string, unknown>);
+        }
         if (forkMd.includes("分支选择（共")) {
           const callMatch = forkMd.match(/`(\{"tool":"ef_story","arguments":.*?\}\})`/);
           expect(!!callMatch, `default-mode forked ${forkKind} ${forkId} omits branch call JSON`);
@@ -1266,6 +1330,8 @@ async function main(): Promise<void> {
             const parsedCall = JSON.parse(callMatch[1]!) as Data;
             await callMd(String(parsedCall.tool), parsedCall.arguments as Record<string, unknown>);
           }
+        } else {
+          expect(false, `default-mode forked ${forkKind} ${forkId} reached end without branch actions`);
         }
       }
       progress(`default text mode: ${textModeChecks} calls passed`);
@@ -1348,6 +1414,11 @@ async function main(): Promise<void> {
         translations: Object.keys(textDoc.translations ?? {}).length,
         lore: lorePath,
         wiki: wikiPath,
+      },
+      keySets: {
+        mainScenes,
+        mainSources,
+        branches,
       },
     };
 
