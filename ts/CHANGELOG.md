@@ -142,11 +142,11 @@ versioning follows [Semantic Versioning](https://semver.org/).
   produces the same readable error; and the structural errors inside the
   dialogue graph and level scripts are Chinese now.
 - **The first install reports its real outcome.** An install that fails
-  within the startup wait budget (no anchor, refused connection, HTTP 404) is
-  reported as failed with its reason and a retry command that works in that
-  state (`endfield-mcp story import <package dir>` while the anchor is
-  unfilled), instead of being announced as an install "running in the
-  background".
+  within the startup wait budget (refused connection, HTTP 404) is reported
+  as failed with its reason and a retry command that can succeed
+  (`endfield-mcp story install`; a build whose anchor is empty names
+  `story import <package dir>` instead), instead of being announced as an
+  install "running in the background".
 - **`story install` repairs a store with no usable generation.** When every
   installed generation fails the startup integrity check, the explicit
   command goes on to the anchored install instead of repeating the same

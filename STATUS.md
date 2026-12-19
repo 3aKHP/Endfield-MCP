@@ -116,7 +116,7 @@ Endfield-MCP/
 | `bun test` | ✅ **226 pass / 24 skip / 0 fail**（零网络；真库腿 `EF_STORY_DB=<库> bun test` 0 fail） |
 | CI 矩阵（GitHub Actions：ubuntu + windows 双平台 test job 与 Linux package job，head `2424349`＝代码 `60cebf8` + 仅改 CI 的超时提交） | ✅ 三 job 全过：Linux test 51 s、Windows test 2m22s（**224 pass / 26 skip / 0 fail**，两个平台专属用例按设计只在其他平台跑）、打包检查 1m17s。代码 head `60cebf8` 的首次 Windows 跑因两个 runtime 用例超过 Bun 默认 5 s 单测超时而失败（用例内安装等待 Windows 文件锁释放计入耗时），CI 提交 `2424349` 为 Windows job 传 `--timeout 60000` 后全绿 |
 | 验收门禁 `accept:reading`（候选三件套，零网络） | ✅ exit 0；安装 10.6 s + 检查 20.6 s，共 2167 次调用，墙钟 34.7 s（共享机器带载测量）。数字：591 任务 / 1983 页 / 50295 行；主线 1.1 默认 63 页/2014 行 + guide+appendix 68 页/2174 行/149 步；邀约提弗洛斯 13 页/392 行/38 步；与随仓基线比较 `failures=[] notes=[] problems=[]` |
-| 打包检查 `pack-check.ts --smoke-db`（真快照腿） | ✅ exit 0（81 s）；tarball `endfield-mcp-0.5.0.tgz` 200663 B（sha256 `1e3a5c48…b6993`，226 entries），两次运行逐字节相同；安装后的 0.5.0 bin 依次过 stdio 握手（8 工具）、smoke-fixture（24 项）、smoke-http 两腿、smoke-stdio（真库 111 次调用）。复测曾因 `smoke-http.ts` 未跟进 `retryHint()` 改动的一条旧断言失败，断言已修复，修复后同一代码上复跑通过 |
+| 打包检查 `pack-check.ts --smoke-db`（真快照腿） | ✅ exit 0（80 s）；tarball `endfield-mcp-0.5.0.tgz` 200587 B（sha256 `2f82324b…61280`，226 entries），三次运行逐字节相同；安装后的 0.5.0 bin 依次过 stdio 握手（8 工具）、smoke-fixture（24 项）、smoke-http 两腿、smoke-stdio（真库 111 次调用）。复测曾因 `smoke-http.ts` 未跟进 `retryHint()` 改动的一条旧断言失败，断言已修复，修复后同一代码上复跑通过 |
 | 全量驱动遍历（loopback HTTP） | ✅ 6089 次调用 0 错误（墙钟 2:59）；592 范围 / 58007 行 / 2186 页遍历 0 失败；ADR-0003 对照 219/220 可检索并打开（唯一缺失 `cutscene_e0m2_2_03`，所属场景仍可解析）；150 条未知引用集合与上一轮逐条一致，阅读内容与上一轮逐字节一致（报告对比零内容差异）。延迟 p50 12.2 ms / p95 57.5 ms / max 531 ms，RSS ≈215 MiB（共享机器带载，仅作参考） |
 | 启动到可用（真快照，5 次） | ✅ 中位 863 ms（678–1269 ms，共享机器带载波动；含绑定代际时的 `quick_check`），五次均正确报告代际 `869ef7172a82` |
 | 跨代际行为 | ✅ 运行中导入新代际不切换当前进程（重启后生效）；重启后服务新代际；旧代游标被拒并附重开参数，按参数重读首页成功；双代际共存、`previous` 指针就位、`story verify` 通过。`EF_STORY_PIN` 锁定旧代际实测有效（两个候选包同 tag；tag≠pin 的拒绝分支已在复测中经真实 CLI 验证，导入被拒且不写任何文件） |
@@ -124,8 +124,8 @@ Endfield-MCP/
 | 故障演练（10 项注入，复测） | ✅ 10 项按设计（交叉配对包、错 schema/rules、截断/翻转/摘要不符下载、SIGINT/SIGKILL 中断、磁盘满、损坏代际、store 杂物、只读 `EF_STORY_DB`、双导入并发、断电式杀循环）；上一轮的 2 项缺陷经真实路径复核已修复——损坏代际被启动 `quick_check` 跳过并回退上一代（当前 365 MB 快照约 0.6 s），无主残锁短宽限接管（busy 消息带属主 pid 与重试时机，不再阻塞 30 分钟）；修复轮新增行为逐项实测通过（首装失败即报真因、全部代际不可用时 `story install` 经锚点修复、重复导入先校验已装副本且损坏即替换、写锁 5 分钟心跳、pin 拒绝分支） |
 | 发版候选对已发布包（版本 0.5.0，锚点已填） | ✅ 门禁 `accept:reading -- <已发布三件套>` exit 0（23 s：安装 7.0 s + 检查 13.5 s，2167 次调用，与已提交基线比对 `failures=[] notes=[]`）；锚定首装（空目录、真实网络、无凭据、无锁代）63 秒就绪，装上的库摘要与发布清单一致；空目录启动的服务如实报告“后台首装进行中”、装完后就绪；装有夹具的运行中服务首查后装上真实新代际，本次运行仍读旧代际，重启后生效 |
 | live Wiki 探测（`smoke-live.ts`） | ✅ 描述性 bot UA 实测 `ef_wiki_search` 3679 hits、`ef_wiki_page` 五种 action 全过（2026-12-18 实测）；浏览器风格 UA 同环境收到 403 JS 质询（旧默认已弃用） |
-| live 发布发现（`smoke-sync.ts`） | ⚠️ 上游尚无 `reading-` 系列 Release，按设计 exit 2 并列出全部跳过标签与原因；发现→下载→安装链路由零网络单测覆盖 |
-| 生产部署 | `0.4.x` 在线稳定运行；`0.5.0` 待 tag 发布 |
+| live 发布发现（`smoke-sync.ts`） | ✅ 首个 `reading-` 发布上线后实测：发现 `reading-initial_12641590-7_main_12641590-7-r1`，经正式发布客户端下载校验并装入临时 store（exit 0，安装 107 s），随后对已装入的代际完成 stdio 冒烟 |
+| 生产部署 | `0.4.x` 在线运行（2026-12-19 只读复测）；`0.5.0` 的切换在 npm 发布后按旁路验收流程进行，不在本发布提交内 |
 
 ## 已知遗留
 
