@@ -17,10 +17,18 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { anchorReady } from "../src/reading/anchor.js";
 
 const entry =
   process.env.EF_BIN ?? join(import.meta.dir, "..", "dist", "server.js");
 const db = process.env.EF_STORY_DB;
+/**
+ * The retry command follows the first-release anchor: with one, `story
+ * install` can download it; without one, only an import can create a snapshot.
+ */
+const RETRY = anchorReady()
+  ? "endfield-mcp story install"
+  : "endfield-mcp story import <数据包目录>";
 
 interface Instance {
   base: string;
@@ -205,11 +213,12 @@ async function withoutSnapshot(): Promise<void> {
     const report = await health.json();
     assert.equal(report.status, "unavailable");
     assert.match(report.reason, /EF_STORY_AUTO_INSTALL/);
-    assert.equal(report.retry, "endfield-mcp story install");
+    assert.equal(report.retry, RETRY);
     assert.deepEqual(names(await rpc(server.base, "tools/list")), TOOLS);
-    assert.match(
-      await failing(server.base, "ef_search", { query: "x" }),
-      /endfield-mcp story install/,
+    const refused = await failing(server.base, "ef_search", { query: "x" });
+    assert.ok(
+      refused.includes(RETRY),
+      `the tool error should name the retry command:\n${refused}`,
     );
     console.log("HTTP ok: no snapshot reports 503 and still lists the tools");
   } finally {
