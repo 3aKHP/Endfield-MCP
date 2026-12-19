@@ -4,6 +4,56 @@ All notable changes to Endfield-MCP (TypeScript implementation) are recorded
 here. Format follows [Keep a Changelog](https://keepachangelog.com/),
 versioning follows [Semantic Versioning](https://semver.org/).
 
+## [0.5.1] — 2026-12-19 — Default text continuation and cross-generation gate hardening
+
+### Fixed
+
+- **Default text-mode scene continuation and branching.** `renderScene` now
+  renders computed page metadata, status (`fork`, `choose`, `cycle`,
+  `no-entry`, `missing`, `leaf`, `end`, `records`), active path (`via` /
+  `picks`), preferred entry alternatives, missing resource gaps, image
+  placeholders alongside caption text, and directly callable `ef_story` JSON
+  actions for paging and branch selection without requiring `EF_STRUCTURED=1`.
+  Future branch choices are withheld on non-final pages; dialogue-tree forks
+  explicitly state that option-to-successor mappings are not recorded in the
+  graph, while chat choices show exact 1-based option mappings. Large forks and
+  deep paths emit a shared prefix and template to keep responses bounded.
+- **Mission paging Markdown action.** `renderStory` appends the exact
+  `continue` JSON call beneath `续读 cursor = ...` when another page follows.
+- **Snapshot-scoped real integration test baselines.**
+  `tests/reading/data/reader.integration.test.ts` keys approved counts by full
+  64-hex snapshot ID (separating the historical sample from `reading-…-r1`) and
+  always runs semantic assertions; unknown snapshots report pending differences
+  instead of silently adopting `r1` counts.
+
+### Changed
+
+- **Cross-generation regression blocking in `accept:reading`.**
+  `compareBaseline` treats any count drop, removed invitation chat, changed
+  main mission order, or (when `keySets` is present) removed source/branch or
+  swapped scene order as a reviewable failure exiting non-zero. Hard structural
+  failures (tool list change, missing/empty catalog scope, scope move, missing
+  layering) can never be waived. Adds `--approval <path>` for exact,
+  non-wildcard `efdp-reading-approval/1` waivers bound to both snapshot IDs and
+  the candidate database SHA-256, `--strict-baseline`, and package/baseline
+  digests in the JSON report. Pure growth, paging shifts, and gzip-only changes
+  remain non-blocking notes.
+- **Default text-mode checks in `accept:reading`.** After the structured sweep,
+  the gate starts a default-mode client (no `EF_STRUCTURED`) to confirm
+  `structuredContent` is absent and that story continuation, timeline opening,
+  paged scenes, and forked branches work purely from Markdown text.
+
+### Added
+
+- `tests/reading/scene-text-navigation.test.ts`: black-box stdio and stateless
+  HTTP tests covering 33-row paging, 4-branch dialogue forks, empty and nested
+  forks, non-CN language preservation, long chat auto-followed picks, media
+  placeholders, missing scenes, bad-cursor restart payloads, structured parity,
+  and optional real-snapshot spot checks via `EF_STORY_DB`.
+- Expanded `tests/reading/acceptCompare.test.ts` covering halved counts,
+  removed sources/branches/swapped scenes despite total growth, paging/gzip
+  controls, search/domain drops, and generation-bound approval validation.
+
 ## [0.5.0] — 2026-12-19 — Text snapshots and the eight-tool surface
 
 ### Breaking changes
