@@ -1,0 +1,75 @@
+{
+  "schema": "efdp-artwork/v1",
+  "rules": 1,
+  "region": "CN",
+  "generation": "613158724f79eb132c75fec889b127e1c76c039495ce27a800836fe2ca17d993",
+  "selected": "552167f3ca86e5ed19870d9d4418d90dcd29d6a3ed9c9c8d95abbb599920a0af",
+  "totals": {
+    "artworks": 9,
+    "references": 9,
+    "uniqueObjects": {
+      "preview": 8,
+      "large": 8,
+      "original": 8
+    },
+    "parts": 12,
+    "reusedParts": 6,
+    "newParts": 6
+  },
+  "groups": {
+    "character": {
+      "expectedEligible": 3,
+      "located": 3,
+      "decoded": 3,
+      "artworks": 3,
+      "byKind": {
+        "portrait": 1,
+        "potential": 2
+      }
+    },
+    "sns": {
+      "expectedRefs": 2,
+      "boundRefs": 2,
+      "unboundTextRefs": 0,
+      "orphanAssetsExcluded": 1,
+      "artworks": 2
+    },
+    "reading": {
+      "expectedTags": 3,
+      "boundTags": 3,
+      "expandedCandidates": 4,
+      "artworks": 4,
+      "sequences": 1,
+      "sequencesFullyVerified": 1
+    }
+  },
+  "diff": {
+    "baselineTag": "artwork-initial_1000-1_main_1000-1-r1",
+    "baselineManifestSha256": "a5f681ea2fb19184b51e3067203b1b32817c316ed6b26aff065a87a63a872a3c",
+    "addedIds": 2,
+    "removedIds": 1,
+    "changedObjectIds": 1,
+    "changedBindingIds": 0
+  },
+  "skippedSummary": {
+    "preloadExcluded": 1,
+    "unknownEligibility": 0,
+    "lockedEncryptedReleased": 0,
+    "decodeErrors": 0
+  },
+  "sizeStats": {
+    "large": {
+      "p50Bytes": 34,
+      "p95Bytes": 34,
+      "p99Bytes": 34,
+      "maxBytes": 34,
+      "over700KB": 0,
+      "over3500KB": 0
+    },
+    "original": {
+      "p50Bytes": 18595,
+      "maxBytes": 48750,
+      "over3500KB": 0
+    }
+  }
+}

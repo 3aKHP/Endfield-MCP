@@ -49,7 +49,7 @@ function loreDocument(
       arguments: { kind: "wiki", target: entryId },
     } satisfies OpenTarget,
   }));
-  return {
+  const result: DocumentResult = {
     // The document's own fields stay at the top level, as the reader returns them.
     ...doc,
     snapshot: reader.snapshot,
@@ -83,6 +83,9 @@ function loreDocument(
       .filter(Boolean)
       .join("\n\n"),
   };
+  const contentId = lore.getLoreContentId(doc);
+  if (contentId) lore.setLoreContentId(result, contentId);
+  return result;
 }
 
 function wikiEntry(

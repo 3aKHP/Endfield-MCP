@@ -22,6 +22,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { join } from "node:path";
+import { assertNotSymlink } from "../store/storeKind.js";
 import { createLogger } from "../utils/log.js";
 import { READING_FILES, type ReadingManifest } from "./contract.js";
 import { FS_RETRY_LARGE_MS, withFsRetry } from "./fsRetry.js";
@@ -134,6 +135,8 @@ export async function installCandidate(
     home,
     async () => {
       // The lock proves no live install owns a staging directory.
+      await assertNotSymlink(paths.generations, "generations");
+      await assertNotSymlink(paths.staging, "staging");
       await withFsRetry(
         () => rm(paths.staging, { recursive: true, force: true }),
         { budgetMs: FS_RETRY_LARGE_MS },
@@ -220,8 +223,11 @@ async function replaceMetadataPair(
   sourceDir: string,
   targetDir: string,
 ): Promise<void> {
+  await assertNotSymlink(targetDir, "generation");
   const covTarget = join(targetDir, READING_FILES.coverage);
   const manTarget = join(targetDir, READING_FILES.manifest);
+  await assertNotSymlink(covTarget, READING_FILES.coverage);
+  await assertNotSymlink(manTarget, READING_FILES.manifest);
   const [prevCov, nextCov, nextMan] = await Promise.all([
     readFile(covTarget),
     readFile(join(sourceDir, READING_FILES.coverage)),
@@ -262,6 +268,7 @@ async function promote(
   }
 
   const dir = generationPath(paths, manifest.snapshot);
+  await assertNotSymlink(dir, `generations/${manifest.snapshot}`);
   let aside: string | null = null;
   let repairNeeded = false;
   let metadataUpdated = false;
@@ -380,6 +387,7 @@ async function promote(
       }
     } else if (inspected.status === "incomplete") {
       // An interrupted install left a directory missing its database or manifest.
+      await assertNotSymlink(dir, `generations/${manifest.snapshot}`);
       await withFsRetry(() => rm(dir, { recursive: true, force: true }));
     }
     try {
@@ -423,6 +431,7 @@ async function promote(
       );
     });
   }
+  await preflightGenerationSymlinks(paths);
   if (before !== info.snapshot) {
     if (before) await writePointer(paths, "previous", before);
     await writePointer(paths, "current", info.snapshot);
@@ -434,8 +443,24 @@ async function promote(
   };
 }
 
+/** Verify `generations/` and every non-hidden generation entry are not symlinks before mutating pointers or meta. */
+async function preflightGenerationSymlinks(paths: StorePaths): Promise<void> {
+  await assertNotSymlink(paths.generations, "generations");
+  const names = await readdir(paths.generations).catch((err: NodeJS.ErrnoException) => {
+    if (err.code === "ENOENT") return [] as string[];
+    throw err;
+  });
+  for (const name of names) {
+    if (name.startsWith(".")) continue;
+    const genDir = generationPath(paths, name);
+    await assertNotSymlink(genDir, `generations/${name}`);
+    await assertNotSymlink(join(genDir, "meta.json"), `generations/${name}/meta.json`);
+  }
+}
+
 /** Caller holds the lock. Record when a generation stops being current or previous. */
 async function stampRetirement(paths: StorePaths): Promise<void> {
+  await preflightGenerationSymlinks(paths);
   const used = new Set([
     await readPointer(paths, "current"),
     await readPointer(paths, "previous"),
@@ -443,6 +468,8 @@ async function stampRetirement(paths: StorePaths): Promise<void> {
   for (const info of await listGenerations(paths)) {
     // Write only when the recorded state disagrees with the pointers.
     if (used.has(info.snapshot) !== (info.retiredAt === null)) {
+      await assertNotSymlink(info.dir, `generations/${info.snapshot}`);
+      await assertNotSymlink(join(info.dir, "meta.json"), `generations/${info.snapshot}/meta.json`);
       await writeMeta(info.dir, {
         installedAt: info.installedAt,
         retiredAt: used.has(info.snapshot) ? null : Date.now(),
@@ -466,6 +493,8 @@ export async function pruneGenerations(
   return withLock(
     home,
     async () => {
+      await assertNotSymlink(paths.generations, "generations");
+      await assertNotSymlink(paths.staging, "staging");
       await stampRetirement(paths);
       const protectedIds = new Set([
         await readPointer(paths, "current"),
@@ -477,6 +506,7 @@ export async function pruneGenerations(
       for (const name of await readdir(paths.generations)) {
         if (name.startsWith(".")) continue;
         const dir = generationPath(paths, name);
+        await assertNotSymlink(dir, `generations/${name}`);
         // Protect active/rollback/pinned directory names and live leases BEFORE
         // attempting manifest validation, so an upgrade or transient read error
         // can never delete an in-use or protected generation.

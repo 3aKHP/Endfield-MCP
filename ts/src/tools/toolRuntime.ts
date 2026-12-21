@@ -9,14 +9,19 @@
  *   and correct the call.
  */
 
+import { resolveTransport } from "../config.js";
 import { createLogger } from "../utils/log.js";
 import { UnavailableError } from "../reading/access.js";
 import { CursorError } from "../reading/story.js";
 
+export type ToolContentBlock =
+  | { type: "text"; text: string }
+  | { type: "image"; data: string; mimeType: "image/webp" | "image/png" };
+
 /** What a handler returns. The index signature is the SDK's own result shape. */
 export interface ToolResult {
   [key: string]: unknown;
-  content: Array<{ type: "text"; text: string }>;
+  content: ToolContentBlock[];
   structuredContent?: Record<string, unknown>;
   isError?: boolean;
 }
@@ -24,9 +29,48 @@ export interface ToolResult {
 export type ToolArgs = Record<string, unknown>;
 
 const perfLog = createLogger("ef.perf");
+const toolLog = createLogger("ef.tool");
 const MIB = 1024 * 1024;
 /** Argument keys whose values are free text and are logged by length only. */
 const PRIVATE_KEYS = new Set(["query", "target", "name", "title", "speaker"]);
+const FS_ERRNO_RE =
+  /^(?:EACCES|EBUSY|EEXIST|EIO|EISDIR|ELOOP|EMFILE|ENAMETOOLONG|ENFILE|ENOENT|ENOSPC|ENOTDIR|ENOTEMPTY|EPERM|EROFS|EXDEV)$/;
+const HTTP_URL_RE = /https?:\/\/[^\s'"`<>“”‘’、，。；：！？）》】」』]+/gi;
+const HOST_PATH_RES: readonly RegExp[] = [
+  /[A-Za-z]:[\\/]/,
+  /\\\\[^\s]+/,
+  /(?:^|[\s:'"`(=,;!?()[\]{}<>“”‘’、，。；：！？（）【】「」『』《》])\/[^\s'"`<>“”‘’、，。；：！？）」』】》\]]+/,
+  /[\u4e00-\u9fff]\/(?:[A-Za-z0-9._-]+|[^\s'"`<>“”‘’、，。；：！？）」』】》\]]+\/[^\s'"`<>“”‘’、，。；：！？）」』】》\]]+)/,
+];
+const HTTP_SAFE_STORAGE_ERROR =
+  "请求处理失败，请检查服务端日志或联系管理员。";
+export const HTTP_SAFE_UNAVAILABLE_ERROR =
+  "服务当前不可用，请检查服务端日志或联系管理员。";
+
+/** Whether `msg` contains any Unix, Windows, UNC, or file-URI host path token (ignoring http/https URLs). */
+export function containsHostPath(msg: string): boolean {
+  const withoutUrls = msg.replace(HTTP_URL_RE, " ");
+  return HOST_PATH_RES.some((re) => re.test(withoutUrls));
+}
+
+/**
+ * Redact any message containing raw host filesystem paths before surfacing it
+ * over HTTP, returning a fixed safe Chinese message so neither quoted nor
+ * unquoted/spaced/non-ASCII path fragments can ever leak.
+ */
+export function sanitizeHttpErrorMessage(
+  msg: string,
+  fallback: string = HTTP_SAFE_STORAGE_ERROR,
+): string {
+  return containsHostPath(msg) ? fallback : msg.trim();
+}
+
+function isFsOrErrnoError(err: unknown): err is NodeJS.ErrnoException {
+  if (!(err instanceof Error)) return false;
+  const e = err as NodeJS.ErrnoException;
+  if (typeof e.code === "string" && FS_ERRNO_RE.test(e.code)) return true;
+  return typeof e.syscall === "string" || typeof e.path === "string";
+}
 
 export function isPerfLogEnabled(): boolean {
   const raw = process.env.EF_PERF_LOG?.trim().toLowerCase();
@@ -70,6 +114,33 @@ export function replyWith(data: object, text: string): ToolResult {
   };
 }
 
+/**
+ * A plain text result that intentionally bypasses `EF_STRUCTURED=1` so tools
+ * such as `ef_artwork` never emit conflicting `structuredContent`.
+ */
+export function replyTextOnly(text: string, isError = false): ToolResult {
+  return isError
+    ? { isError: true, content: [{ type: "text", text }] }
+    : { content: [{ type: "text", text }] };
+}
+
+/**
+ * A multimodal `[TextContent, ImageContent]` result that strictly omits
+ * `structuredContent` even when `EF_STRUCTURED=1` is enabled (prevents
+ * Codex `PreferStructured` from dropping `ImageContent`).
+ */
+export function replyWithImage(
+  text: string,
+  image: { data: string; mimeType: "image/webp" | "image/png" },
+): ToolResult {
+  return {
+    content: [
+      { type: "text", text },
+      { type: "image", data: image.data, mimeType: image.mimeType },
+    ],
+  };
+}
+
 /** An error result: the message is what the caller reads to correct the call. */
 export function failure(message: string): ToolResult {
   return { isError: true, content: [{ type: "text", text: message }] };
@@ -85,7 +156,7 @@ export function withTool<T extends ToolArgs>(
       try {
         return await run(args);
       } catch (err) {
-        return failure(describe(err));
+        return failure(describe(err, toolName));
       }
     }
     const before = process.memoryUsage();
@@ -93,7 +164,7 @@ export function withTool<T extends ToolArgs>(
     try {
       return await run(args);
     } catch (err) {
-      return failure(describe(err));
+      return failure(describe(err, toolName));
     } finally {
       // Process-wide figures: under concurrent requests a delta is not
       // attributable to this call alone.
@@ -114,18 +185,45 @@ export function withTool<T extends ToolArgs>(
   };
 }
 
-function describe(err: unknown): string {
+function describe(err: unknown, toolName: string): string {
+  const isHttp = resolveTransport() === "http";
   if (err instanceof UnavailableError) {
-    return err.retry ? `${err.message}。请先运行：${err.retry}` : err.message;
+    const msg = err.retry ? `${err.message}。请先运行：${err.retry}` : err.message;
+    if (isHttp && containsHostPath(msg)) {
+      toolLog("WARN", `tool=${toolName} unavailable (path redacted): ${msg}`);
+      return HTTP_SAFE_UNAVAILABLE_ERROR;
+    }
+    return msg;
   }
   if (err instanceof CursorError) {
-    return `${err.message}。请从首页重新开始，并把 next 原样作为 cursor 续读。`;
+    const msg = `${err.message}。请从首页重新开始，并把 next 原样作为 cursor 续读。`;
+    if (isHttp && containsHostPath(msg)) {
+      toolLog("WARN", `tool=${toolName} cursor error (path redacted): ${msg}`);
+      return HTTP_SAFE_STORAGE_ERROR;
+    }
+    return msg;
   }
   if (err instanceof Error) {
-    if (err.name === "ZodError") return `参数无效：${err.message}`;
+    if (err.name === "ZodError") {
+      const msg = `参数无效：${err.message}`;
+      if (isHttp && containsHostPath(msg)) {
+        toolLog("WARN", `tool=${toolName} validation error (path redacted): ${msg}`);
+        return HTTP_SAFE_STORAGE_ERROR;
+      }
+      return msg;
+    }
+    if (isHttp && (isFsOrErrnoError(err) || containsHostPath(err.message))) {
+      toolLog("ERROR", `tool=${toolName} storage error: ${err.message}`);
+      return HTTP_SAFE_STORAGE_ERROR;
+    }
     return err.message;
   }
-  return `处理请求时出错：${String(err)}`;
+  const msg = `处理请求时出错：${String(err)}`;
+  if (isHttp && containsHostPath(msg)) {
+    toolLog("ERROR", `tool=${toolName} unexpected error: ${msg}`);
+    return HTTP_SAFE_STORAGE_ERROR;
+  }
+  return msg;
 }
 
 export { CursorError };

@@ -239,8 +239,8 @@ export async function writeMeta(
   meta: { installedAt: number; retiredAt: number | null },
 ): Promise<void> {
   const path = join(dir, "meta.json");
-  const temporary = `${path}.tmp`;
-  await writeFile(temporary, JSON.stringify(meta));
+  const temporary = `${path}.${randomUUID()}.tmp`;
+  await writeFile(temporary, JSON.stringify(meta), { flag: "wx" });
   await withFsRetry(() => rename(temporary, path));
 }
 

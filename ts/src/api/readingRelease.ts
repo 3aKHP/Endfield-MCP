@@ -1,7 +1,7 @@
 /**
  * GitHub Release client: lists the releases of a repository page by page and
  * downloads release assets. This is the only module that issues HTTP for
- * text snapshots.
+ * text snapshots and artwork release discovery/assets.
  *
  * Trust rules it implements:
  * - Metadata comes from the release repository's API. An optional token is
@@ -10,9 +10,13 @@
  *   At most three redirects are followed and every hop must be HTTPS.
  * - Asset bytes are never trusted here: each download is bounded by a size
  *   cap and the caller verifies digests from the metadata it trusted.
+ * - Transient HTTP 429 / retryable 403 rate-limit / 5xx / transient network
+ *   errors are retried with bounded exponential or capped `Retry-After`
+ *   backoff while honoring caller `AbortSignal` deadlines.
  */
 
 import { open, rm } from "node:fs/promises";
+import { withFsRetry } from "../store/fsRetry.js";
 
 export interface ReleaseAsset {
   name: string;
@@ -27,7 +31,16 @@ export interface Release {
   assets: ReleaseAsset[];
 }
 
-export interface ReleaseClientOptions {
+export interface RetryOptions {
+  /** Maximum transient retries per HTTP request (default 2; 0 disables retries). */
+  maxRetries?: number;
+  /** Base backoff delay in ms when `Retry-After` is absent (default 200). */
+  retryBaseDelayMs?: number;
+  /** Upper bound in ms for any single retry sleep including `Retry-After` (default 5000). */
+  maxRetryDelayMs?: number;
+}
+
+export interface ReleaseClientOptions extends RetryOptions {
   /** GitHub token for the API only; never sent to asset hosts. */
   token?: string | null;
   /** Fetch implementation; tests inject a stub so no test touches the network. */
@@ -42,7 +55,7 @@ export interface ReleaseClientOptions {
   signal?: AbortSignal;
 }
 
-export interface DownloadOptions {
+export interface DownloadOptions extends RetryOptions {
   fetcher?: typeof fetch;
   /** Hard cap on accepted bytes. */
   maxBytes: number;
@@ -55,6 +68,9 @@ const API_VERSION = "2022-11-28";
 const PAGE_SIZE = 100;
 const DEFAULT_MAX_PAGES = 20;
 const METADATA_TIMEOUT_MS = 20_000;
+export const DEFAULT_MAX_RETRIES = 2;
+export const DEFAULT_RETRY_BASE_MS = 200;
+export const DEFAULT_MAX_RETRY_DELAY_MS = 5_000;
 /**
  * Hard cap for one metadata response body. A real page of 100 releases sits
  * far below it; anything bigger is a hostile or broken answer and is cut
@@ -83,6 +99,90 @@ function failure(status: number, response: Response): Error {
     );
   }
   return Error(`GitHub 接口返回 HTTP ${status}`);
+}
+
+function isRetryableStatus(status: number, response: Response): boolean {
+  if (status === 429 || (status >= 500 && status <= 599)) return true;
+  if (status === 403) {
+    return (
+      response.headers.get("retry-after") !== null ||
+      response.headers.get("x-ratelimit-remaining") === "0"
+    );
+  }
+  return false;
+}
+
+function parseRetryAfterMs(headerValue: string | null): number | null {
+  if (!headerValue) return null;
+  const trimmed = headerValue.trim();
+  if (/^\d+$/.test(trimmed)) {
+    return Number(trimmed) * 1000;
+  }
+  const timestamp = Date.parse(trimmed);
+  if (Number.isFinite(timestamp)) {
+    return Math.max(0, timestamp - Date.now());
+  }
+  return null;
+}
+
+function computeRetryDelayMs(
+  attempt: number,
+  response: Response | null,
+  options: RetryOptions,
+): number {
+  const base = Math.max(0, options.retryBaseDelayMs ?? DEFAULT_RETRY_BASE_MS);
+  const cap = Math.max(0, options.maxRetryDelayMs ?? DEFAULT_MAX_RETRY_DELAY_MS);
+  const retryAfter = response ? parseRetryAfterMs(response.headers.get("retry-after")) : null;
+  const rawDelay = retryAfter !== null ? retryAfter : base * 2 ** attempt;
+  return Math.min(Math.max(0, rawDelay), cap);
+}
+
+function abortReason(signal: AbortSignal): unknown {
+  return signal.reason ?? new DOMException("The operation was aborted.", "AbortError");
+}
+
+async function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) throw abortReason(signal);
+  if (ms <= 0) return;
+  await new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(abortReason(signal!));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+async function fetchWithRetry(
+  fetcher: typeof fetch,
+  url: string,
+  initFactory: () => RequestInit,
+  options: RetryOptions & { signal?: AbortSignal },
+): Promise<Response> {
+  const maxRetries = Math.max(0, Math.floor(options.maxRetries ?? DEFAULT_MAX_RETRIES));
+  for (let attempt = 0; ; attempt++) {
+    if (options.signal?.aborted) throw abortReason(options.signal);
+    let response: Response;
+    try {
+      response = await fetcher(url, initFactory());
+    } catch (err) {
+      if (options.signal?.aborted || attempt >= maxRetries) throw err;
+      const delay = computeRetryDelayMs(attempt, null, options);
+      await sleepWithSignal(delay, options.signal);
+      continue;
+    }
+    if (isRetryableStatus(response.status, response) && attempt < maxRetries) {
+      const delay = computeRetryDelayMs(attempt, response, options);
+      await response.body?.cancel().catch(() => undefined);
+      await sleepWithSignal(delay, options.signal);
+      continue;
+    }
+    return response;
+  }
 }
 
 function normalize(item: RawRelease): Release {
@@ -125,17 +225,24 @@ export async function listReleases(
   const releases: Release[] = [];
   for (let page = 1; ; page++) {
     const url = `${origin}/repos/${repo}/releases?per_page=${PAGE_SIZE}&page=${page}`;
-    const pageTimeout = AbortSignal.timeout(
-      options.timeoutMs ?? METADATA_TIMEOUT_MS,
+    const response = await fetchWithRetry(
+      fetcher,
+      url,
+      () => {
+        const pageTimeout = AbortSignal.timeout(
+          options.timeoutMs ?? METADATA_TIMEOUT_MS,
+        );
+        const signal = options.signal
+          ? AbortSignal.any([pageTimeout, options.signal])
+          : pageTimeout;
+        return {
+          headers,
+          redirect: "manual",
+          signal,
+        };
+      },
+      options,
     );
-    const signal = options.signal
-      ? AbortSignal.any([pageTimeout, options.signal])
-      : pageTimeout;
-    const response = await fetcher(url, {
-      headers,
-      redirect: "manual",
-      signal,
-    });
     if (REDIRECTS.has(response.status)) {
       await response.body?.cancel();
       throw Error("GitHub 接口出现意外重定向，已拒绝跟随");
@@ -167,11 +274,16 @@ export async function openAsset(
   for (let hop = 0; ; hop++) {
     if (new URL(current).protocol !== "https:")
       throw Error("只接受 HTTPS 下载地址");
-    const response = await fetcher(current, {
-      headers: { "user-agent": USER_AGENT, "accept-encoding": "identity" },
-      redirect: "manual",
-      signal: options.signal,
-    });
+    const response = await fetchWithRetry(
+      fetcher,
+      current,
+      () => ({
+        headers: { "user-agent": USER_AGENT, "accept-encoding": "identity" },
+        redirect: "manual",
+        signal: options.signal,
+      }),
+      options,
+    );
     if (REDIRECTS.has(response.status)) {
       const location = response.headers.get("location");
       await response.body?.cancel();
@@ -198,6 +310,7 @@ async function readBounded(
   response: Response,
   maxBytes: number,
   sink: (chunk: Uint8Array) => void | Promise<void>,
+  onSizeCap?: () => void,
 ): Promise<number> {
   if (!response.body) throw Error("下载响应没有内容");
   const reader = response.body.getReader();
@@ -207,7 +320,10 @@ async function readBounded(
       const { done, value } = await reader.read();
       if (done) break;
       size += value.byteLength;
-      if (size > maxBytes) throw Error("下载内容超过大小上限");
+      if (size > maxBytes) {
+        onSizeCap?.();
+        throw Error("下载内容超过大小上限");
+      }
       await sink(value);
     }
   } catch (err) {
@@ -233,47 +349,103 @@ async function readJsonResponse(
   }
 }
 
-/** Read a small asset (a manifest or statistics file) fully into memory. */
+/** Read a small asset (a manifest or statistics file) fully into memory with bounded stream retries. */
 export async function readAsset(
   asset: ReleaseAsset,
   options: DownloadOptions,
 ): Promise<Buffer> {
-  const response = await openAsset(asset.url, options);
-  const parts: Uint8Array[] = [];
-  try {
-    await readBounded(
-      response,
-      options.maxBytes,
-      (chunk) => void parts.push(chunk),
-    );
-  } finally {
-    await response.body?.cancel().catch(() => undefined);
+  const maxRetries = Math.max(0, Math.floor(options.maxRetries ?? DEFAULT_MAX_RETRIES));
+  for (let attempt = 0; ; attempt++) {
+    if (options.signal?.aborted) throw abortReason(options.signal);
+    const response = await openAsset(asset.url, {
+      ...options,
+      maxRetries: Math.max(0, maxRetries - attempt),
+    });
+    const parts: Uint8Array[] = [];
+    let sizeCapHit = false;
+    try {
+      await readBounded(
+        response,
+        options.maxBytes,
+        (chunk) => void parts.push(chunk),
+        () => {
+          sizeCapHit = true;
+        },
+      );
+      return Buffer.concat(parts);
+    } catch (err) {
+      await response.body?.cancel().catch(() => undefined);
+      const isFatal =
+        sizeCapHit || !response.body || options.signal?.aborted === true;
+      if (isFatal || attempt >= maxRetries) throw err;
+      const delay = computeRetryDelayMs(attempt, null, options);
+      await sleepWithSignal(delay, options.signal);
+    }
   }
-  return Buffer.concat(parts);
 }
 
-/** Stream an asset to a new file under the size cap; a failed download leaves no file. */
+/**
+ * Stream an asset to a new file under the size cap with bounded retries on
+ * transient body-stream read errors. Cleans up any partial file between
+ * attempts, honors caller `AbortSignal`, and never retries fatal errors
+ * (size-cap overflow, HTTP 404/401, or local filesystem errors).
+ */
 export async function downloadAsset(
   asset: ReleaseAsset,
   destination: string,
   options: DownloadOptions,
 ): Promise<number> {
-  const response = await openAsset(asset.url, options);
-  const handle = await open(destination, "wx");
-  try {
-    const size = await readBounded(
-      response,
-      options.maxBytes,
-      async (chunk) => {
-        await handle.write(chunk);
-      },
-    );
-    await handle.close();
-    return size;
-  } catch (err) {
-    await handle.close().catch(() => undefined);
-    await rm(destination, { force: true }).catch(() => undefined);
-    await response.body?.cancel().catch(() => undefined);
-    throw err;
+  const maxRetries = Math.max(0, Math.floor(options.maxRetries ?? DEFAULT_MAX_RETRIES));
+  for (let attempt = 0; ; attempt++) {
+    if (options.signal?.aborted) throw abortReason(options.signal);
+    const response = await openAsset(asset.url, {
+      ...options,
+      maxRetries: Math.max(0, maxRetries - attempt),
+    });
+    let handle: Awaited<ReturnType<typeof open>> | null = null;
+    let sinkError: unknown = null;
+    let sizeCapHit = false;
+    try {
+      handle = await open(destination, "wx");
+      const size = await readBounded(
+        response,
+        options.maxBytes,
+        async (chunk) => {
+          try {
+            await handle!.write(chunk);
+          } catch (err) {
+            sinkError = err;
+            throw err;
+          }
+        },
+        () => {
+          sizeCapHit = true;
+        },
+      );
+      await handle.close();
+      handle = null;
+      return size;
+    } catch (err) {
+      const hadHandle = handle !== null;
+      if (handle) {
+        await handle.close().catch(() => undefined);
+        handle = null;
+      }
+      if (hadHandle) {
+        await withFsRetry(() => rm(destination, { force: true })).catch(() => undefined);
+      }
+      await response.body?.cancel().catch(() => undefined);
+      const isLocalOrFatal =
+        !hadHandle ||
+        sinkError !== null ||
+        sizeCapHit ||
+        !response.body ||
+        options.signal?.aborted === true;
+      if (isLocalOrFatal || attempt >= maxRetries) {
+        throw err;
+      }
+      const delay = computeRetryDelayMs(attempt, null, options);
+      await sleepWithSignal(delay, options.signal);
+    }
   }
 }
