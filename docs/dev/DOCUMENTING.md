@@ -14,7 +14,7 @@
 
 | 文档位置 | 目标读者 | 核心职责（单一事实源） |
 | --- | --- | --- |
-| `README.md` | 所有访客与用户 | 项目定位、安装与传输配置、8 个 `ef_*` 工具速查表、迁移指南（`docs/migration-0.5.md`）入口与文档导航 |
+| `README.md` | 所有访客与用户 | 项目定位、安装与传输配置、9 个 `ef_*` 工具速查表、迁移指南（`docs/migration-0.5.md`）入口与文档导航 |
 | `STATUS.md` | 用户与协作者 | 当前版本状态、数据源接入、工具清单、目录结构与验收状态 |
 | `ROADMAP.md` | 用户与协作者 | `1.0` 兼容契约、决策原则、后续数据域版本规划与非目标 |
 | `ts/CHANGELOG.md` | 所有用户 | 按版本记录用户可感知的新增、变更、修复与关键决策（Keep a Changelog） |
@@ -64,7 +64,7 @@ Endfield-MCP 当前处于 `0.x` 阶段，面向用户的说明、工具描述与
 | --- | --- |
 | **实现与运行时** | 单一 TypeScript 实现（`ts/`），开发/测试/运行基于 Bun `>= 1.2`；不维护 Python 实现。 |
 | **传输与默认端口** | `EF_TRANSPORT` 默认为 `stdio`；设为 `http` 时启动 Stateless Streamable HTTP，默认监听 `PORT=3000`、`HOST=0.0.0.0`，仅 `POST /mcp`（`GET /mcp` 返回 `405`）与 `GET /health`。 |
-| **工具面与前缀** | 当前（`0.5.x`，稳定版 `0.5.2`）共 **8 个**工具，全部带 `ef_` 前缀：6 快照（`ef_search`、`ef_catalog`、`ef_story`、`ef_timeline`、`ef_character`、`ef_document`）+ 2 Wiki（`ef_wiki_search`、`ef_wiki_page`）；`0.5.0` 起 19 个旧工具不保留别名。 |
+| **工具面与前缀** | 当前（`0.6.x`，稳定版 `0.6.0`）共 **9 个**工具，全部带 `ef_` 前缀：6 快照（`ef_search`、`ef_catalog`、`ef_story`、`ef_timeline`、`ef_character`、`ef_document`）+ 1 图片（`ef_artwork`，默认 `EF_ARTWORK_MODE=off`）+ 2 Wiki（`ef_wiki_search`、`ef_wiki_page`）；`0.5.0` 起 19 个旧工具不保留别名。 |
 | **游戏文本源与快照** | 本地文本快照（`efdp-reading/v1` 三件套，当前口径 `rules=2`、地区 `CN`），安装自 `3aKHP/endfield-data-pipeline` 的 `reading-<资源版本>-r<N>` 系列 Release，或经 `endfield-mcp story import` 导入受信任包；npm 包内不再捆绑任何游戏数据。消费侧流程见 `docs/admin/text-snapshot-workflow.md`。 |
 | **Wiki 源** | `endfield.wiki.gg/api.php`（英文原文返回，由调用方 LLM 桥接语言）。2026-12 实测：浏览器风格 UA 在所有 action 上收到 403 JS 质询，默认 UA 已换成描述性 bot UA（`endfield-mcp/<版本>`，`EF_WIKI_UA` 可覆盖）。 |
 | **版本与兼容性** | 当前处于 `0.x`（pre-1.0），工具名与必填参数在 `1.0` 冻结前允许调整；发布 tag 使用裸 `vX.Y.Z`（无实现前缀），且必须与 `ts/package.json` 逐字相等。 |

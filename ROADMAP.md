@@ -7,20 +7,18 @@ shipped features, see the TypeScript CHANGELOG (`ts/CHANGELOG.md`).
 
 ## Current Release
 
-- TypeScript: `0.5.2` — Text snapshot release line (`0.5.0` architecture
-  switch plus `0.5.1` default text-mode scene navigation / cross-generation
-  gate fixes and `0.5.2` strict baseline `keySets` + per-language `words`
-  completeness enforcement). Game text arrives as a verified, read-only SQLite
-  snapshot (`efdp-reading/v1`) installed from the
-  `reading-<resource version>-r<N>` releases of `3aKHP/endfield-data-pipeline`:
-  per-generation store, atomic pointer switch, installer-side verification of
-  manifest, coverage statistics, digests and database structure. The 19 `ef_*`
-  tools are replaced by 8 task-oriented tools (ADR-0004, no aliases), a new
-  `endfield-mcp story` CLI manages snapshots, an offline acceptance gate
-  (`accept:reading`) guards releases and CD publishes exactly the tarball the
-  packaging check built.
-- 8 public MCP tools (6 snapshot + 2 Wiki)
-- 245 unit tests passing on Linux (zero network; plus a real-database test leg)
+- TypeScript: `0.6.0` — Artwork Stage A (`efdp-artwork/v1`) and reading store
+  hardening on top of the `0.5.x` text snapshot architecture. Adds the ninth
+  MCP tool `ef_artwork` (disabled by default via `EF_ARTWORK_MODE=off`), local
+  content-addressed artwork store with `.store-kind` isolation, cross-process
+  read leases and quarantine-and-recheck GC, `endfield-mcp artwork` CLI
+  subcommands, first-release anchor pinned to
+  `artwork-initial_12641590-7_main_12641590-7-r1` (331 artworks), verified
+  cross-snapshot pairing and read-only artwork ID projections on
+  `ef_character` / `ef_story` / `ef_document`, and reading lease/gate
+  hardening. Stage B on-demand HTTP `206` cold-read remains gated off.
+- 9 public MCP tools (6 snapshot + 1 artwork + 2 Wiki)
+- 305 unit tests passing on Linux (zero network; plus a real-database test leg)
 - Single implementation: TypeScript / Bun
 - See `STATUS.md` for the verification matrix
 
@@ -87,7 +85,7 @@ shipped features, see the TypeScript CHANGELOG (`ts/CHANGELOG.md`).
 
 **验证记录**：见 `STATUS.md` 验收状态一节。
 
-### 0.6.0 — 图片资产阶段 A（Artwork）+ 工程加固（`dev` 实现完成，待发版）
+### 0.6.0 — 图片资产阶段 A（Artwork）+ 工程加固 ✅ 0.6.0 交付
 
 **图片资产阶段 A**（[ADR-0006](docs/dev/adr/ADR-0006-artwork-delivery-and-tool-surface.md) `Accepted`、[消费端设计](docs/admin/artwork-workflow.md)）：
 独立消费 `3aKHP/endfield-data-pipeline` 发布的 `efdp-artwork/v1` 图片资产包（首发锚点 `artwork-initial_12641590-7_main_12641590-7-r1`，覆盖 `character`、`sns`、`reading` 三组共 331 件作品）：
