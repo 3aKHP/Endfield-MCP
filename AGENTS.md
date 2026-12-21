@@ -4,13 +4,13 @@
 
 Endfield-MCP 是面向《明日方舟：终末地》同人创作的 MCP Server，**单一 TypeScript / Bun 实现**（位于 `ts/` 目录），一套代码同时覆盖 stdio（默认）与 Streamable HTTP stateless（`Bun.serve`）。
 
-| 维度 | 现状（`0.5.0`，当前公开稳定版） |
+| 维度 | 现状（`v0.6.0`） |
 | --- | --- |
 | 语言 / 运行时 | TypeScript on Bun `>= 1.2`（CI 矩阵锁定 `1.3`） |
 | 传输层 | stdio（默认）+ Streamable HTTP stateless（`EF_TRANSPORT=http`） |
 | Wiki 源 | `endfield.wiki.gg`（MediaWiki 经典 `api.php`；注意 WAF 质询风险，见第 5 节） |
 | 游戏文本源 | 本地文本快照（`efdp-reading/v1` 三件套，安装自 `3aKHP/endfield-data-pipeline` 的 GitHub Releases；消费侧流程见 [`docs/admin/text-snapshot-workflow.md`](docs/admin/text-snapshot-workflow.md)） |
-| 工具数 | 8 个（6 快照 + 2 Wiki，`ef_*` 前缀：`ef_search`、`ef_catalog`、`ef_story`、`ef_timeline`、`ef_character`、`ef_document`、`ef_wiki_search`、`ef_wiki_page`） |
+| 工具数 | 9 个（6 快照 + 1 图片 + 2 Wiki，`ef_*` 前缀：`ef_search`、`ef_catalog`、`ef_story`、`ef_timeline`、`ef_character`、`ef_document`、`ef_artwork`、`ef_wiki_search`、`ef_wiki_page`） |
 | 分支模型 | `main`（稳定发布）+ `dev`（开发集成），禁止直推 |
 
 ## 2. 启动必读
@@ -56,13 +56,13 @@ bun run build
 cd ts
 bun run scripts/smoke-live.ts    # 探测 endfield.wiki.gg API（ef_wiki_search + ef_wiki_page 五种 action）
 bun run scripts/smoke-sync.ts    # 快照发布实测：正式 release client 发现最新 reading- 发布，下载校验后装入临时 store
-bun run scripts/smoke-fixture.ts # 零网络：合成夹具包经被测 bin 走全部八个工具
-bun run pack:check               # 发布打包检查：重建 dist → npm pack → 干净安装 → 夹具导入与八工具握手（网络面仅 npm registry）
+bun run scripts/smoke-fixture.ts # 零网络：合成夹具包经被测 bin 走全部九个工具
+bun run pack:check               # 发布打包检查：重建 dist → npm pack → 干净安装 → 夹具导入与九工具握手（网络面仅 npm registry）
 ```
 
 除注明「零网络」外，以上脚本会发起真实网络请求，**不进 `bun test`**（CI 单元测试保持零网络依赖）。禁止在单元测试或普通导入路径里访问外部 API。
 
-- `smoke-sync.ts`：上游还没有 `reading-` 系列发布时以 exit 2 列出全部跳过标签与原因（预期行为）；临时 store 用完即删。
+- `smoke-sync.ts`：通过正式发布客户端发现最新 `reading-` 发布、下载校验并装入临时 store（若上游尚未存在 `reading-` 发布则以 exit 2 列出跳过标签与原因）；临时 store 用完即删。
 - `smoke-stdio.ts`：需要一个本地快照（`EF_STORY_DB=<数据库>` 或 `EF_STORY_HOME=<store>`），零网络。
 - `smoke-http.ts`：快照腿只用 `EF_STORY_DB=<数据库>`（环境里的 `EF_STORY_HOME` 不会传给它）；不带快照也能跑，此时只测无快照的 503 腿并以 0 退出——CI 打包检查正是这样运行的，exit 0 不代表快照链路已被测过。零网络。
 - 验收门禁 `bun run accept:reading -- <数据包目录>`：零网络，用法与退出码见 [`docs/admin/text-snapshot-workflow.md`](docs/admin/text-snapshot-workflow.md)。

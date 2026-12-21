@@ -14,7 +14,8 @@
  */
 
 import { resolve } from "node:path";
-import { loadStoryConfig } from "../config.js";
+import { defaultArtworkHome, loadStoryConfig } from "../config.js";
+import { assertDistinctStorePaths } from "../store/storeKind.js";
 import { FIRST_RELEASE, anchorReady } from "./anchor.js";
 import { parseReadingTag, tagForManifest } from "./discovery.js";
 import { inspectDatabase } from "./generation.js";
@@ -67,6 +68,12 @@ function parse(args: string[]): Options {
 const emit = (io: CliIo, value: unknown) =>
   io.stdout(JSON.stringify(value, null, 2));
 
+function resolveArtworkHomeForGuard(
+  env: Record<string, string | undefined> = process.env,
+): string {
+  return resolve(env["EF_ARTWORK_HOME"]?.trim() || defaultArtworkHome(env));
+}
+
 async function status(io: CliIo): Promise<number> {
   const config = loadStoryConfig();
   const report: Record<string, unknown> = {
@@ -113,7 +120,11 @@ async function status(io: CliIo): Promise<number> {
 }
 
 async function install(io: CliIo, run: Run): Promise<number> {
-  const runtime = await startReading(loadStoryConfig(), {
+  const config = loadStoryConfig();
+  if (!config.explicitDatabase) {
+    await assertDistinctStorePaths(config.home, resolveArtworkHomeForGuard());
+  }
+  const runtime = await startReading(config, {
     background: false,
     // The command exists to install, so the switch does not stop it and it
     // waits out another process's install up to its own budget.
@@ -138,8 +149,20 @@ async function upgrade(io: CliIo, run: Run): Promise<number> {
     io.stderr("已用 EF_STORY_DB 指定只读数据库，不会安装或替换文本快照。");
     return 1;
   }
+  await assertDistinctStorePaths(config.home, resolveArtworkHomeForGuard());
   const runtime = await startReading(config, { background: false, ...run });
-  if (runtime.state !== "ready") return 1;
+  if (runtime.state !== "ready") {
+    emit(io, {
+      state: runtime.state,
+      mode: runtime.mode,
+      snapshot: runtime.snapshot,
+      tag: runtime.tag,
+      reason: runtime.reason,
+      retry: runtime.retry,
+    });
+    if (runtime.reason) io.stderr(runtime.reason);
+    return 1;
+  }
   const result = await update(runtime.store!, {
     repo: FIRST_RELEASE.repo,
     token: config.githubToken,
@@ -164,6 +187,7 @@ async function importPackage(io: CliIo, folder: string): Promise<number> {
     io.stderr("已用 EF_STORY_DB 指定只读数据库，不会安装或替换文本快照。");
     return 1;
   }
+  await assertDistinctStorePaths(config.home, resolveArtworkHomeForGuard());
   const dir = resolve(folder);
   const tag = tagForManifest(await readManifest(dir));
   if (config.pin && tag !== config.pin) {

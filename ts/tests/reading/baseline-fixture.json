@@ -18,6 +18,7 @@
     }
   },
   "tools": [
+    "ef_artwork",
     "ef_catalog",
     "ef_character",
     "ef_document",
@@ -127,7 +128,20 @@
     "mainSources": [
       "DialogTextTable/dlg_tmain1_2_1"
     ],
-    "branches": {}
+    "branches": {
+      "dlg_pref_1::entry": [
+        "p2",
+        "p3"
+      ],
+      "dlg_tmain1_1#n1": [
+        "n2",
+        "n3"
+      ],
+      "sns_tmain1_1#2": [
+        "c1",
+        "c2"
+      ]
+    }
   },
   "words": {
     "BR": {

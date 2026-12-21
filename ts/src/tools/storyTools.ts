@@ -8,6 +8,8 @@
 
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+import type { ArtworkAccess } from "../artwork/access.js";
+import { projectCharacterBasic, projectStoryPage } from "../artwork/projection.js";
 import { LANGUAGES } from "../data/languages.js";
 import type { ReadingAccess } from "../reading/access.js";
 import {
@@ -57,6 +59,7 @@ function restart(p: StoryParams): string {
 export function registerStoryTools(
   server: McpServer,
   access: ReadingAccess,
+  artwork?: ArtworkAccess | null,
 ): void {
   server.tool(
     "ef_story",
@@ -108,7 +111,10 @@ export function registerStoryTools(
         const result = readStory(access, params);
         return result.kind === "choice"
           ? reply(result.data)
-          : replyWith(result.data, result.markdown);
+          : replyWith(
+              result.data,
+              projectStoryPage(result.data, result.markdown, artwork),
+            );
       } catch (err) {
         if (err instanceof CursorError)
           return failure(
@@ -168,12 +174,15 @@ export function registerStoryTools(
     },
     withTool("ef_character", (a) =>
       reply(
-        characterSection(access, {
-          name: a.name,
-          section: a.section,
-          lang: a.lang,
-          offset: a.offset,
-        }),
+        projectCharacterBasic(
+          characterSection(access, {
+            name: a.name,
+            section: a.section,
+            lang: a.lang,
+            offset: a.offset,
+          }),
+          artwork,
+        ),
       ),
     ),
   );

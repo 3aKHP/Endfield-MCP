@@ -1,0 +1,196 @@
+{
+  "schema": "efdp-artwork/v1",
+  "rules": 1,
+  "region": "CN",
+  "publishKind": "new_version",
+  "versions": {
+    "launcher": "1.0.0",
+    "game": "1.0",
+    "res": "initial_1000-1_main_1000-1",
+    "main": "1000-1",
+    "initial": "1000-1"
+  },
+  "revision": 1,
+  "generation": "24e12f3a139329c65c62dcf1d6c2037d02e8ce55c0fa932e441d1b8f2030e37b",
+  "buildFingerprint": "3cf1b188f39d5da5f96bee83fe21f7245225d9ec1eb8971373ef94d2c85fae05",
+  "inputs": {
+    "selected": "0a8397f550a258fd53eba6969a0a1e5892f7eac527687e1d2f9e5b2af2a72118",
+    "indexes": {
+      "42A8FCA6": "5e21fbd9836e6f8cbc7d89c5e64b1aa2c874cbcee3a1cec7e425d50096b2500a",
+      "775A31D1": "1bcb5395170fccde5b6b026312492e2c3eefdb2e1997f3fc66984f5c8d7b8d1b",
+      "D6E622F7": "bf56226df7aed6a4915326276fd55b82c5b45ef2ed48ed5a64ccff9f2c0f7b4f",
+      "1CDDBF1F": "38262d202afe75289068adc9152af3458d6d92354c62fd1404e6b1283fb5d219",
+      "7064D8E2": "a7aac2ce89b23726e468bf29fc72f656f5a455d308f14f90882acc311b2c27da",
+      "0CE8FA57": "c27c248ceaf1e74be802b91774294938e4435d8118ef8691fcab9be7d5328265"
+    }
+  },
+  "readingPairing": {
+    "readingSchema": "efdp-reading/v1",
+    "readingRules": 2,
+    "readingSnapshot": "5bad0c9370969b7e53b3fc1e1d146015678b7bd5d141a9d4373a825f891d8d01",
+    "matchedIndexGroups": [
+      "42A8FCA6",
+      "D6E622F7",
+      "1CDDBF1F",
+      "7064D8E2",
+      "0CE8FA57"
+    ],
+    "indexDigests": {
+      "42A8FCA6": "5e21fbd9836e6f8cbc7d89c5e64b1aa2c874cbcee3a1cec7e425d50096b2500a",
+      "D6E622F7": "bf56226df7aed6a4915326276fd55b82c5b45ef2ed48ed5a64ccff9f2c0f7b4f",
+      "1CDDBF1F": "38262d202afe75289068adc9152af3458d6d92354c62fd1404e6b1283fb5d219",
+      "7064D8E2": "a7aac2ce89b23726e468bf29fc72f656f5a455d308f14f90882acc311b2c27da",
+      "0CE8FA57": "c27c248ceaf1e74be802b91774294938e4435d8118ef8691fcab9be7d5328265"
+    }
+  },
+  "eligibility": {
+    "rulesVersion": 1,
+    "allowlistSha256": "fc2c3945f820280bcd32dd5eaa8de478322938c0eed3cb0a7771a3d1c3f511be"
+  },
+  "encoder": {
+    "adapter": "efdp-tex-adapter/1",
+    "runtime": "linux-x64",
+    "unitypy": "1.25.3",
+    "texture2ddecoder": "1.0.6",
+    "pillow": "12.3.0",
+    "libwebp": "1.6.0",
+    "colorSpace": "sRGB",
+    "stripMetadata": true,
+    "resample": "lanczos",
+    "rounding": "round-half-to-even",
+    "variants": {
+      "preview": {
+        "maxEdge": 256,
+        "format": "webp",
+        "quality": 85,
+        "method": 4,
+        "alphaQuality": 100
+      },
+      "large": {
+        "maxEdge": 1024,
+        "format": "webp",
+        "quality": 85,
+        "method": 4,
+        "alphaQuality": 100
+      },
+      "original": {
+        "maxEdge": null,
+        "format": "png",
+        "compressLevel": 6,
+        "optimize": false
+      }
+    }
+  },
+  "producer": {
+    "name": "endfield-data-pipeline",
+    "version": "0.6.0-fixture",
+    "commit": null
+  },
+  "groups": [
+    "character",
+    "sns",
+    "reading"
+  ],
+  "index": {
+    "bytes": 18420,
+    "sha256": "be3dd9113fc559f83aa48efc1d84d8a62502374714ecec9920e1f42429689ca0",
+    "gzipBytes": 3218,
+    "gzipSha256": "fbb41377eb65f8e3398b664ab803f8c4e4493edde45c00dadff7cbcc7c8882c5"
+  },
+  "coverage": {
+    "bytes": 1550,
+    "sha256": "ce6256db57272ef01cc9caaf49605120c3c77ccdb6ef43c7e6959e3096dac660"
+  },
+  "parts": [
+    {
+      "sha256": "999c438f566d7e6898365f7733d4fb925244029892c12ce7727a8bb34be88e7e",
+      "releaseTag": "artwork-initial_1000-1_main_1000-1-r1",
+      "asset": "artwork-part-character-large-999c438f566d7e68.zip",
+      "bytes": 832,
+      "group": "character",
+      "variant": "large",
+      "members": 3,
+      "liveMembers": 3
+    },
+    {
+      "sha256": "43f4dbfc4359f3de5f0fd515074fa2349c13218bf561a13a2de6e3a5e1022c6b",
+      "releaseTag": "artwork-initial_1000-1_main_1000-1-r1",
+      "asset": "artwork-part-character-original-43f4dbfc4359f3de.zip",
+      "bytes": 86664,
+      "group": "character",
+      "variant": "original",
+      "members": 3,
+      "liveMembers": 3
+    },
+    {
+      "sha256": "f1c188e4e462e256ecbd00c34927665ed9608ff494dd9748cdbea5212ccc2ac9",
+      "releaseTag": "artwork-initial_1000-1_main_1000-1-r1",
+      "asset": "artwork-part-character-preview-f1c188e4e462e256.zip",
+      "bytes": 832,
+      "group": "character",
+      "variant": "preview",
+      "members": 3,
+      "liveMembers": 3
+    },
+    {
+      "sha256": "586d835234a66978a0043d4356c3dc440c0390b18a75b64973efc55465f83605",
+      "releaseTag": "artwork-initial_1000-1_main_1000-1-r1",
+      "asset": "artwork-part-reading-large-586d835234a66978.zip",
+      "bytes": 1102,
+      "group": "reading",
+      "variant": "large",
+      "members": 4,
+      "liveMembers": 4
+    },
+    {
+      "sha256": "dd1f79fb16917df620158cf431cbccd83ee8437e41cc096b52c683609f72a79b",
+      "releaseTag": "artwork-initial_1000-1_main_1000-1-r1",
+      "asset": "artwork-part-reading-original-dd1f79fb16917df6.zip",
+      "bytes": 97116,
+      "group": "reading",
+      "variant": "original",
+      "members": 4,
+      "liveMembers": 4
+    },
+    {
+      "sha256": "b26481587cb6a05fa9392cd88924cf2c4a19ec1bcd2f260ed3ddab970466c38c",
+      "releaseTag": "artwork-initial_1000-1_main_1000-1-r1",
+      "asset": "artwork-part-reading-preview-b26481587cb6a05f.zip",
+      "bytes": 1102,
+      "group": "reading",
+      "variant": "preview",
+      "members": 4,
+      "liveMembers": 4
+    },
+    {
+      "sha256": "e3c91a147cf9b973ee443071bd66429178db6c5f02d3242b76c7da3fd3dc1fc3",
+      "releaseTag": "artwork-initial_1000-1_main_1000-1-r1",
+      "asset": "artwork-part-sns-large-e3c91a147cf9b973.zip",
+      "bytes": 292,
+      "group": "sns",
+      "variant": "large",
+      "members": 1,
+      "liveMembers": 1
+    },
+    {
+      "sha256": "c7a4ae7a6baeeac00950d96aa1fe2ce76e0b6bdd10189bdfec58faf154a189a4",
+      "releaseTag": "artwork-initial_1000-1_main_1000-1-r1",
+      "asset": "artwork-part-sns-original-c7a4ae7a6baeeac0.zip",
+      "bytes": 14339,
+      "group": "sns",
+      "variant": "original",
+      "members": 1,
+      "liveMembers": 1
+    },
+    {
+      "sha256": "451356b939d60db0b988d186ecd87f82f3f2d5c96505a58337244fed0bae6dfe",
+      "releaseTag": "artwork-initial_1000-1_main_1000-1-r1",
+      "asset": "artwork-part-sns-preview-451356b939d60db0.zip",
+      "bytes": 292,
+      "group": "sns",
+      "variant": "preview",
+      "members": 1,
+      "liveMembers": 1
+    }
+  ]
+}

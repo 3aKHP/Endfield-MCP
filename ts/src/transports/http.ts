@@ -69,6 +69,8 @@ function createServerFactory(
         "ERROR",
         `Request handling failed: ${err instanceof Error ? err.message : String(err)}`,
       );
+      await transport.close().catch(() => undefined);
+      await server.close().catch(() => undefined);
       return json(
         {
           jsonrpc: "2.0",
@@ -84,7 +86,7 @@ function createServerFactory(
 export async function runHttp(
   serverFactory: () => McpServer,
   opts: HttpOptions,
-): Promise<void> {
+): Promise<() => Promise<void>> {
   const handler = createServerFactory(serverFactory);
   const healthy: () => HealthReport =
     opts.health ?? (() => ({ status: 200, body: { status: "ok" } }));
@@ -128,4 +130,7 @@ export async function runHttp(
     "INFO",
     `HTTP transport listening on ${routingServer.hostname}:${routingServer.port} (/mcp, /health)`,
   );
+  return async () => {
+    routingServer.stop(true);
+  };
 }

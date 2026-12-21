@@ -16,6 +16,10 @@
  *   --baseline <path>   baseline to compare (default tests/reading/baseline.json);
  *                       the default invocation always compares, and a missing,
  *                       unreadable or malformed baseline fails the gate
+ *   --strict-baseline   require a 64-hex package.snapshot, complete keySets,
+ *                       and per-language words integrity counts in the baseline
+ *   --approval <path>   reviewed efdp-reading-approval/1 JSON waiving exact,
+ *                       non-wildcard reviewable changes for one generation pair
  *   --write-baseline    write the baseline from this run instead of comparing;
  *                       a deliberate act, and refused when a check failed
  *   --no-baseline       skip the comparison on request; the only way to run
@@ -46,6 +50,7 @@ import { synthetic } from "../tests/reading/synthetic.js";
 
 const pkgDir = join(import.meta.dir, "..");
 const TOOL_NAMES = [
+  "ef_artwork",
   "ef_catalog",
   "ef_character",
   "ef_document",
@@ -118,7 +123,7 @@ export interface Baseline {
     scene: number;
     translations: number;
     lore: { category: string; group: string; item: string } | null;
-    wiki: { category: string; group: string; entry: string } | null;
+    wiki: { category: string; group: string; item: string } | null;
   };
   /** Optional stable ID sets for detecting hidden losses even when totals grow. */
   keySets?: {
@@ -134,9 +139,9 @@ export interface Approval {
   schema: "efdp-reading-approval/1";
   reason: string;
   baselineSnapshot: string;
+  baselineDatabaseSha256: string;
   candidateSnapshot: string;
   candidateDatabaseSha256: string;
-  baselineDatabaseSha256?: string;
   /** Exact reviewable finding messages approved for this generation pair. */
   approvedChanges: string[];
 }
@@ -158,16 +163,32 @@ const dropped = (label: string, base: number, now: number): string =>
 
 const HEX64 = /^[0-9a-f]{64}$/;
 
+const isHex64 = (value: unknown): value is string =>
+  typeof value === "string" && HEX64.test(value);
+
+const isNonNegInt = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+
 /**
- * Validate and load a reviewed revision approval record.
+ * Validate and load a reviewed revision approval record from a single file read.
  * Wildcards or empty reason/approvedChanges are rejected outright.
  */
 export function loadApproval(
   path: string,
-): { ok: true; approval: Approval } | { ok: false; reason: string } {
+): { ok: true; approval: Approval; sha256: string } | { ok: false; reason: string } {
+  let bytes: Buffer;
+  try {
+    bytes = readFileSync(path);
+  } catch (err) {
+    return {
+      ok: false,
+      reason: `approval ${path} cannot be read: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
   let parsed: unknown;
   try {
-    parsed = JSON.parse(readFileSync(path, "utf8"));
+    parsed = JSON.parse(bytes.toString("utf8"));
   } catch (err) {
     return {
       ok: false,
@@ -177,18 +198,15 @@ export function loadApproval(
   const a = parsed as Partial<Approval>;
   if (
     !a ||
+    typeof a !== "object" ||
+    Array.isArray(a) ||
     a.schema !== "efdp-reading-approval/1" ||
     typeof a.reason !== "string" ||
     !a.reason.trim() ||
-    typeof a.baselineSnapshot !== "string" ||
-    !HEX64.test(a.baselineSnapshot) ||
-    typeof a.candidateSnapshot !== "string" ||
-    !HEX64.test(a.candidateSnapshot) ||
-    typeof a.candidateDatabaseSha256 !== "string" ||
-    !HEX64.test(a.candidateDatabaseSha256) ||
-    (a.baselineDatabaseSha256 !== undefined &&
-      (typeof a.baselineDatabaseSha256 !== "string" ||
-        !HEX64.test(a.baselineDatabaseSha256))) ||
+    !isHex64(a.baselineSnapshot) ||
+    !isHex64(a.baselineDatabaseSha256) ||
+    !isHex64(a.candidateSnapshot) ||
+    !isHex64(a.candidateDatabaseSha256) ||
     !Array.isArray(a.approvedChanges) ||
     a.approvedChanges.length === 0 ||
     a.approvedChanges.some((c) => typeof c !== "string" || !c.trim() || c.includes("*"))
@@ -198,22 +216,38 @@ export function loadApproval(
       reason: `approval ${path} is malformed (requires efdp-reading-approval/1, reason, 64-hex identities, and explicit non-wildcard approvedChanges)`,
     };
   }
-  return { ok: true, approval: a as Approval };
+  return { ok: true, approval: a as Approval, sha256 };
 }
 
 const BLANK_CHARS = " \t\r\n\v\f\u00a0\u3000";
 
+const BRANCH_KEY_RE = /^[^#]+(?:#.+|::entry)$/;
+
 function hasCompleteKeySets(base: Baseline): boolean {
   const k = base.keySets;
   if (!k || typeof k !== "object" || Array.isArray(k)) return false;
-  if (!Array.isArray(k.mainScenes) || !k.mainScenes.every((v) => typeof v === "string"))
+  if (
+    !Array.isArray(k.mainScenes) ||
+    k.mainScenes.length === 0 ||
+    !k.mainScenes.every((v) => typeof v === "string" && v.length > 0)
+  )
     return false;
-  if (!Array.isArray(k.mainSources) || !k.mainSources.every((v) => typeof v === "string"))
+  if (
+    !Array.isArray(k.mainSources) ||
+    k.mainSources.length === 0 ||
+    !k.mainSources.every((v) => typeof v === "string" && v.length > 0)
+  )
     return false;
   if (!k.branches || typeof k.branches !== "object" || Array.isArray(k.branches))
     return false;
-  return Object.values(k.branches).every(
-    (arr) => Array.isArray(arr) && arr.every((v) => typeof v === "string"),
+  const branchEntries = Object.entries(k.branches);
+  if (branchEntries.length === 0) return false;
+  return branchEntries.every(
+    ([id, arr]) =>
+      BRANCH_KEY_RE.test(id) &&
+      Array.isArray(arr) &&
+      arr.length >= 2 &&
+      arr.every((v) => typeof v === "string" && v.length > 0),
   );
 }
 
@@ -228,14 +262,278 @@ function hasCompleteWords(base: Baseline): boolean {
       v !== null &&
       typeof v === "object" &&
       !Array.isArray(v) &&
-      Number.isInteger(v.total) &&
-      v.total >= 0 &&
-      Number.isInteger(v.nonEmpty) &&
-      v.nonEmpty >= 0 &&
-      Number.isInteger(v.blank) &&
-      v.blank >= 0 &&
+      isNonNegInt(v.total) &&
+      isNonNegInt(v.nonEmpty) &&
+      isNonNegInt(v.blank) &&
       v.nonEmpty + v.blank === v.total,
   );
+}
+
+/**
+ * Validate the full baseline schema required by `--strict-baseline`.
+ * Returns a list of missing or malformed requirements (empty when valid).
+ */
+const REQUIRED_CATALOG_SCOPES = [
+  "mission",
+  "character",
+  "chat",
+  "main",
+  "invitation",
+] as const;
+
+export function validateStrictBaseline(base: Baseline): string[] {
+  const missing: string[] = [];
+  if (!isHex64(base.package?.snapshot)) missing.push("valid 64-hex package.snapshot");
+  if (!isHex64(base.package?.database?.sha256))
+    missing.push("valid 64-hex package.database.sha256");
+  if (!isNonNegInt(base.package?.database?.bytes))
+    missing.push("non-negative integer package.database.bytes");
+  if (!isHex64(base.package?.gzip?.sha256))
+    missing.push("valid 64-hex package.gzip.sha256");
+  if (!isNonNegInt(base.package?.gzip?.bytes))
+    missing.push("non-negative integer package.gzip.bytes");
+  if (!isHex64(base.package?.coverage?.sha256))
+    missing.push("valid 64-hex package.coverage.sha256");
+  if (!isNonNegInt(base.package?.coverage?.bytes))
+    missing.push("non-negative integer package.coverage.bytes");
+  if (
+    !Array.isArray(base.tools) ||
+    base.tools.length === 0 ||
+    !base.tools.every((t) => typeof t === "string" && t.length > 0)
+  )
+    missing.push("non-empty tools list");
+
+  const catalogEntries =
+    base.catalog && typeof base.catalog === "object" && !Array.isArray(base.catalog)
+      ? Object.entries(base.catalog)
+      : [];
+  if (
+    catalogEntries.length === 0 ||
+    !catalogEntries.every(
+      ([k, v]) =>
+        k.length > 0 &&
+        v &&
+        typeof v === "object" &&
+        !Array.isArray(v) &&
+        isNonNegInt(v.total) &&
+        Array.isArray(v.sample) &&
+        v.sample.every((s) => typeof s === "string"),
+    )
+  ) {
+    missing.push("valid catalog counts");
+  } else {
+    for (const scope of REQUIRED_CATALOG_SCOPES) {
+      if (!(scope in base.catalog)) {
+        missing.push(`required catalog scope ${scope}`);
+      }
+    }
+  }
+
+  const numericChecks: Array<[string, unknown]> = [
+    ["missions.traversed", base.missions?.traversed],
+    ["missions.rows", base.missions?.rows],
+    ["missions.pages", base.missions?.pages],
+    ["questions.main.rows", base.questions?.main?.rows],
+    ["questions.main.steps", base.questions?.main?.steps],
+    ["questions.main.pages", base.questions?.main?.pages],
+    ["questions.mainGuide.rows", base.questions?.mainGuide?.rows],
+    ["questions.mainGuide.steps", base.questions?.mainGuide?.steps],
+    ["questions.mainGuide.pages", base.questions?.mainGuide?.pages],
+    ["questions.invitation.rows", base.questions?.invitation?.rows],
+    ["questions.invitation.steps", base.questions?.invitation?.steps],
+    ["questions.invitation.pages", base.questions?.invitation?.pages],
+    ["search.literal", base.search?.literal],
+    ["search.speaker", base.search?.speaker],
+    ["search.voice", base.search?.voice],
+    ["search.regex", base.search?.regex],
+    ["timeline.main.rows", base.timeline?.main?.rows],
+    ["timeline.main.scenes", base.timeline?.main?.scenes],
+    ["timeline.invitation.rows", base.timeline?.invitation?.rows],
+    ["character.voices", base.character?.voices],
+    ["character.archives", base.character?.archives],
+    ["character.stories", base.character?.stories],
+    ["character.invitations", base.character?.invitations],
+    ["document.scene", base.document?.scene],
+    ["document.translations", base.document?.translations],
+  ];
+  for (const [label, value] of numericChecks) {
+    if (!isNonNegInt(value)) missing.push(`non-negative integer ${label}`);
+  }
+  if (
+    typeof base.questions?.main?.scope !== "string" ||
+    !base.questions.main.scope ||
+    !Array.isArray(base.questions.main.missions) ||
+    base.questions.main.missions.length === 0 ||
+    !base.questions.main.missions.every((m) => typeof m === "string" && m.length > 0)
+  )
+    missing.push("valid questions.main scope and missions");
+  if (
+    typeof base.questions?.invitation?.scope !== "string" ||
+    !base.questions.invitation.scope ||
+    !Array.isArray(base.questions.invitation.chats) ||
+    !base.questions.invitation.chats.every((c) => typeof c === "string")
+  )
+    missing.push("valid questions.invitation scope and chats");
+
+  if (!hasCompleteKeySets(base))
+    missing.push("non-empty keySets (mainScenes, mainSources, branches)");
+  if (!hasCompleteWords(base))
+    missing.push("complete per-language words integrity counts");
+  return missing;
+}
+
+const GRAPH_AUXILIARY_KINDS = new Set([
+  "DialogTreeExActorNode",
+  "DialogTreeExSummaryNode",
+  "DialogTreeExCameraNode",
+  "DialogTreeExLightNode",
+]);
+
+/**
+ * Enumerate every reachable multi-option decision point across every `graph`
+ * and `sns` scene in the verified installed database. Keys use stable
+ * `<sceneId>#<decisionId>` identifiers (`#entry` for multi-entry dialogue
+ * graphs, `#<nodeId>` for dialogue/chat decision nodes) so branch losses
+ * anywhere in the snapshot — including nested decisions and scenes outside
+ * the main/invitation questions — are caught deterministically.
+ */
+export interface DatabaseBranchAudit {
+  branches: Record<string, string[]>;
+  integrityErrors: string[];
+}
+
+/**
+ * Enumerate every reachable multi-option decision point across every `graph`
+ * and `sns` scene in the verified installed database, while rejecting dangling
+ * graph edges or SNS choice/next destinations. Keys use `<sceneId>::entry` for
+ * multi-entry dialogue graphs and `<sceneId>#<nodeId>` for node decisions so
+ * entry decisions never collide with a node literally named `entry`.
+ */
+export function inspectDatabaseBranches(dbPath: string): DatabaseBranchAudit {
+  const db = new Database(dbPath, { readonly: true });
+  const raw: Record<string, string[]> = {};
+  const integrityErrors: string[] = [];
+  try {
+    for (const row of db
+      .query<{ id: string; data: string }, []>("select id, data from graph order by id")
+      .all()) {
+      const g = JSON.parse(row.data) as {
+        nodes?: Array<{ id: string; kind?: string }>;
+        edges?: Array<[string, string]>;
+      };
+      if (!Array.isArray(g.nodes) || !Array.isArray(g.edges)) continue;
+      const nodes = new Map(g.nodes.map((n) => [n.id, n]));
+      const incoming = new Set<string>();
+      const outgoing = new Map<string, Set<string>>();
+      for (const [from, to] of g.edges) {
+        if (!nodes.has(from) || !nodes.has(to)) {
+          integrityErrors.push(`graph ${row.id} has dangling edge ${from}→${to}`);
+          continue;
+        }
+        incoming.add(to);
+        if (!outgoing.has(from)) outgoing.set(from, new Set());
+        outgoing.get(from)!.add(to);
+      }
+      const isSide = (id: string): boolean =>
+        GRAPH_AUXILIARY_KINDS.has(nodes.get(id)?.kind ?? "") && !outgoing.has(id);
+      const entries = g.nodes
+        .filter((n) => !incoming.has(n.id) && outgoing.has(n.id))
+        .map((n) => n.id);
+      if (entries.length >= 2) {
+        raw[`${row.id}::entry`] = [...entries].sort();
+      }
+      const seen = new Set<string>(entries);
+      const queue = [...entries];
+      while (queue.length > 0) {
+        const u = queue.shift()!;
+        const nexts = [...(outgoing.get(u) ?? [])].filter((v) => !isSide(v)).sort();
+        if (nexts.length >= 2) {
+          raw[`${row.id}#${u}`] = nexts;
+        }
+        for (const v of nexts) {
+          if (!seen.has(v)) {
+            seen.add(v);
+            queue.push(v);
+          }
+        }
+      }
+    }
+
+    for (const row of db
+      .query<{ id: string; data: string }, []>("select id, data from sns order by id")
+      .all()) {
+      const chat = JSON.parse(row.data) as {
+        start?: string | number;
+        nodes?: Record<
+          string,
+          {
+            end?: boolean;
+            next?: string | number;
+            choices?: Array<{ id?: string | number; to?: string | number }>;
+          }
+        >;
+      };
+      if (chat.start === undefined || !chat.nodes) {
+        integrityErrors.push(`sns ${row.id} missing start or nodes`);
+        continue;
+      }
+      const startKey = String(chat.start);
+      if (!(startKey in chat.nodes)) {
+        integrityErrors.push(`sns ${row.id} start node ${startKey} does not exist`);
+        continue;
+      }
+      const seen = new Set<string>();
+      const queue: Array<string | number> = [chat.start];
+      while (queue.length > 0) {
+        const at = queue.shift()!;
+        const key = String(at);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const node = chat.nodes[key];
+        if (!node) {
+          integrityErrors.push(`sns ${row.id} reached missing node ${key}`);
+          continue;
+        }
+        if (node.end) continue;
+        if (Array.isArray(node.choices) && node.choices.length > 0) {
+          if (node.choices.length >= 2) {
+            raw[`${row.id}#${key}`] = node.choices.map((c) => String(c.id ?? ""));
+          }
+          for (const ch of node.choices) {
+            const target = ch.to === undefined || ch.to === null ? "" : String(ch.to);
+            if (!target || !(target in chat.nodes)) {
+              integrityErrors.push(
+                `sns ${row.id}#${key} choice ${String(ch.id ?? "")} points to missing node ${target || "<empty>"}`,
+              );
+            } else {
+              queue.push(ch.to!);
+            }
+          }
+        } else {
+          const nextKey = node.next === undefined || node.next === null ? "" : String(node.next);
+          if (!nextKey || !(nextKey in chat.nodes)) {
+            integrityErrors.push(
+              `sns ${row.id}#${key} points to missing next node ${nextKey || "<empty>"}`,
+            );
+          } else {
+            queue.push(node.next!);
+          }
+        }
+      }
+    }
+  } finally {
+    db.close();
+  }
+  return {
+    branches: Object.fromEntries(
+      Object.entries(raw).sort(([a], [b]) => a.localeCompare(b)),
+    ),
+    integrityErrors,
+  };
+}
+
+export function readDatabaseBranches(dbPath: string): Record<string, string[]> {
+  return inspectDatabaseBranches(dbPath).branches;
 }
 
 function readWordStats(
@@ -336,10 +634,23 @@ export function compareBaseline(
   const n = now.questions.main;
   if (q.scope !== n.scope)
     hardFailures.push(`main scope moved: ${q.scope} → ${n.scope}`);
-  if (differ(q.missions, n.missions))
+  const nowMissionSet = new Set(n.missions);
+  const removedMissions = q.missions.filter((m) => !nowMissionSet.has(m));
+  if (removedMissions.length) {
     reviewFailures.push(
-      `main scope mission order changed: ${q.missions.join(",")} → ${n.missions.join(",")}`,
+      `main scope missions removed (${removedMissions.length}): ${removedMissions.join(",")}`,
     );
+  }
+  const swappedMissions = orderChanged(q.missions, n.missions);
+  if (swappedMissions.length) {
+    reviewFailures.push(
+      `main scope mission order changed: ${swappedMissions.join(",")}`,
+    );
+  } else if (!removedMissions.length && differ(q.missions, n.missions)) {
+    notes.push(
+      `main scope missions grew: ${q.missions.length} → ${n.missions.length}`,
+    );
+  }
   if (base.questions.invitation.scope !== now.questions.invitation.scope)
     hardFailures.push(
       `invitation scope moved: ${base.questions.invitation.scope} → ${now.questions.invitation.scope}`,
@@ -400,7 +711,9 @@ export function compareBaseline(
     ["translations", base.document.translations, now.document.translations],
   ];
   for (const [label, a, b] of strictCounts) {
-    if (b < a) reviewFailures.push(dropped(label, a, b));
+    if (!isNonNegInt(a) || !isNonNegInt(b)) {
+      hardFailures.push(`metric ${label} is missing or invalid`);
+    } else if (b < a) reviewFailures.push(dropped(label, a, b));
     else if (b > a) notes.push(grew(label, a, b));
   }
 
@@ -534,10 +847,9 @@ export function compareBaseline(
   if (approval) {
     const identityMatches =
       approval.baselineSnapshot === base.package.snapshot &&
+      approval.baselineDatabaseSha256 === base.package.database.sha256 &&
       approval.candidateSnapshot === now.package.snapshot &&
-      approval.candidateDatabaseSha256 === now.package.database.sha256 &&
-      (approval.baselineDatabaseSha256 === undefined ||
-        approval.baselineDatabaseSha256 === base.package.database.sha256);
+      approval.candidateDatabaseSha256 === now.package.database.sha256;
     if (!identityMatches) {
       hardFailures.push(
         "approval record does not match the compared baseline/candidate identity",
@@ -565,7 +877,7 @@ export function compareBaseline(
 }
 
 export type BaselineLoad =
-  | { ok: true; baseline: Baseline }
+  | { ok: true; baseline: Baseline; sha256: string }
   | { ok: false; reason: string };
 
 /** The top-level sections a baseline must carry for the comparison to run. */
@@ -581,23 +893,24 @@ const BASELINE_SECTIONS = [
 ] as const;
 
 /**
- * Read a baseline file. A missing, unreadable or malformed baseline is
- * reported instead of silently skipping the comparison: the caller decides
- * whether that is fatal (compare mode) or not (--no-baseline, --write-baseline).
+ * Read a baseline file from a single buffer read so the reported SHA-256 always
+ * describes the exact bytes parsed. A missing, unreadable or malformed baseline
+ * is reported instead of silently skipping the comparison.
  */
 export function loadBaseline(path: string): BaselineLoad {
-  let raw: string;
+  let bytes: Buffer;
   try {
-    raw = readFileSync(path, "utf8");
+    bytes = readFileSync(path);
   } catch (err) {
     return {
       ok: false,
       reason: `baseline ${path} cannot be read: ${err instanceof Error ? err.message : String(err)}`,
     };
   }
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
   let parsed: unknown;
   try {
-    parsed = JSON.parse(raw);
+    parsed = JSON.parse(bytes.toString("utf8"));
   } catch (err) {
     return {
       ok: false,
@@ -619,7 +932,7 @@ export function loadBaseline(path: string): BaselineLoad {
       reason: `baseline ${path} is not a baseline (expected sections: ${BASELINE_SECTIONS.join(", ")}, tools)`,
     };
   }
-  return { ok: true, baseline: base };
+  return { ok: true, baseline: base, sha256 };
 }
 
 // --- harness ----------------------------------------------------------------
@@ -699,6 +1012,11 @@ async function open(target: Data): Promise<Data> {
   return dataOf(target.tool.replace(/^ef_/, ""), target.arguments ?? {});
 }
 
+const choiceIdOf = (choice: unknown): string =>
+  typeof choice === "object" && choice !== null && "id" in choice
+    ? String((choice as { id: unknown }).id)
+    : String(choice);
+
 /** Follow `continue` to the last page; fails on loops, gaps or duplicate pages. */
 async function readAll(
   args: Record<string, unknown>,
@@ -708,6 +1026,10 @@ async function readAll(
   rows: number;
   quests: number;
   scenes: string[];
+  sceneIds: string[];
+  sources: string[];
+  forks: Record<string, string[]>;
+  forkPrefixes: Record<string, { via?: string[]; picks?: number[] }>;
 }> {
   let cursor: string | undefined;
   let data: Data | undefined;
@@ -716,7 +1038,14 @@ async function readAll(
   let offset = 0;
   let quests = 0;
   const scenes: string[] = [];
+  const sceneIds: string[] = [];
+  const seenScenes = new Set<string>();
+  const sources: string[] = [];
+  const seenSources = new Set<string>();
+  const forks: Record<string, string[]> = {};
+  const forkPrefixes: Record<string, { via?: string[]; picks?: number[] }> = {};
   const seen = new Set<string>();
+  let expectedTotal: number | null = null;
   do {
     data = await dataOf("story", { ...args, cursor });
     expect(typeof data.snapshot === "string", "a page carries no snapshot");
@@ -724,11 +1053,29 @@ async function readAll(
       data.offset === offset,
       `page ${pages} starts at ${data.offset}, expected ${offset}`,
     );
+    if ("total" in data && data.total !== undefined) {
+      expect(
+        isNonNegInt(data.total),
+        `page ${pages} reported invalid total ${String(data.total)}`,
+      );
+      if (isNonNegInt(data.total)) {
+        if (expectedTotal === null) expectedTotal = data.total;
+        else {
+          expect(
+            data.total === expectedTotal,
+            `story total changed mid-pagination: ${expectedTotal} → ${data.total}`,
+          );
+        }
+      }
+    }
     expect(
       Array.isArray(data.rows) && data.rows.length > 0,
       `page ${pages} has no rows`,
     );
-    if (cursor) expect(!seen.has(cursor), "a cursor repeated: the reading loops");
+    if (cursor && seen.has(cursor)) {
+      expect(false, "a cursor repeated: the reading loops");
+      break;
+    }
     seen.add(cursor ?? "");
     if (data.next !== null && data.next !== undefined) {
       expect(
@@ -748,16 +1095,100 @@ async function readAll(
         "a row leaks an absolute path",
       );
       if (row.kind === "quest") quests++;
-      if (row.kind === "scene" && typeof row.id === "string")
+      if (row.kind === "scene" && typeof row.id === "string") {
         scenes.push(row.id);
+        if (!seenScenes.has(row.id)) {
+          seenScenes.add(row.id);
+          sceneIds.push(row.id);
+        }
+        if (Array.isArray(row.choices) && row.choices.length >= 2 && !(row.id in forks)) {
+          forks[row.id] = row.choices.map(choiceIdOf);
+          forkPrefixes[row.id] = {
+            ...(Array.isArray(row.via) ? { via: row.via.map(String) } : {}),
+            ...(Array.isArray(row.picks) ? { picks: row.picks.map(Number) } : {}),
+          };
+        }
+      }
       if (typeof row.scene === "string") scenes.push(row.scene);
+      if (typeof row.src === "string" && row.src && !seenSources.has(row.src)) {
+        seenSources.add(row.src);
+        sources.push(row.src);
+      }
     }
     offset += (data.rows as Data[]).length;
     rows += (data.rows as Data[]).length;
     pages++;
-    expect(pages < 20_000, "the reading does not terminate");
+    if (pages >= 20_000) {
+      expect(false, "the reading does not terminate");
+      break;
+    }
   } while ((cursor = data!.next ?? undefined));
-  return { data: data!, pages, rows, quests, scenes };
+  if (expectedTotal !== null) {
+    expect(
+      rows === expectedTotal,
+      `story reading collected ${rows} rows but reported total ${expectedTotal}`,
+    );
+  }
+  return { data: data!, pages, rows, quests, scenes, sceneIds, sources, forks, forkPrefixes };
+}
+
+/** Walk every page of `ef_timeline` with strict contiguity and total checks. */
+async function readAllTimeline(
+  args: Record<string, unknown>,
+): Promise<{ total: number; rows: Data[] }> {
+  const allRows: Data[] = [];
+  let offset = 0;
+  let expectedTotal: number | null = null;
+  let terminated = false;
+  for (let page = 0; page < 1_000; page++) {
+    const res = await dataOf("timeline", { ...args, offset });
+    const rows = (res.rows ?? []) as Data[];
+    if (res.offset !== undefined) {
+      expect(
+        res.offset === offset,
+        `timeline page ${page} started at ${String(res.offset)}, expected ${offset}`,
+      );
+    }
+    expect(
+      isNonNegInt(res.total),
+      `timeline page ${page} reported invalid total ${String(res.total)}`,
+    );
+    const pageTotal = isNonNegInt(res.total) ? res.total : rows.length;
+    if (expectedTotal === null) {
+      expectedTotal = pageTotal;
+    } else {
+      expect(
+        pageTotal === expectedTotal,
+        `timeline total changed mid-pagination: ${expectedTotal} → ${pageTotal}`,
+      );
+    }
+    allRows.push(...rows);
+    if (res.next === null || res.next === undefined) {
+      terminated = true;
+      break;
+    }
+    expect(
+      rows.length > 0,
+      `timeline page ${page} returned no rows while advertising next=${String(res.next)}`,
+    );
+    const expectedNext = offset + rows.length;
+    expect(
+      typeof res.next === "number" && res.next === expectedNext,
+      `timeline paging gap at offset ${offset}: expected next=${expectedNext}, got ${String(res.next)}`,
+    );
+    if (typeof res.next !== "number" || res.next <= offset) break;
+    offset = res.next;
+  }
+  expect(
+    terminated,
+    "timeline paging hit the 1000-page limit before reaching next=null",
+  );
+  const total = expectedTotal ?? 0;
+  expect(
+    allRows.length === total,
+    `timeline collected ${allRows.length} rows but reported total ${total}`,
+  );
+  return { total, rows: allRows };
 }
 
 // --- main -------------------------------------------------------------------
@@ -842,7 +1273,9 @@ async function main(): Promise<void> {
   // missing or unusable baseline fails before anything is installed, so a
   // regression can never pass acceptance un-compared.
   let base: Baseline | null = null;
+  let baselineSha256: string | null = null;
   let approval: Approval | null = null;
+  let approvalSha256: string | null = null;
   if (!noBaseline && !writeBaseline) {
     const loaded = loadBaseline(baselinePath);
     if (!loaded.ok) {
@@ -863,14 +1296,9 @@ async function main(): Promise<void> {
       return;
     }
     base = loaded.baseline;
+    baselineSha256 = loaded.sha256;
     if (strictBaseline) {
-      const missing: string[] = [];
-      if (!base.package?.snapshot || !HEX64.test(base.package.snapshot))
-        missing.push("valid 64-hex package.snapshot");
-      if (!hasCompleteKeySets(base))
-        missing.push("complete keySets (mainScenes, mainSources, branches)");
-      if (!hasCompleteWords(base))
-        missing.push("complete per-language words integrity counts");
+      const missing = validateStrictBaseline(base);
       if (missing.length > 0) {
         const reason = `strict baseline mode requires a baseline carrying ${missing.join(", ")}`;
         console.error(`reading-accept: ${reason}`);
@@ -910,6 +1338,7 @@ async function main(): Promise<void> {
         return;
       }
       approval = loadedApproval.approval;
+      approvalSha256 = loadedApproval.sha256;
     }
   }
 
@@ -1049,17 +1478,14 @@ async function main(): Promise<void> {
     }
 
     // The timeline agrees with the reading, and its scenes open.
-    const timeline = await dataOf("timeline", { kind: mainKind, target: mainTarget });
-    expect(
-      Array.isArray(timeline.rows) && timeline.rows.length > 0,
-      "the main timeline is empty",
-    );
+    const timeline = await readAllTimeline({ kind: mainKind, target: mainTarget });
+    expect(timeline.rows.length > 0, "the main timeline is empty");
     const mainMissions: string[] = [];
-    for (const row of timeline.rows as Data[]) {
+    for (const row of timeline.rows) {
       if (!mainMissions.includes(row.mission)) mainMissions.push(row.mission);
       expect(Array.isArray(row.scenes), "a timeline row lists no scenes");
     }
-    const firstScene = (timeline.rows as Data[]).flatMap((r) => r.scenes)[0];
+    const firstScene = timeline.rows.flatMap((r) => r.scenes)[0];
     expect(!!firstScene, "the main timeline has no scene to open");
     if (firstScene) {
       const opened = await open(firstScene.open);
@@ -1068,83 +1494,14 @@ async function main(): Promise<void> {
         "the first timeline scene did not open as a page",
       );
     }
-    const timelineInvitation = await dataOf("timeline", {
+    const timelineInvitation = await readAllTimeline({
       kind: "invitation",
       target: invitationTarget,
     });
     expect(
-      Array.isArray(timelineInvitation.rows) && timelineInvitation.rows.length > 0,
+      timelineInvitation.rows.length > 0,
       "the invitation timeline is empty",
     );
-
-    // Another branch once: a forked scene read along its second choice, or a
-    // thread read along its second pick.
-    let branchNote = "no forked scene or thread found";
-    const sceneIds = [
-      ...new Set(main.scenes.filter((id) => id.startsWith("dlg_"))),
-    ];
-    const mainSources: string[] = [];
-    const mainScenes: string[] = [];
-    const branches: Record<string, string[]> = {};
-    const collectKeySets = async (args: Record<string, unknown>, targetScenes: string[], targetSources: string[]) => {
-      const seenScenes = new Set(targetScenes);
-      const seenSources = new Set(targetSources);
-      let cur: string | undefined;
-      do {
-        const pg = await dataOf("story", { ...args, cursor: cur });
-        for (const row of pg.rows as Data[]) {
-          if (row.kind === "scene" && typeof row.id === "string" && !seenScenes.has(row.id)) {
-            seenScenes.add(row.id);
-            targetScenes.push(row.id);
-          }
-          if (typeof row.src === "string" && row.src && !seenSources.has(row.src)) {
-            seenSources.add(row.src);
-            targetSources.push(row.src);
-          }
-        }
-        cur = (pg.next as string | null) ?? undefined;
-      } while (cur);
-    };
-    await collectKeySets({ kind: mainKind, target: mainTarget }, mainScenes, mainSources);
-    for (const id of sceneIds.slice(0, 60)) {
-      const fork = await dataOf("story", { kind: "scene", target: id });
-      if (Array.isArray(fork.choices) && fork.choices.length >= 2) {
-        branches[id] = fork.choices.map((c) => String(c));
-        const other = await dataOf("story", {
-          kind: "scene",
-          target: id,
-          choices: [{ id, via: [String(fork.choices[1])] }],
-        });
-        expect(
-          Array.isArray(other.rows) && other.rows.length > 0,
-          `the other branch of ${id} read nothing`,
-        );
-        branchNote = `${id} via ${String(fork.choices[1])}`;
-        break;
-      }
-    }
-    if (branchNote.startsWith("no forked scene")) {
-      const threads = [
-        ...chats,
-        ...(((await dataOf("catalog", { scope: "chat" })).rows as Data[]).map(
-          (r) => String(r.id),
-        )),
-      ];
-      for (const chatId of threads.slice(0, 20)) {
-        const fork = await dataOf("story", { kind: "chat", target: chatId });
-        if (Array.isArray(fork.choices) && fork.choices.length >= 2) {
-          const other = await readAll({
-            kind: "chat",
-            target: chatId,
-            choices: [{ id: chatId, picks: [2] }],
-          });
-          expect(other.rows > 0, `the second pick of ${chatId} read nothing`);
-          branchNote = `${chatId} picks [2]`;
-          break;
-        }
-      }
-    }
-    progress(`branch check: ${branchNote}`);
 
     // --- every mission to its last page ---------------------------------------
 
@@ -1159,14 +1516,25 @@ async function main(): Promise<void> {
     let missionRows = 0;
     let missionPages = 1;
     let stepsMismatches = 0;
+    let prevMissionOffset = 0;
     for (let offset = catalogMission.next; offset !== null; ) {
+      expect(
+        typeof offset === "number" && offset > prevMissionOffset && missionPages < 10_000,
+        `mission catalog paging stalled or exceeded limit at offset ${String(offset)}`,
+      );
+      if (typeof offset !== "number" || offset <= prevMissionOffset || missionPages >= 10_000) {
+        break;
+      }
       const page = await dataOf("catalog", { scope: "mission", offset });
       expect(page.offset === offset, "the mission catalog skipped rows");
       for (const row of page.rows as Data[]) missionIds.push(String(row.id));
+      prevMissionOffset = offset;
       missionPages++;
       offset = page.next;
     }
     progress(`traversing ${missionIds.length} missions`);
+    const allMissionForks: Record<string, string[]> = {};
+    const allMissionPrefixes: Record<string, { via?: string[]; picks?: number[] }> = {};
     let index = 0;
     for (const id of missionIds) {
       index++;
@@ -1175,6 +1543,14 @@ async function main(): Promise<void> {
         missionRows += read.rows;
         missionPages += read.pages;
         if (read.quests !== read.data.steps) stepsMismatches++;
+        for (const [sceneId, choices] of Object.entries(read.forks)) {
+          if (!(sceneId in allMissionForks)) {
+            allMissionForks[sceneId] = choices;
+            if (read.forkPrefixes[sceneId]) {
+              allMissionPrefixes[sceneId] = read.forkPrefixes[sceneId]!;
+            }
+          }
+        }
       } catch (err) {
         problems.push(`mission ${id}: ${String(err).slice(0, 240)}`);
       }
@@ -1185,6 +1561,131 @@ async function main(): Promise<void> {
       `${stepsMismatches} missions list a step count their rows disagree with`,
     );
     progress(`${missionIds.length} missions, ${missionPages} pages, ${missionRows} rows`);
+
+    // Complete branch inventory across every reachable decision point in every
+    // dialogue graph and SNS thread of the verified installed database, plus
+    // representative MCP branch-switch smoke checks across all missions/chats.
+    const installedDbPath = join(
+      home,
+      "generations",
+      info.snapshot,
+      READING_FILES.database,
+    );
+    const branchAudit = inspectDatabaseBranches(installedDbPath);
+    expect(
+      branchAudit.integrityErrors.length === 0,
+      `database branch integrity errors (${branchAudit.integrityErrors.length}): ${branchAudit.integrityErrors.slice(0, 5).join("; ")}`,
+    );
+    const branches = branchAudit.branches;
+    let branchNote = "no forked scene or thread found";
+    const sceneIds = [
+      ...new Set(main.scenes.filter((id) => id.startsWith("dlg_"))),
+    ];
+    const mainScenes = main.sceneIds;
+    const mainSources = main.sources;
+    const mergedForks: Record<string, string[]> = {
+      ...allMissionForks,
+      ...main.forks,
+      ...invitation.forks,
+    };
+    const mergedPrefixes: Record<string, { via?: string[]; picks?: number[] }> = {
+      ...allMissionPrefixes,
+      ...main.forkPrefixes,
+      ...invitation.forkPrefixes,
+    };
+    // Cross-check that every MCP-observed fork is also represented in the DB
+    // branch inventory.
+    const branchScenes = new Set(
+      Object.keys(branches).map((k) => k.split(/#|::/)[0]!),
+    );
+    for (const sceneId of Object.keys(mergedForks)) {
+      expect(
+        branchScenes.has(sceneId),
+        `MCP fork ${sceneId} missing from full database branch inventory`,
+      );
+    }
+    const dlgForks = Object.entries(mergedForks)
+      .filter(([id]) => id.startsWith("dlg_"))
+      .sort(([a], [b]) => a.localeCompare(b));
+    for (const [id, choices] of dlgForks) {
+      const prefixVia = mergedPrefixes[id]?.via ?? [];
+      const other = await dataOf("story", {
+        kind: "scene",
+        target: id,
+        choices: [{ id, via: [...prefixVia, choices[1]!] }],
+      });
+      if (Array.isArray(other.rows) && other.rows.length > 0) {
+        branchNote = `${id} via ${choices[1]!}`;
+        break;
+      }
+    }
+    if (dlgForks.length > 0) {
+      expect(
+        !branchNote.startsWith("no forked"),
+        `none of ${dlgForks.length} forked dialogue scenes produced lines on their second branch`,
+      );
+    }
+    const firstChatFork = Object.entries(mergedForks)
+      .filter(([id]) => id.startsWith("sns_"))
+      .sort(([a], [b]) => a.localeCompare(b))[0];
+    if (firstChatFork) {
+      const [chatId] = firstChatFork;
+      const prefixPicks = mergedPrefixes[chatId]?.picks ?? [];
+      const other = await readAll({
+        kind: "chat",
+        target: chatId,
+        choices: [{ id: chatId, picks: [...prefixPicks, 2] }],
+      });
+      expect(other.rows > 0, `the second pick of ${chatId} read nothing`);
+      if (branchNote.startsWith("no forked scene")) {
+        branchNote = `${chatId} picks [${[...prefixPicks, 2].join(",")}]`;
+      }
+    } else {
+      // Walk all catalog chat pages until one forked standalone chat is exercised.
+      const seenChatIds = new Set<string>(chats);
+      const chatQueue = [...chats];
+      let chatOffset: number | null = 0;
+      let chatPages = 0;
+      while (chatOffset !== null) {
+        const page = await dataOf("catalog", { scope: "chat", offset: chatOffset });
+        for (const r of page.rows as Data[]) {
+          const cid = String(r.id);
+          if (!seenChatIds.has(cid)) {
+            seenChatIds.add(cid);
+            chatQueue.push(cid);
+          }
+        }
+        chatPages++;
+        const nextOffset = typeof page.next === "number" ? page.next : null;
+        if (nextOffset !== null) {
+          expect(
+            nextOffset > chatOffset && chatPages < 10_000,
+            `chat catalog paging stalled or exceeded limit at offset ${chatOffset}`,
+          );
+          if (nextOffset <= chatOffset || chatPages >= 10_000) break;
+        }
+        chatOffset = nextOffset;
+      }
+      for (const chatId of chatQueue) {
+        const fork = await dataOf("story", { kind: "chat", target: chatId });
+        if (Array.isArray(fork.choices) && fork.choices.length >= 2) {
+          const prefixPicks = Array.isArray(fork.picks) ? fork.picks.map(Number) : [];
+          const other = await readAll({
+            kind: "chat",
+            target: chatId,
+            choices: [{ id: chatId, picks: [...prefixPicks, 2] }],
+          });
+          expect(other.rows > 0, `the second pick of ${chatId} read nothing`);
+          if (branchNote.startsWith("no forked scene")) {
+            branchNote = `${chatId} picks [${[...prefixPicks, 2].join(",")}]`;
+          }
+          break;
+        }
+      }
+    }
+    progress(
+      `branch check: ${branchNote} (${Object.keys(branches).length} decision points recorded across ${branchScenes.size} scenes)`,
+    );
 
     // --- representative queries of every domain -------------------------------
 
@@ -1464,8 +1965,10 @@ async function main(): Promise<void> {
 
     // --- the summary and the baseline -----------------------------------------
 
+    // Hash the verified installed manifest copy so the report never re-reads
+    // mutable source files outside the installed generation.
     const manifestSha256 = createHash("sha256")
-      .update(readFileSync(join(packageDir, READING_FILES.manifest)))
+      .update(readFileSync(join(info.dir, READING_FILES.manifest)))
       .digest("hex");
     const digests = packageDigests(manifest);
     const observed: Baseline = {
@@ -1518,18 +2021,18 @@ async function main(): Promise<void> {
       },
       timeline: {
         main: {
-          rows: (timeline.rows as Data[]).length,
-          scenes: (timeline.rows as Data[]).reduce(
-            (n, r) => n + r.scenes.length,
+          rows: timeline.total,
+          scenes: timeline.rows.reduce(
+            (n, r) => n + (Array.isArray(r.scenes) ? r.scenes.length : 0),
             0,
           ),
         },
-        invitation: { rows: (timelineInvitation.rows as Data[]).length },
+        invitation: { rows: timelineInvitation.total },
       },
       character: {
-        voices: (voices.rows as Data[]).length,
-        archives: (archives.rows as Data[]).length,
-        stories: (stories.rows as Data[]).length,
+        voices: Number(voices.total ?? (voices.rows as Data[]).length),
+        archives: Number(archives.total ?? (archives.rows as Data[]).length),
+        stories: Number(stories.total ?? (stories.rows as Data[]).length),
         invitations: (stories.invitations as Data[]).length,
       },
       document: {
@@ -1609,9 +2112,13 @@ async function main(): Promise<void> {
           },
           baseline: {
             compared,
+            strictBaseline,
             baselineSnapshot: base?.package.snapshot ?? null,
+            baselineDatabaseSha256: base?.package.database.sha256 ?? null,
+            baselineSha256,
             wrote,
             approval: approvalPath,
+            approvalSha256,
             failures: comparison.failures,
             hardFailures: comparison.hardFailures,
             reviewFailures: comparison.reviewFailures,

@@ -117,25 +117,22 @@ store 目录（`EF_STORY_HOME` 可覆盖；默认在平台数据目录下的 `en
 3. **验收门禁**（零网络，`cd ts` 下运行）：
 
    ```bash
-   bun run accept:reading -- <三件套目录的绝对路径> [--baseline <path>] [--write-baseline] [--no-baseline] [--fixture]
+   bun run accept:reading -- <三件套目录的绝对路径> [--baseline <path>] [--strict-baseline] [--approval <path>] [--write-baseline] [--no-baseline] [--fixture]
    ```
 
-   它经正式安装器把包装入临时 store，遍历全部任务到末页，跑两道真实阅读题与各域代表性查询，
-   再与随仓基线比较。比较是默认行为且不可静默失败：基线缺失、不可读或格式不对时，门禁在安装
-   开始前以 `1` 退出；`--no-baseline` 是唯一跳过比较的方式。退出码：`0` 通过；`1` 检查或比较
-   失败；`2` 用法错误。stdout 恰好一份 JSON 摘要，进度全在 stderr。整类归零、断链或错序、
-   关键样例失败为致命；计数增减与样例列表变化记入 notes，不阻塞。`EF_BIN` 可指定被测可执行
-   文件；默认跑源码入口（无需构建），验收打包产物时把它指向安装后的 `endfield-mcp` bin。
-4. **基线再生成**。`ts/tests/reading/baseline.json` 只含计数、标识与三件摘要。切换到新的受纳
-   代际且门禁零失败时，用 `--write-baseline` 显式重建；比较失败绝不顺手写基线。写完基线后，
-   必须再用默认比较模式跑一遍门禁，确认对新基线 `exit 0` 后才随版本提交入库。合成夹具的基线
-   `baseline-fixture.json` 用 `--fixture --write-baseline` 再生，同样再以 `--fixture` 比较一遍。
+   它经正式安装器把包装入临时 store，遍历全部任务到末页，跑两道真实阅读题、全页时间线、全量分叉采集与各域代表性查询（并在默认纯文本模式下复核无 `structuredContent` 的翻页与分支调用），再与基线比较。比较是默认行为且不可静默失败：基线缺失、不可读或格式不对时，门禁在安装开始前以 `1` 退出；`--no-baseline` 是唯一跳过比较的方式。退出码：`0` 通过；`1` 检查或比较失败；`2` 用法错误。stdout 恰好一份 JSON 摘要（含 `baseline.strictBaseline`、`baselineSnapshot`、`baselineDatabaseSha256`、`baselineSha256` 与 `approvalSha256` 绑定摘要），进度全在 stderr。
+
+   - **硬性失败（不可豁免）**：工具列表变更、目录范围消失或归零、语种消失、范围迁移、分层消失或审批记录与两代摘要不匹配；
+   - **可复核退化（默认阻塞，需显式审批放行）**：任何计数下降、邀约通讯/主线来源/场景/分支选项移除、主线任务或场景顺序变化、逐语种非空数下降或空白数上升；只能经 `--approval <path>` 传入严格绑定双代 `snapshot` 与双代 `database.sha256` 且不含通配符的 `efdp-reading-approval/1` 文件逐条放行；
+   - **纯新增、页数变化与仅 gzip 变化**记入 `notes`，不阻塞。
+   - `--strict-baseline` 额外要求基线带有合法 64-hex `package.snapshot`、`package.database.sha256`、完整 `keySets` 与逐语种 `words` 计数。
+   - `EF_BIN` 可指定被测可执行文件；默认跑源码入口（无需构建），验收打包产物时把它指向安装后的 `endfield-mcp` bin。
+4. **基线与跨代演进**。`ts/tests/reading/baseline.json` 与 `baseline-fixture.json` 只含计数、标识与三件摘要，供本地离线对照与单测使用。上游 CI 跨代发版（`r1 → r2 → r3`）在 `gate` 阶段实时下载上一代已发布三件套，用同一受审 `EndField-MCP` 提交运行 `--write-baseline --baseline <临时路径>` 生成当轮基线，再以 `--strict-baseline`（及可选 `--approval`）门禁新候选，无需在每次数据更新时跨仓锁步提交 `baseline.json`。更新本地随仓基线时，须先确保门禁零失败，再用 `--write-baseline` 重建并以 `--strict-baseline` 复跑确认 `exit 0`。
 5. **打 tag 发版**。`v*` tag 推送触发 CD：verify（tag 闸门 + typecheck/test + 打包检查）→
    `publish-npm.ts`（OIDC Trusted Publishing，重跑安全）→ GitHub Release 附上同一个经检查的
    tarball。CI 永不 publish。
 
 ### 验证状态（如实记录）
 
-- 门禁与打包检查已在 `0.5.0` 开发期对候选快照实测通过（门禁 exit 0，与随仓基线一致）。
-- 尚未发生、因此本文未能确认的环节：首个真实 `reading-` 发布与锚点填充、后台定时更新对真实
-  发布的端到端行为、以及真实 tag 推送后的完整 CD 链路。
+- 首个正式发布 `reading-initial_12641590-7_main_12641590-7-r1` 已受纳，首发锚点 `ts/src/reading/anchor.ts` 已填入其 tag 与清单 SHA-256（`0630a84a…f7ffd9aeec91`）。
+- 门禁（含 `--strict-baseline` 与默认纯文本模式复核）、打包检查及真实 `v0.5.0`–`v0.5.2` tag 推送后的完整 CD 链路（npm OIDC publish + GitHub Release）均已实测通过；`story update` 与首装后切代已在首个真实发布上人工跑通，按小时周期性后台触发仍待长期运行部署进一步观察。

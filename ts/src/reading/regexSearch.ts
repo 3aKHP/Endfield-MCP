@@ -106,13 +106,13 @@ export async function searchRegex(
       budgetMs,
     );
     if (reply.type === "error") throw Error(reply.message);
-    // The worker returns matches from the start of the scan; the page is
-    // the window that begins at the requested offset.
+    // The worker already skipped the first `q.offset` matches and returned at
+    // most `q.limit + 1` rows for this page.
     return pageFromKeys(
       db,
       q,
-      reply.rows.slice(q.offset, q.offset + q.limit),
-      reply.rows.length > q.offset + q.limit,
+      reply.rows.slice(0, q.limit),
+      reply.rows.length > q.limit,
     );
   } finally {
     active--;

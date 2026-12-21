@@ -164,8 +164,12 @@ function versions(value: unknown): ReadingVersions {
 
 function indexes(value: unknown): Record<string, string> {
   const map = record(value, "inputs.indexes");
+  const entries = Object.entries(map);
+  if (entries.length === 0) {
+    throw Error("清单缺少 inputs.indexes 记录");
+  }
   const out: Record<string, string> = {};
-  for (const [group, digest] of Object.entries(map)) {
+  for (const [group, digest] of entries) {
     out[group] = hex(digest, `inputs.indexes.${group}`);
   }
   return out;
@@ -216,10 +220,10 @@ export function verifyManifest(input: unknown): ReadingManifest {
 
 function producer(value: unknown): ReadingManifest["producer"] {
   const p = record(value, "producer");
-  const commit =
-    p.commit === null || p.commit === undefined
-      ? null
-      : text(p.commit, "producer.commit");
+  if (!("commit" in p)) {
+    throw Error("producer.commit 字段缺失（须为 40 位十六进制提交号或 null）");
+  }
+  const commit = p.commit === null ? null : text(p.commit, "producer.commit");
   if (commit !== null && !COMMIT.test(commit)) {
     throw Error("producer.commit 必须是 40 位十六进制提交号或 null");
   }

@@ -70,22 +70,42 @@ export async function install(
   await mkdir(dirname(target), { recursive: true });
   const temporary = `${target}.${randomUUID()}.tmp`;
   try {
+    let failedStage: "read" | "write" | null = null;
     try {
+      const reader = createReadStream(gzip);
+      const writer = createWriteStream(temporary, { flags: "wx" });
+      reader.once("error", () => {
+        failedStage ??= "read";
+      });
+      writer.once("error", () => {
+        failedStage ??= "write";
+      });
       await pipeline(
-        createReadStream(gzip),
+        reader,
         digestMeter(manifest.gzip, "压缩包"),
         createGunzip(),
         digestMeter(manifest.database, "数据库"),
-        createWriteStream(temporary, { flags: "wx" }),
+        writer,
       );
     } catch (err) {
-      // The write side surfaces bare errno strings ("EFBIG: file too
-      // large, write"); name the state and the way out. Digest and
-      // structure failures already carry readable messages and pass
-      // through unchanged.
-      if (typeof (err as NodeJS.ErrnoException | null)?.code === "string") {
+      // Attribute errnos to their originating stream so unreadable archives are
+      // never misreported as disk-full write failures, and corrupt gzip streams
+      // (Z_DATA_ERROR, Z_BUF_ERROR) stay distinct from both.
+      const code = (err as NodeJS.ErrnoException | null)?.code;
+      const reason = err instanceof Error ? err.message : String(err);
+      if (typeof code === "string" && code.startsWith("Z_")) {
         throw Error(
-          `写入临时文件失败（${err instanceof Error ? err.message : String(err)}）。磁盘可能已满或写入受限，已安装的文本快照不受影响`,
+          `压缩包损坏或解压失败（${reason}），已安装的文本快照不受影响`,
+        );
+      }
+      if (failedStage === "write" && typeof code === "string" && DISK_ERRNOS.has(code)) {
+        throw Error(
+          `写入临时文件失败（${reason}）。磁盘可能已满或写入受限，已安装的文本快照不受影响`,
+        );
+      }
+      if (failedStage === "read" && typeof code === "string") {
+        throw Error(
+          `读取压缩包失败（${reason}），已安装的文本快照不受影响`,
         );
       }
       throw err;
@@ -112,9 +132,24 @@ export async function discardTemporary(path: string): Promise<void> {
   });
 }
 
+/** Errnos that mean the local disk refused a write, not corruption or network. */
+export const DISK_ERRNOS = new Set([
+  "ENOSPC",
+  "EFBIG",
+  "EDQUOT",
+  "EACCES",
+  "EPERM",
+  "EIO",
+]);
+
 const DISK_HEADROOM_BYTES = 64 * 2 ** 20;
 
-/** Bytes a package needs on disk: the archive plus the library it expands to. */
+/** Bytes a package needs before download: archive plus the library it expands to. */
 export function packageDiskBytes(manifest: ReadingManifest): number {
   return manifest.gzip.bytes + manifest.database.bytes + DISK_HEADROOM_BYTES;
+}
+
+/** Bytes needed once the gzip archive is already staged on the target volume. */
+export function expandedDiskBytes(manifest: ReadingManifest): number {
+  return manifest.database.bytes + DISK_HEADROOM_BYTES;
 }

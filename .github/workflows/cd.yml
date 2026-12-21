@@ -208,14 +208,15 @@ jobs:
           # $VERSION is a printf ARGUMENT, not part of the format string.
           # Port 3000 is the config.ts default for EF_TRANSPORT=http.
           {
-            printf '\n---\n\n**Install**\n```bash\n'
-            printf '# Run directly (Streamable HTTP on :3000)\nnpx endfield-mcp\n\n'
-            printf '# Or install globally\n'
+            printf '\n---\n\n**Install** (requires [Bun](https://bun.sh) >= 1.2)\n```bash\n'
+            printf '# Install globally\n'
           } >> release_notes.txt
-          printf 'npm install -g endfield-mcp@%s\n' "$VERSION" >> release_notes.txt
+          printf 'npm install -g endfield-mcp@%s\n\n' "$VERSION" >> release_notes.txt
           {
+            printf '# Run over stdio (default, for local MCP clients)\nendfield-mcp\n\n'
+            printf '# Or run over Streamable HTTP on :3000\nEF_TRANSPORT=http endfield-mcp\n'
             printf '```\n\n'
-            printf 'MCP endpoint: `http://localhost:3000/mcp` (set EF_TRANSPORT=http)\n'
+            printf 'HTTP MCP endpoint: `http://localhost:3000/mcp` (when `EF_TRANSPORT=http`)\n'
           } >> release_notes.txt
 
       # Re-run safety: when the Release already exists (partial failure),

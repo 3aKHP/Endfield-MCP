@@ -4,7 +4,7 @@
  *
  * Creates the McpServer instances, binds the wiki client to the loaded
  * config, binds one text snapshot generation for the life of the process,
- * registers the eight tools, then dispatches to the transport selected by
+ * registers the nine tools, then dispatches to the transport selected by
  * EF_TRANSPORT:
  *
  *   stdio (default) — for local Claude Desktop / Claude Code / Chatbox
@@ -17,6 +17,8 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import pkg from "../package.json" with { type: "json" };
 import { bindWikiConfig } from "./api/endfieldWiki.js";
+import { ArtworkAccess } from "./artwork/access.js";
+import { runArtworkCommand } from "./artwork/cli.js";
 import { loadConfig, retiredSettingsInUse } from "./config.js";
 import { bindCharacterStore } from "./data/characters.js";
 import { SnapshotStore } from "./data/snapshotStore.js";
@@ -30,7 +32,13 @@ import {
   startReading,
   type ReadingRuntime,
 } from "./reading/runtime.js";
+import { assertDistinctStorePaths } from "./store/storeKind.js";
 import { TOOL_NAMES, registerTools } from "./tools/index.js";
+import {
+  HTTP_SAFE_UNAVAILABLE_ERROR,
+  containsHostPath,
+  sanitizeHttpErrorMessage,
+} from "./tools/toolRuntime.js";
 import type { HealthReport } from "./transports/http.js";
 import { runHttp } from "./transports/http.js";
 import { runStdio } from "./transports/stdio.js";
@@ -77,7 +85,7 @@ function openAccess(runtime: ReadingRuntime): ReadingAccess {
   );
 }
 
-const healthOf = (access: ReadingAccess): HealthReport => {
+export const healthOf = (access: ReadingAccess): HealthReport => {
   const { status } = access;
   if (status.state === "ready") {
     return {
@@ -89,9 +97,19 @@ const healthOf = (access: ReadingAccess): HealthReport => {
       },
     };
   }
+  let reason = status.reason;
+  if (containsHostPath(reason)) {
+    log("WARN", `health unavailable (path redacted): ${reason}`);
+    reason = sanitizeHttpErrorMessage(reason, HTTP_SAFE_UNAVAILABLE_ERROR);
+  }
+  let retry = status.retry;
+  if (retry && containsHostPath(retry)) {
+    log("WARN", `health retry hint (path redacted): ${retry}`);
+    retry = null;
+  }
   return {
     status: 503,
-    body: { status: "unavailable", reason: status.reason, retry: status.retry },
+    body: { status: "unavailable", reason, retry },
   };
 };
 
@@ -100,9 +118,13 @@ const healthOf = (access: ReadingAccess): HealthReport => {
 // ---------------------------------------------------------------------------
 
 async function main(): Promise<void> {
-  // `endfield-mcp story …` manages the text snapshot store; it never serves.
+  // `endfield-mcp story …` and `endfield-mcp artwork …` manage local stores; they never serve.
   if (process.argv[2] === "story") {
     process.exitCode = await runStoryCommand(process.argv.slice(3));
+    return;
+  }
+  if (process.argv[2] === "artwork") {
+    process.exitCode = await runArtworkCommand(process.argv.slice(3));
     return;
   }
   const cfg = loadConfig();
@@ -115,6 +137,14 @@ async function main(): Promise<void> {
     );
   }
 
+  // Fail fast if story and artwork stores overlap or nest before either runtime
+  // can stage, auto-install, or write `.store-kind` into either directory —
+  // even when EF_ARTWORK_MODE=off or artwork config is invalid, so story
+  // startup/staging can never clobber a nested artwork store.
+  if (!cfg.story.explicitDatabase) {
+    await assertDistinctStorePaths(cfg.story.home, cfg.artwork.home);
+  }
+
   // One process reads one generation, chosen here and kept until it exits.
   // A first install that has not finished within the budget goes on in the
   // background: clients must never see a blocked initialization.
@@ -122,6 +152,12 @@ async function main(): Promise<void> {
     firstInstallWaitMs: FIRST_INSTALL_WAIT_MS,
   });
   const access = openAccess(runtime);
+  const artwork = await ArtworkAccess.open({
+    config: cfg.artwork,
+    storyHome: cfg.story.explicitDatabase ? undefined : cfg.story.home,
+    reading: access,
+    transport: cfg.transport,
+  });
   if (access.status.state === "ready") {
     const status = access.status;
     log(
@@ -131,7 +167,7 @@ async function main(): Promise<void> {
   }
   log(
     "INFO",
-    `Endfield-MCP ${SERVER_VERSION} starting (transport=${cfg.transport}, wiki=${cfg.wikiEndpoint}, local data=${access.available ? "ready" : "unavailable"})`,
+    `Endfield-MCP ${SERVER_VERSION} starting (transport=${cfg.transport}, wiki=${cfg.wikiEndpoint}, local data=${access.available ? "ready" : "unavailable"}, artwork=${artwork.status.state})`,
   );
 
   const factory = () => {
@@ -139,19 +175,44 @@ async function main(): Promise<void> {
       name: SERVER_NAME,
       version: SERVER_VERSION,
     });
-    registerTools(server, access);
+    registerTools(server, access, artwork);
     return server;
   };
 
+  let stopTransport: (() => Promise<void>) | null = null;
+  let shuttingDown = false;
+  const shutdown = (signal: NodeJS.Signals) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    void (async () => {
+      try {
+        await stopTransport?.();
+      } catch {
+        // best effort on signal
+      }
+      access.close();
+      await artwork.close().catch(() => undefined);
+      await runtime.release?.().catch(() => undefined);
+      log("INFO", `收到 ${signal}，已释放文本快照租约并退出`);
+      process.exit(0);
+    })();
+  };
+  process.once("SIGTERM", () => shutdown("SIGTERM"));
+  process.once("SIGINT", () => shutdown("SIGINT"));
+
   if (cfg.transport === "http") {
     // Nothing listens before the snapshot is bound (or its absence is known).
-    await runHttp(factory, {
+    stopTransport = await runHttp(factory, {
       port: cfg.httpPort,
       host: cfg.httpHost,
       health: () => healthOf(access),
     });
   } else {
-    await runStdio(factory());
+    const stdioServer = factory();
+    stopTransport = async () => {
+      await stdioServer.close();
+    };
+    await runStdio(stdioServer);
   }
 }
 

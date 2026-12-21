@@ -59,6 +59,18 @@ export interface LoreDocumentView {
   description: string;
 }
 
+const loreContentIds = new WeakMap<object, string>();
+
+/** Associate a non-enumerable `RichContentTable` key with a lore document object. */
+export function setLoreContentId(doc: object, contentId: string): void {
+  loreContentIds.set(doc, contentId);
+}
+
+/** Look up the internal `RichContentTable` key for a lore document without altering its JSON output. */
+export function getLoreContentId(doc: object): string | undefined {
+  return loreContentIds.get(doc);
+}
+
 /** A fully-resolved wiki entry, ready for tool output. */
 export interface WikiEntryView {
   entryId: string;
@@ -101,7 +113,7 @@ export function clearDocumentCaches(): void {
 }
 
 function toView(item: PrtsItem): LoreDocumentView {
-  return {
+  const view: LoreDocumentView = {
     itemId: item.id,
     title: resolveText(item.name, undefined, item.id),
     body: resolveContent(item.contentId),
@@ -112,6 +124,8 @@ function toView(item: PrtsItem): LoreDocumentView {
     // id === 0 is upstream's "no description" marker — treat as empty.
     description: isEmptyLoc(item.desc) ? "" : resolveText(item.desc),
   };
+  if (item.contentId) setLoreContentId(view, item.contentId);
+  return view;
 }
 
 /**

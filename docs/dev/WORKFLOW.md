@@ -21,8 +21,8 @@
 
 | 分支 | 用途 | 版本号规则 |
 | --- | --- | --- |
-| `main` | 生产稳定版，每次发布对应 `main` 的当前 HEAD | 正式 SemVer（如 `0.4.0`），在合并提交上打裸 `vX.Y.Z` tag |
-| `dev` | 日常开发集成，所有非紧急改动 PR 至此 | 开发期带 `-dev.0` 后缀（如 `0.5.0-dev.0`） |
+| `main` | 生产稳定版，每次发布对应 `main` 的当前 HEAD | 正式 SemVer（如 `0.5.2`），在合并提交上打裸 `vX.Y.Z` tag |
+| `dev` | 日常开发集成，所有非紧急改动 PR 至此 | 开发期带 `-dev.0` 后缀（如 `0.6.0-dev.0`） |
 
 合并方向：
 
@@ -83,7 +83,7 @@ KHPilot 是仓库配置的自动代码评审 GitHub App，仅作为辅助审查�
 - 由未参与当前实现会话的只读子代理执行，不直接修改代码；
 - 将 PR 描述视为待核实的声明（claims），对照 diff 与源码逐项核验：
   - **架构合规**：是否遵守 `STYLE.md` 的分层与依赖方向，无上帝文件/跨层调用；
-  - **数据流与缓存**：是否经由 `JsonStore` / `wikiGet()`，缓存是否在 sync 刷新时正确清理；
+  - **数据流与快照绑定**：是否经由 `JsonStore` / `SnapshotReader` / `wikiGet()`，进程生命周期内绑定单一不可变快照代际；
   - **错误处理与安全**：缺失数据/网络失败是否返回中文优雅提示，正则输入是否有 ReDoS 边界防护；
   - **测试覆盖**：新增逻辑是否有零网络依赖的单测覆盖；
   - **文档与版本一致性**：`README.md` / `STATUS.md` / `ts/CHANGELOG.md` / `ts/package.json` 是否一致；
@@ -121,7 +121,7 @@ KHPilot 是仓库配置的自动代码评审 GitHub App，仅作为辅助审查�
 
 ## 6. Commit 与版本号约定
 
-- **Commit 格式**：严格遵守 [Conventional Commits](https://www.conventionalcommits.org/)：`<type>(<scope>): <subject>`（小写祈使、≤72 字符、无句号）。常用 scope：`wiki` / `gamedata` / `story` / `worldview` / `sync` / `stores` / `transport` / `config` / `ci` / `docs` / `repo`。
+- **Commit 格式**：严格遵守 [Conventional Commits](https://www.conventionalcommits.org/)：`<type>(<scope>): <subject>`（小写祈使、≤72 字符、无句号）。常用 scope：`reading` / `wiki` / `story` / `worldview` / `stores` / `transport` / `config` / `ci` / `docs` / `repo`。
 - 不随意 `--amend`（除非维护者明确要求）；不加 `--no-verify` 绕过钩子。
 - **版本同步清单**（每次发版必核对）：`ts/package.json`、`ts/CHANGELOG.md`、`STATUS.md`、`ROADMAP.md`（以及涉及公开行为变化时的 `README.md`）。
 - **Tag 约定**：单实现使用裸 `v` 前缀（`vX.Y.Z`），仅打在 `main` 的发布合并提交上。

@@ -238,7 +238,7 @@ server.tool(
 
 | 文件 | dev 分支 | main 分支（发布时） |
 |------|---------|-------------------|
-| `ts/package.json` | `0.2.0-dev.0` | `0.2.0` |
+| `ts/package.json` | `0.6.0-dev.0` | `0.6.0` |
 
 **版本号需要同步更新的地方**：
 
@@ -256,7 +256,7 @@ tag 名**不带**实现前缀（本项目单实现，与 PRTS-MCP 的 `ts/v`/`py
 遵守 [Conventional Commits](https://www.conventionalcommits.org/)。格式：`<type>(<scope>): <subject>`。
 
 - **type**：`feat` / `fix` / `refactor` / `docs` / `chore` / `test` / `style` / `perf` / `ci`
-- **scope** 常用：`wiki` / `gamedata` / `transport` / `config` / `ci` / `docs` / `stores`
+- **scope** 常用：`reading` / `wiki` / `story` / `worldview` / `stores` / `transport` / `config` / `ci` / `docs` / `repo`
 - **subject**：小写、祈使、≤72 字符、无句号。
 
 多行 body 用 HEREDOC：

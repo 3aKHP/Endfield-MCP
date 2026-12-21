@@ -7,6 +7,8 @@
 
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+import type { ArtworkAccess } from "../artwork/access.js";
+import { projectDocumentData, projectDocumentOutput } from "../artwork/projection.js";
 import { LANGUAGES } from "../data/languages.js";
 import type { ReadingAccess } from "../reading/access.js";
 import { catalog, CATALOG_SCOPES } from "../reading/queries/catalog.js";
@@ -25,6 +27,7 @@ const PAGING =
 export function registerTextTools(
   server: McpServer,
   access: ReadingAccess,
+  artwork?: ArtworkAccess | null,
 ): void {
   server.tool(
     "ef_search",
@@ -134,7 +137,11 @@ export function registerTextTools(
         lang: a.lang,
         offset: a.offset,
       });
-      return replyWith(result, result.markdown ?? JSON.stringify(result));
+      const projectedData = projectDocumentData(result, artwork);
+      const rendered = projectedData.markdown
+        ? projectDocumentOutput(projectedData, projectedData.markdown, artwork)
+        : JSON.stringify(projectedData);
+      return replyWith(projectedData, rendered);
     }),
   );
 }

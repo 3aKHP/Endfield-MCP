@@ -223,7 +223,7 @@ export function readScene(access: ReadingAccess, p: StoryParams): SceneResult {
     if (parsed.binding !== binding) {
       throw new CursorError("续读位置所属的场景、语言或路径已改变", "binding");
     }
-    if (lines.length && parsed.offset >= lines.length)
+    if (parsed.offset > 0 && parsed.offset >= lines.length)
       throw new CursorError("无效页码", "position");
     offset = parsed.offset;
   }

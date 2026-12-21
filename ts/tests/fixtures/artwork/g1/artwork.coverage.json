@@ -1,0 +1,75 @@
+{
+  "schema": "efdp-artwork/v1",
+  "rules": 1,
+  "region": "CN",
+  "generation": "24e12f3a139329c65c62dcf1d6c2037d02e8ce55c0fa932e441d1b8f2030e37b",
+  "selected": "0a8397f550a258fd53eba6969a0a1e5892f7eac527687e1d2f9e5b2af2a72118",
+  "totals": {
+    "artworks": 8,
+    "references": 8,
+    "uniqueObjects": {
+      "preview": 8,
+      "large": 8,
+      "original": 8
+    },
+    "parts": 9,
+    "reusedParts": 0,
+    "newParts": 9
+  },
+  "groups": {
+    "character": {
+      "expectedEligible": 3,
+      "located": 3,
+      "decoded": 3,
+      "artworks": 3,
+      "byKind": {
+        "portrait": 1,
+        "potential": 2
+      }
+    },
+    "sns": {
+      "expectedRefs": 1,
+      "boundRefs": 1,
+      "unboundTextRefs": 0,
+      "orphanAssetsExcluded": 1,
+      "artworks": 1
+    },
+    "reading": {
+      "expectedTags": 3,
+      "boundTags": 3,
+      "expandedCandidates": 4,
+      "artworks": 4,
+      "sequences": 1,
+      "sequencesFullyVerified": 1
+    }
+  },
+  "diff": {
+    "baselineTag": null,
+    "baselineManifestSha256": null,
+    "addedIds": 8,
+    "removedIds": 0,
+    "changedObjectIds": 0,
+    "changedBindingIds": 0
+  },
+  "skippedSummary": {
+    "preloadExcluded": 1,
+    "unknownEligibility": 0,
+    "lockedEncryptedReleased": 0,
+    "decodeErrors": 0
+  },
+  "sizeStats": {
+    "large": {
+      "p50Bytes": 34,
+      "p95Bytes": 34,
+      "p99Bytes": 34,
+      "maxBytes": 34,
+      "over700KB": 0,
+      "over3500KB": 0
+    },
+    "original": {
+      "p50Bytes": 18595,
+      "maxBytes": 48750,
+      "over3500KB": 0
+    }
+  }
+}

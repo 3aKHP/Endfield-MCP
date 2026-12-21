@@ -49,7 +49,7 @@ function loreDocument(
       arguments: { kind: "wiki", target: entryId },
     } satisfies OpenTarget,
   }));
-  return {
+  const result: DocumentResult = {
     // The document's own fields stay at the top level, as the reader returns them.
     ...doc,
     snapshot: reader.snapshot,
@@ -83,6 +83,9 @@ function loreDocument(
       .filter(Boolean)
       .join("\n\n"),
   };
+  const contentId = lore.getLoreContentId(doc);
+  if (contentId) lore.setLoreContentId(result, contentId);
+  return result;
 }
 
 function wikiEntry(
@@ -194,7 +197,7 @@ function text(
   if (!Object.keys(body).length)
     notFound("原文", target, "本地化键来自 ef_search 的命中");
   const refs = referencesOf(reader.db, target);
-  const args = { kind: "text", target };
+  const args = { kind: "text", target, lang };
   const rows: Row[] = refs.map((r) => ({
     ...r,
     open: openReference({ ...r, k: target }, lang),

@@ -13,6 +13,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, readdir, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { assertNotSymlink, assertStoreKind } from "../store/storeKind.js";
 import { withFsRetry } from "./fsRetry.js";
 import { readGeneration, type GenerationInfo } from "./generation.js";
 
@@ -42,6 +43,15 @@ export function generationPath(paths: StorePaths, snapshot: string): string {
  * read-only volume): a write that needs a missing directory fails later.
  */
 export async function ensureLayout(paths: StorePaths): Promise<void> {
+  await assertStoreKind(paths.home, "story", {
+    create: true,
+    allowLegacyStory: true,
+    tolerateReadOnlyCreate: true,
+  });
+  await assertNotSymlink(paths.generations, "generations");
+  await assertNotSymlink(paths.staging, "staging");
+  await assertNotSymlink(join(paths.home, "current"), "current");
+  await assertNotSymlink(join(paths.home, "previous"), "previous");
   for (const dir of [paths.home, paths.generations, paths.staging]) {
     await mkdir(dir, { recursive: true }).catch(() => undefined);
   }
@@ -52,8 +62,10 @@ export async function readPointer(
   paths: StorePaths,
   name: PointerName,
 ): Promise<string | null> {
+  const pointerPath = join(paths.home, name);
+  await assertNotSymlink(pointerPath, name);
   try {
-    const value = (await readFile(join(paths.home, name), "utf8")).trim();
+    const value = (await readFile(pointerPath, "utf8")).trim();
     return /^[a-f0-9]{64}$/.test(value) ? value : null;
   } catch {
     return null;
@@ -75,7 +87,9 @@ export async function writePointer(
 export async function listGenerations(
   paths: StorePaths,
 ): Promise<GenerationInfo[]> {
-  const names = await readdir(paths.generations).catch(() => [] as string[]);
+  const names = (await readdir(paths.generations).catch(() => [] as string[])).filter(
+    (n) => !n.startsWith("."),
+  );
   const found = await Promise.all(
     names.map((n) => readGeneration(generationPath(paths, n))),
   );

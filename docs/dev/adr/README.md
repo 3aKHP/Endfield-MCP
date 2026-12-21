@@ -66,3 +66,4 @@
 | [ADR-0003](ADR-0003-text-coverage-and-regression-checks.md) | 文本覆盖与功能回归验证 | Accepted | 2026-12-18 |
 | [ADR-0004](ADR-0004-tool-surface.md) | 按调用任务组织 MCP 工具 | Accepted | 2026-12-18 |
 | [ADR-0005](ADR-0005-text-snapshots-and-artwork.md) | 文本快照与可选图片资产独立交付 | Accepted | 2026-12-18 |
+| [ADR-0006](ADR-0006-artwork-delivery-and-tool-surface.md) | Artwork 资产交付模型、编码格式与 MCP 工具面 | Accepted | 2026-12-20 |

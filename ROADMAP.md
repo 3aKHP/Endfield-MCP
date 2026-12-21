@@ -1,23 +1,24 @@
 # Endfield-MCP Roadmap
 
-_Last updated: 2026-12-19_
+_Last updated: 2026-12-22_
 
 Endfield-MCP is pre-1.0. This document tracks **what comes next**. For
 shipped features, see the TypeScript CHANGELOG (`ts/CHANGELOG.md`).
 
 ## Current Release
 
-- TypeScript: `0.5.0` — Text snapshot release. Game text now arrives as a
-  verified, read-only SQLite snapshot (`efdp-reading/v1`) installed from the
-  `reading-<resource version>-r<N>` releases of `3aKHP/endfield-data-pipeline`:
-  per-generation store, atomic pointer switch, installer-side verification of
-  manifest, coverage statistics, digests and database structure. The 19 `ef_*`
-  tools are replaced by 8 task-oriented tools (ADR-0004, no aliases), a new
-  `endfield-mcp story` CLI manages snapshots, an offline acceptance gate
-  (`accept:reading`) guards releases and CD publishes exactly the tarball the
-  packaging check built.
-- 8 public MCP tools (6 snapshot + 2 Wiki)
-- 226 unit tests passing (zero network; plus a real-database test leg)
+- TypeScript: `0.6.0` — Artwork Stage A (`efdp-artwork/v1`) and reading store
+  hardening on top of the `0.5.x` text snapshot architecture. Adds the ninth
+  MCP tool `ef_artwork` (disabled by default via `EF_ARTWORK_MODE=off`), local
+  content-addressed artwork store with `.store-kind` isolation, cross-process
+  read leases and quarantine-and-recheck GC, `endfield-mcp artwork` CLI
+  subcommands, first-release anchor pinned to
+  `artwork-initial_12641590-7_main_12641590-7-r1` (331 artworks), verified
+  cross-snapshot pairing and read-only artwork ID projections on
+  `ef_character` / `ef_story` / `ef_document`, and reading lease/gate
+  hardening. Stage B on-demand HTTP `206` cold-read remains gated off.
+- 9 public MCP tools (6 snapshot + 1 artwork + 2 Wiki)
+- 305 unit tests passing on Linux (zero network; plus a real-database test leg)
 - Single implementation: TypeScript / Bun
 - See `STATUS.md` for the verification matrix
 
@@ -84,24 +85,25 @@ shipped features, see the TypeScript CHANGELOG (`ts/CHANGELOG.md`).
 
 **验证记录**：见 `STATUS.md` 验收状态一节。
 
-### 0.6.0 — 候选：图片资产二期评估（Artwork）+ 工程闭环
+### 0.6.0 — 图片资产阶段 A（Artwork）+ 工程加固 ✅ 0.6.0 交付
 
-**图片资产二期评估**（[ADR-0005](docs/dev/adr/ADR-0005-text-snapshots-and-artwork.md)）：
-`0.5.0` 只保留正文中的图片引用与占位，不注册占位工具。二期在 `0.6.0`
-评估图片索引、分片、缓存与按需取图的独立交付——两项产物（正文快照与
-图片资产）的独立发现、校验与回滚，图片晚到、版本错配、分片缺失、损坏、
-并发更新与磁盘不足等验证项，以及单图冷读、首次安装、增量更新和峰值磁盘
-用量测量，全部按 ADR-0005 的评估清单执行后再定分片大小与默认缓存预算。
+**图片资产阶段 A**（[ADR-0006](docs/dev/adr/ADR-0006-artwork-delivery-and-tool-surface.md) `Accepted`、[消费端设计](docs/admin/artwork-workflow.md)）：
+独立消费 `3aKHP/endfield-data-pipeline` 发布的 `efdp-artwork/v1` 图片资产包（首发锚点 `artwork-initial_12641590-7_main_12641590-7-r1`，覆盖 `character`、`sns`、`reading` 三组共 331 件作品）：
 
-**工程闭环**（不新增工具面）：
+- **第 9 工具 `ef_artwork`**（`action="list" | "get"`，默认 `EF_ARTWORK_MODE=off` 零网络零磁盘占用；不声明工具级 `outputSchema` 且不输出 `structuredContent`，兼容 Codex `PreferStructured` 与多客户端 `ImageContent`）；
+- **文本工具只读投影联动**：与已绑定 `efdp-reading/v1` 快照实证配对为 `verified` 后，在分页与游标计算之后为 `ef_character`、`ef_story`、`ef_document` 附带只读图片引用提示（零正文与游标侵入）；
+- **本地存储与 CLI**：独立 `EF_ARTWORK_HOME` 与 `.store-kind` 双向隔离、不可变代际目录、内容寻址对象仓、保守单写锁、跨进程读租约、隔离区安全 GC（`prune`），以及 `endfield-mcp artwork status|sync|import|rollback|export|verify|prune`。
 
-- **定时快照更新实测**：后台定时检查与 `story update` 的端到端链路目前
-  只有单测覆盖；对首个真实 `reading-` 发布跑通一次并留档。
-- **Windows 实机验证**：在真实 Windows 机器上验证安装、快照 store 目录
-  与 `check-runtime.ps1`（CI 矩阵只覆盖 typecheck/test/build）。
-- **历史字幕回归自动化**：ADR-0003 的 2026-06 过场字幕 220 条样例追踪
-  （219/220 可检索并打开）目前只在验收对照中人工执行；固化为随仓自动
-  检查，并按 ADR-0003 确定阈值与执行时机。
+**后续独立门禁（不阻塞 `0.6.0`）**：
+
+- **图片资产阶段 B（`EF_ARTWORK_MODE=ondemand` 严格 HTTP `206` 单图冷读）**：待独立网络实测与并发缓存压力门禁通过后单独开放。
+- **编码器透明度细节优化**：后续 `efdp-tex-adapter` 版本递增时可在 WebP 编码前清理 `alpha == 0` 像素残留 RGB，消除忽略 Alpha 的视觉后端外围杂块。
+
+**工程闭环**（延续跟踪，不新增工具面）：
+
+- **定时快照更新实测**：`story update` 与首装后切代已在首个真实 `reading-` 发布（`r1`）上手工验证通过；长期运行部署中按 `EF_STORY_UPDATE_HOURS` 周期性触发的端到端观察仍待留档。
+- **Windows 实机验证**：在真实 Windows 机器上验证安装、快照/图片 store 目录与 `check-runtime.ps1`（CI 矩阵只覆盖 typecheck/test/build）。
+- **历史字幕回归自动化**：ADR-0003 的 2026-06 过场字幕 220 条样例追踪（219/220 可检索并打开）目前只在验收对照中人工执行；固化为随仓自动检查，并按 ADR-0003 确定阈值与执行时机。
 
 ### 未排期的数据域候选
 
