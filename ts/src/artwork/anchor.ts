@@ -3,10 +3,12 @@
  *
  * Mirrors `ts/src/reading/anchor.ts`: names the first artwork release that
  * passed full producer + consumer acceptance and multi-client verification.
- * Whenever `artwork sync` downloads that anchored `(repo, tag)`, the manifest
- * SHA-256 must match `manifestSha256` exactly before any part download or
- * local state mutation proceeds. Later releases continue to arrive through the
- * monotonic discovery rules in `release.ts`; the anchor is never advanced.
+ * Whenever `artwork sync` downloads that anchored `(repo, tag)` (matching
+ * GitHub repository identifiers case-insensitively), the raw manifest SHA-256
+ * must match `manifestSha256` exactly before coverage/index/part downloads,
+ * CAS commits, generation publication, or `state.json` updates proceed. Later
+ * releases continue to arrive through the monotonic discovery rules in
+ * `release.ts`; the anchor is never advanced.
  */
 import { sha256Hex } from "./canonical.js";
 import { DEFAULT_ARTWORK_REPO } from "./release.js";
@@ -44,7 +46,7 @@ export function assertAnchoredArtworkManifest(
   anchor: FirstArtworkReleaseAnchor = FIRST_ARTWORK_RELEASE,
 ): void {
   if (!artworkAnchorReady(anchor)) return;
-  if (repo !== anchor.repo || tag !== anchor.tag) return;
+  if (repo.toLowerCase() !== anchor.repo.toLowerCase() || tag !== anchor.tag) return;
   const actual = sha256Hex(manifestBytes);
   if (actual !== anchor.manifestSha256) {
     throw new Error(

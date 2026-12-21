@@ -87,7 +87,7 @@ shipped features, see the TypeScript CHANGELOG (`ts/CHANGELOG.md`).
 
 **验证记录**：见 `STATUS.md` 验收状态一节。
 
-### 0.6.0 — 图片资产阶段 A（Artwork）+ 工程加固 ✅ 已在 `dev` 完成待发版
+### 0.6.0 — 图片资产阶段 A（Artwork）+ 工程加固（`dev` 实现完成，待发版）
 
 **图片资产阶段 A**（[ADR-0006](docs/dev/adr/ADR-0006-artwork-delivery-and-tool-surface.md) `Accepted`、[消费端设计](docs/admin/artwork-workflow.md)）：
 独立消费 `3aKHP/endfield-data-pipeline` 发布的 `efdp-artwork/v1` 图片资产包（首发锚点 `artwork-initial_12641590-7_main_12641590-7-r1`，覆盖 `character`、`sns`、`reading` 三组共 331 件作品）：

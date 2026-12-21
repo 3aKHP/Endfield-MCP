@@ -6,7 +6,7 @@ _Last updated: 2026-12-22_
 
 | 实现 | 版本 | 状态 |
 |------|------|------|
-| TypeScript（Bun） | `0.5.2`（`main`）/ `0.6.0-dev.0`（`dev` 候选） | `main` 稳定版为 `0.5.2`（8 工具 + 文本快照 `r1`）；`dev` 已完成 `0.6.0` 图片资产阶段 A（`efdp-artwork/v1`、第 9 工具 `ef_artwork`、只读投影联动、首发 `r1` 锚点与多客户端实测）待发版 |
+| TypeScript（Bun） | `0.5.2`（`main`）/ `0.6.0-dev.0`（`dev` 候选） | `main` 稳定版为 `0.5.2`（8 工具 + 文本快照 `r1`）；`dev` 已完成 `0.6.0` 图片资产阶段 A（`efdp-artwork/v1`、第 9 工具 `ef_artwork`、只读投影联动、首发 `r1` 锚点及 Codex / Claude Code / Gemini / Streamable HTTP 实测；RikkaHub 与 Antigravity UI 展示按维护者裁定留待上线后观察） |
 
 - 当前工具：`dev` 为 **9 个**（6 快照 + 1 图片 + 2 Wiki；`main` `v0.5.2` 为 8 个）
 - 单实现：仅 TypeScript / Bun（不搞双实现——TS 一套覆盖 stdio + HTTP）
@@ -81,7 +81,7 @@ Endfield-MCP/
 │   │   │   ├── stdio.ts         # StdioServerTransport 封装
 │   │   │   └── http.ts          # Stateless Streamable HTTP（`/health` 无可用快照时 503）
 │   │   └── utils/
-│   ├── tests/                   # bun:test（0.6.0-dev.0 实测 304 pass / 28 skip，零网络；含 `tests/reading/` 与 `tests/artwork/` 门禁基线）
+│   ├── tests/                   # bun:test（0.6.0-dev.0 实测 305 pass / 28 skip，零网络；含 `tests/reading/` 与 `tests/artwork/` 门禁基线）
 │   ├── scripts/
 │   │   ├── build.ts             # tsc emit 构建
 │   │   ├── pack-check.ts        # 打包检查：pack → 内容清单 → 干净安装 → 夹具导入与工具握手
@@ -135,7 +135,7 @@ Endfield-MCP/
 | live 发布发现（`smoke-sync.ts`） | ✅ 首个 `reading-` 发布上线后实测：发现 `reading-initial_12641590-7_main_12641590-7-r1`，经正式发布客户端下载校验并装入临时 store（exit 0，安装 107 s），随后对已装入的代际完成 stdio 冒烟 |
 | 生产部署 | ✅ `endfield-mcp@0.5.2` 已通过 CD 流水线（npm OIDC Trusted Publishing + GitHub Release）正式发布并配合 `r1` 快照在线运行 |
 | 图片资产首发 `r1` 实测（`0.6.0-dev.0`，2026-12-21） | ✅ 正式发布 `artwork-initial_12641590-7_main_12641590-7-r1`（331 件作品 / 355 条绑定 / 10 分片共 677 MiB，`large` WebP P50 89.9 KB / P99 316.9 KB / Max 422.2 KB，0 解码失败）；真实 `endfield-mcp artwork sync` 从 GitHub Releases 同步 6 个 `preview+large` 分片（37.65 MiB，662 对象）+ 同代增补 `--original` 复用 662 CAS 对象 + `artwork verify --deep` 993/993 对象全过，与 `reading-r1` 配对状态为 `verified` |
-| 多客户端 `tools/call` 与视觉识图实测（`0.6.0-dev.0`，`EF_STRUCTURED=1`） | ✅ Codex（`gpt-6.3-astra`，7/7 成功，5/5 收到 `image/webp`，`PreferStructured` 零丢失，主体识图准确）、Claude Code（7/7 成功，5/5 收到 `image/webp`，主体识图准确）、Gemini 直接目视核验（5/5 清晰无暗边）及 Streamable HTTP（`/health` 200、`tools/list` 9 工具 12,928 B、超 3.5 MiB 原图软拒且不泄露本地路径）均通过。注：不按 Alpha 合成的视觉后端（OpenAI）会在透明立绘/阅读插图外围显露 `alpha=0` 区域残留 RGB 色块，但不影响主体识图，后续可通过编码器版本升级清理 `alpha=0` 像素 RGB 优化 |
+| 多客户端 `tools/call` 与视觉识图实测（`0.6.0-dev.0`，`EF_STRUCTURED=1`） | ✅ **已实测**：Codex（`gpt-6.3-astra`，7/7 成功，5/5 收到 `image/webp`，`PreferStructured` 零丢失，主体识图准确）、Claude Code（7/7 成功，5/5 收到 `image/webp`，主体识图准确）、Gemini 直接目视核验（5/5 清晰无暗边）及 Streamable HTTP 传输链路（`/health` 200、`tools/list` 9 工具 12,928 B、超 3.5 MiB 原图软拒且不泄露本地路径）。**上线后延后项**：RikkaHub 与 Antigravity UI 实机展示验证经维护者裁定留待 `0.6.0` 部署后线上实测（默认 `EF_ARTWORK_MODE=off`，可零成本回退）。注：不按 Alpha 合成的视觉后端（OpenAI）会在透明立绘/阅读插图外围显露 `alpha=0` 区域残留 RGB 色块，但不影响主体识图，后续可通过编码器版本升级清理 `alpha=0` 像素 RGB 优化 |
 
 ## 已知遗留
 
@@ -163,6 +163,7 @@ Endfield-MCP/
 ### 待实机长期验证项
 
 - 定时后台更新（首查 1 分钟后、之后每 `EF_STORY_UPDATE_HOURS` 小时）的发现→下载→安装→指针切换路径，除单测外已对首个真实发布手工运行过两次（`story update`；装有夹具的运行中服务首查后装上新代际、本次运行仍读旧代际、重启后生效）；按小时的周期性触发尚未在长期运行的部署里经历完整周期。
+- RikkaHub 与 Antigravity 客户端 UI 图片展示实测：Codex、Claude Code、Gemini 直接目视与 Streamable HTTP 传输均已于发版前完成实测；RikkaHub 与 Antigravity 客户端界面渲染留待 `0.6.0` 部署上线后结合真实使用补录（图片模块默认 `EF_ARTWORK_MODE=off`，可随时切换回退）。
 - Windows 验证口径：CI 的 `windows-latest` 矩阵覆盖 typecheck/test/build 且通过——该矩阵曾暴露一处仅 Windows 可见的安装缺陷（文件关闭后可能短暂被锁导致重命名/删除失败，已随 Windows 限定的重试修复），但尚未在桌面 Windows 实机人工验证，跨平台 `.ps1` 脚本也未实跑。Windows 上杀毒软件可能让刚写入的整库短暂保持锁定，安装器会等待其释放（至多 1 分钟），首次安装可能明显慢于 Linux。 另有一处待在 Windows 上定位的现象（[CI 运行 50437306450](https://github.com/3aKHP/Endfield-MCP/actions/runs/50437306450)，仅出现一次）：一条灾难正则扫描在 1.5 秒预算到点后没有被中止，跑到自然结束（约 19.9 秒）才返回，期间主线程未被阻塞；Linux 上未出现过。
 - 门禁对 quest 行数与 steps 的全量一致性目前为致命断言（591/591 实测全符）；若未来官方数据出现合法例外，放宽为 note 需维护者裁定。
 - 范围目录与导读中的部分依据文字（官方公告链接、任务标题）为人工核定，后续版本如新增范围须继续人工复核。

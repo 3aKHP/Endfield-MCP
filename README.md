@@ -104,7 +104,7 @@ EF_TRANSPORT=http PORT=3000 HOST=0.0.0.0 endfield-mcp
 | `EF_ARTWORK_HOME` | 平台数据目录下的 `endfield-mcp/artwork` | 图片资产 store 目录（容器内为 `/data/endfield/artwork`；严禁与 `EF_STORY_HOME` 重合或嵌套） |
 | `EF_ARTWORK_GROUPS` | `character,sns,reading` | 首次同步默认订阅的图片分组 |
 | `EF_ARTWORK_ORIGINAL` | `0` | 设为 `1` 时允许同步与读取 `original` 无损 PNG 档（默认仅 `preview` + `large` WebP，全量约 38 MiB） |
-| `EF_ARTWORK_CACHE_MB` | `512` | 可淘汰缓存与孤立对象预算（MiB），不限制显式 `artwork sync` |
+| `EF_ARTWORK_CACHE_MB` | `512` | 仅约束阶段 B 可淘汰缓存与孤立对象预算（MiB）；当前阶段 A 仅解析与展示，不限制显式 `artwork sync` |
 | `EF_ARTWORK_MAX_INLINE_BYTES` | `3670016` | `ef_artwork` 单图内联原始字节上限（默认 3.5 MiB） |
 | `EF_ARTWORK_MAX_ORIGINAL_BYTES` | `3500000` | `original` 无损 PNG 内联上限（实际生效取与 `EF_ARTWORK_MAX_INLINE_BYTES` 较小值） |
 | `EF_ARTWORK_PIN` | （未设置） | 进程级图片发布标签锁定（`artwork-<资源版本>-r<修订>`，优先级高于 `state.json` 持久 pin） |
