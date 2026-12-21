@@ -14,24 +14,39 @@ import type { ArtworkEntry } from "./contract.js";
 export const MAX_PROJECTION_REFS = 10;
 export const MAX_PROJECTION_BYTES = 1_500;
 
-/** Paired `<image ...>...</image>` matcher — strictly ignores `<image=...>` inline emoji markers. */
-const PAIRED_IMAGE_TAG_RE = /<image(?:\s+[^>]*)?>([^<>]+)<\/image>/g;
+/** Paired `<image ...>...</image>` matcher — linear-time, strictly ignores `<image=...>` emoji markers. */
+const PAIRED_IMAGE_TAG_RE = /<image(?:\s[^>]*)?>([^<>]+)<\/image>/g;
+const UTF8 = new TextEncoder();
 
-export interface CharacterArtworkProjection {
+export interface ArtworkJsonProjection {
   pairingStatus: PairingStatus;
   count: number;
-  queryHint: string;
+  queryHint?: string;
   ids?: string[];
+  truncated?: boolean;
+  hint?: string;
 }
 
-function appendWithinBudget(base: string, header: string, lines: string[], moreHint: string): string {
+export interface CharacterArtworkProjection extends ArtworkJsonProjection {
+  queryHint: string;
+}
+
+function utf8Bytes(text: string): number {
+  return UTF8.encode(text).length;
+}
+
+function appendWithinBudget(
+  base: string,
+  header: string,
+  lines: string[],
+  moreHint: string,
+): string {
   if (lines.length === 0) return base;
-  const enc = new TextEncoder();
   const kept: string[] = [];
   let truncated = false;
 
   const build = (items: string[], withMore: boolean): string =>
-    `\n\n${header}\n${items.join("\n")}${withMore ? `\n${moreHint}` : ""}`;
+    `\n\n${header}\n${items.join("\n")}${withMore && moreHint ? `\n${moreHint}` : ""}`;
 
   for (const line of lines) {
     if (kept.length >= MAX_PROJECTION_REFS) {
@@ -39,7 +54,7 @@ function appendWithinBudget(base: string, header: string, lines: string[], moreH
       break;
     }
     const candidate = build([...kept, line], true);
-    if (enc.encode(candidate).length > MAX_PROJECTION_BYTES) {
+    if (utf8Bytes(candidate) > MAX_PROJECTION_BYTES) {
       truncated = true;
       break;
     }
@@ -48,8 +63,34 @@ function appendWithinBudget(base: string, header: string, lines: string[], moreH
 
   if (kept.length === 0) return base;
   const suffix = build(kept, truncated);
-  if (enc.encode(suffix).length > MAX_PROJECTION_BYTES) return base;
+  if (utf8Bytes(suffix) > MAX_PROJECTION_BYTES) return base;
   return base + suffix;
+}
+
+/** Cap a JSON artwork projection object so its serialized UTF-8 byte size never exceeds `MAX_PROJECTION_BYTES`. */
+function capJsonProjection<T extends ArtworkJsonProjection>(
+  base: T,
+  allIds: string[] | undefined,
+  truncatedHint: string,
+): T {
+  if (!allIds) return base;
+  if (allIds.length <= MAX_PROJECTION_REFS) {
+    const full = { ...base, ids: allIds };
+    if (utf8Bytes(JSON.stringify(full)) <= MAX_PROJECTION_BYTES) return full;
+  }
+  const kept: string[] = [];
+  const cap = Math.min(allIds.length, MAX_PROJECTION_REFS);
+  for (let i = 0; i < cap; i++) {
+    const candidate = {
+      ...base,
+      ids: [...kept, allIds[i]!],
+      truncated: true,
+      hint: truncatedHint,
+    };
+    if (utf8Bytes(JSON.stringify(candidate)) > MAX_PROJECTION_BYTES) break;
+    kept.push(allIds[i]!);
+  }
+  return { ...base, ids: kept, truncated: true, hint: truncatedHint };
 }
 
 /**
@@ -64,34 +105,39 @@ export function projectCharacterBasic(
     return result;
   }
   const pairingStatus = artwork.pairingStatus;
+  const queryHint = `ef_artwork(action="list", group="character", query=${JSON.stringify(result.id)})`;
   if (pairingStatus === "conflict") {
     return {
       ...result,
-      artwork: {
-        pairingStatus,
-        count: 0,
-        queryHint: `ef_artwork(action="list", group="character", query=${JSON.stringify(result.id)})`,
-      } satisfies CharacterArtworkProjection,
+      artwork: { pairingStatus, count: 0, queryHint } satisfies CharacterArtworkProjection,
     };
   }
   const hits = artwork.findCharacterArtworks(result.id);
   if (hits.length === 0) return result;
 
-  const proj: CharacterArtworkProjection = {
+  const base: CharacterArtworkProjection = {
     pairingStatus,
     count: hits.length,
-    queryHint: `ef_artwork(action="list", group="character", query=${JSON.stringify(result.id)})`,
-    ...(pairingStatus === "verified"
-      ? { ids: hits.slice(0, MAX_PROJECTION_REFS).map((h) => h.id) }
-      : {}),
+    queryHint,
   };
+  const proj = capJsonProjection(
+    base,
+    pairingStatus === "verified" ? hits.map((h) => h.id) : undefined,
+    '更多图片请调用 ef_artwork(action="list", group="character")',
+  );
   return { ...result, artwork: proj };
 }
 
+function normalizeSnsAt(raw: unknown): string | null {
+  if (typeof raw === "number" && Number.isFinite(raw)) return String(raw);
+  if (typeof raw === "string" && raw.trim()) return raw.trim();
+  return null;
+}
+
 /**
- * Post-pagination display projection for `ef_story` (covers both single-scene
- * `kind="chat"` where scene ID is `data.target` and mission/appendix pages
- * where each SNS row carries `row.scene` + `row.at` + `row.mediaRefs`).
+ * Post-pagination display projection for `ef_story` (covers single-scene
+ * `kind="chat"` and `kind="scene"` where scene ID is `data.target`, as well as
+ * mission/main/invitation pages where each SNS row carries `row.scene` + `row.at` + `row.mediaRefs`).
  * Never touches `data.rows`, pagination boundaries, or `data.next` cursor.
  */
 export function projectStoryPage(
@@ -104,7 +150,8 @@ export function projectStoryPage(
   if (pairingStatus === "conflict") return markdown;
 
   const rows = Array.isArray(data.rows) ? data.rows : [];
-  const defaultScene = data.kind === "chat" ? data.target : null;
+  const defaultScene =
+    data.kind === "chat" || data.kind === "scene" ? data.target : null;
   const found: Array<{ ref: string; entries: ArtworkEntry[] }> = [];
   const seenIds = new Set<string>();
   let anyMediaRow = false;
@@ -112,19 +159,22 @@ export function projectStoryPage(
   for (const row of rows) {
     const rawRefs = row.mediaRefs;
     if (!Array.isArray(rawRefs) || rawRefs.length === 0) continue;
-    const scene = typeof row.scene === "string" && row.scene ? row.scene : defaultScene;
-    const at = typeof row.at === "string" && row.at ? row.at : null;
+    const scene =
+      typeof row.scene === "string" && row.scene.trim() ? row.scene.trim() : defaultScene;
+    const at = normalizeSnsAt(row.at);
     if (!scene || !at) continue;
     anyMediaRow = true;
 
-    for (const r of rawRefs) {
+    for (let refIndex = 0; refIndex < rawRefs.length; refIndex++) {
+      const r = rawRefs[refIndex];
       if (typeof r !== "string" || !r.trim()) continue;
-      const entries = artwork.findSnsArtworks(scene, at, r.trim());
+      const trimmed = r.trim();
+      const entries = artwork.findSnsArtworks(scene, at, trimmed, refIndex);
       if (entries.length > 0) {
         const fresh = entries.filter((e) => !seenIds.has(e.id));
         if (fresh.length > 0) {
           for (const e of fresh) seenIds.add(e.id);
-          found.push({ ref: r.trim(), entries: fresh });
+          found.push({ ref: trimmed, entries: fresh });
         }
       }
     }
@@ -166,6 +216,92 @@ function collectPairedImageTags(text: string): string[] {
   return out;
 }
 
+function nonEmptyString(val: unknown): string | null {
+  return typeof val === "string" && val.trim() ? val.trim() : null;
+}
+
+/**
+ * Strictly match document artwork references by verified `(textKey, rawTag)` /
+ * `(richContentId, rawTag)` coordinates. Only falls back to bare `rawTag` when
+ * the document/row itself carries no `textKey` or `richContentId`.
+ */
+function collectDocumentHits(
+  result: DocumentResult,
+  artwork: ArtworkAccess,
+): { hits: ArtworkEntry[]; hasPairedTag: boolean } {
+  const hits: ArtworkEntry[] = [];
+  const seen = new Set<string>();
+  let hasPairedTag = false;
+
+  const addAll = (entries: ArtworkEntry[]): void => {
+    for (const e of entries) {
+      if (!seen.has(e.id)) {
+        seen.add(e.id);
+        hits.push(e);
+      }
+    }
+  };
+
+  const matchScoped = (
+    textKey: string | null,
+    richContentId: string | null,
+    tags: Iterable<string>,
+  ): void => {
+    const tagList = [...new Set(tags)];
+    if (tagList.length > 0) hasPairedTag = true;
+    if (textKey) {
+      if (tagList.length > 0) {
+        for (const tag of tagList) addAll(artwork.findReadingByKeyAndTag(textKey, tag));
+      } else {
+        addAll(artwork.findReadingByTextKey(textKey));
+      }
+      return;
+    }
+    if (richContentId) {
+      if (tagList.length > 0) {
+        for (const tag of tagList) {
+          addAll(artwork.findReadingByRichContentAndTag(richContentId, tag));
+        }
+      } else {
+        addAll(artwork.findReadingByRichContentId(richContentId));
+      }
+      return;
+    }
+    for (const tag of tagList) addAll(artwork.findReadingByRawTag(tag));
+  };
+
+  if (result.kind === "lore") {
+    const body = typeof result.body === "string" ? result.body : "";
+    const textKey = nonEmptyString(result.textKey);
+    const richId = nonEmptyString(result.richContentId) ?? nonEmptyString(result.contentId);
+    matchScoped(textKey, richId, collectPairedImageTags(body));
+  } else if (result.kind === "scene") {
+    for (const row of result.rows) {
+      const tags: string[] = [];
+      if (typeof row.text === "string") tags.push(...collectPairedImageTags(row.text));
+      if (typeof row.body === "string") tags.push(...collectPairedImageTags(row.body));
+      const rowKey = nonEmptyString(row.k);
+      const rowRich = nonEmptyString(row.richContentId);
+      if (rowKey || rowRich || tags.length > 0) {
+        matchScoped(rowKey, rowRich, tags);
+      }
+    }
+  } else if (result.kind === "text") {
+    const textKey = nonEmptyString(result.target);
+    const tags: string[] = [];
+    if (typeof result.body === "string") tags.push(...collectPairedImageTags(result.body));
+    const translations = result.translations as Record<string, unknown> | undefined;
+    if (translations && typeof translations === "object") {
+      for (const val of Object.values(translations)) {
+        if (typeof val === "string") tags.push(...collectPairedImageTags(val));
+      }
+    }
+    if (textKey || tags.length > 0) matchScoped(textKey, null, tags);
+  }
+
+  return { hits, hasPairedTag };
+}
+
 /**
  * Post-pagination display projection for `ef_document` across all three
  * illustration-bearing entry kinds: `lore`, `scene`, and `text`.
@@ -182,59 +318,11 @@ export function projectDocumentOutput(
   }
   const pairingStatus = artwork.pairingStatus;
   if (pairingStatus === "conflict") return rendered;
+  // For JSON-serialized `scene`/`text` (no markdown), avoid breaking JSON parse.
+  if (!result.markdown) return rendered;
 
-  const rawTags = new Set<string>();
-  const textKeys = new Set<string>();
-
-  if (result.kind === "lore") {
-    const body = typeof result.body === "string" ? result.body : "";
-    for (const tag of collectPairedImageTags(body)) rawTags.add(tag);
-  } else if (result.kind === "scene") {
-    for (const row of result.rows) {
-      if (typeof row.text === "string") {
-        for (const tag of collectPairedImageTags(row.text)) rawTags.add(tag);
-      }
-      if (typeof row.k === "string" && row.k) textKeys.add(row.k);
-    }
-  } else if (result.kind === "text") {
-    textKeys.add(result.target);
-    const translations = result.translations as Record<string, unknown> | undefined;
-    if (translations && typeof translations === "object") {
-      for (const val of Object.values(translations)) {
-        if (typeof val === "string") {
-          for (const tag of collectPairedImageTags(val)) rawTags.add(tag);
-        }
-      }
-    }
-  }
-
-  if (rawTags.size === 0 && textKeys.size === 0) return rendered;
-
-  const hits: ArtworkEntry[] = [];
-  const seen = new Set<string>();
-  for (const tag of rawTags) {
-    for (const e of artwork.findReadingByRawTag(tag)) {
-      if (!seen.has(e.id)) {
-        seen.add(e.id);
-        hits.push(e);
-      }
-    }
-  }
-  for (const key of textKeys) {
-    for (const e of artwork.findReadingByTextKey(key)) {
-      if (!seen.has(e.id)) {
-        seen.add(e.id);
-        hits.push(e);
-      }
-    }
-  }
-
-  if (rawTags.size === 0 && hits.length === 0) return rendered;
-
-  // For JSON-serialized `scene`/`text` (no markdown), avoid breaking JSON parse!
-  if (!result.markdown) {
-    return rendered;
-  }
+  const { hits, hasPairedTag } = collectDocumentHits(result, artwork);
+  if (!hasPairedTag && hits.length === 0) return rendered;
 
   if (pairingStatus === "unverified") {
     return appendWithinBudget(
@@ -272,55 +360,20 @@ export function projectDocumentData(
   const pairingStatus = artwork.pairingStatus;
   if (pairingStatus === "conflict") return result;
 
-  const rawTags = new Set<string>();
-  const textKeys = new Set<string>();
-  if (result.kind === "scene") {
-    for (const row of result.rows) {
-      if (typeof row.text === "string") {
-        for (const tag of collectPairedImageTags(row.text)) rawTags.add(tag);
-      }
-      if (typeof row.k === "string" && row.k) textKeys.add(row.k);
-    }
-  } else {
-    textKeys.add(result.target);
-    const translations = result.translations as Record<string, unknown> | undefined;
-    if (translations && typeof translations === "object") {
-      for (const val of Object.values(translations)) {
-        if (typeof val === "string") {
-          for (const tag of collectPairedImageTags(val)) rawTags.add(tag);
-        }
-      }
-    }
-  }
-
-  const hits: ArtworkEntry[] = [];
-  const seen = new Set<string>();
-  for (const tag of rawTags) {
-    for (const e of artwork.findReadingByRawTag(tag)) {
-      if (!seen.has(e.id)) {
-        seen.add(e.id);
-        hits.push(e);
-      }
-    }
-  }
-  for (const key of textKeys) {
-    for (const e of artwork.findReadingByTextKey(key)) {
-      if (!seen.has(e.id)) {
-        seen.add(e.id);
-        hits.push(e);
-      }
-    }
-  }
+  const { hits } = collectDocumentHits(result, artwork);
   if (hits.length === 0) return result;
 
-  return {
-    ...result,
-    artwork: {
-      pairingStatus,
-      count: hits.length,
-      ...(pairingStatus === "verified"
-        ? { ids: hits.slice(0, MAX_PROJECTION_REFS).map((e) => e.id) }
-        : { queryHint: 'ef_artwork(action="list", group="reading")' }),
-    },
+  const base: ArtworkJsonProjection = {
+    pairingStatus,
+    count: hits.length,
+    ...(pairingStatus !== "verified"
+      ? { queryHint: 'ef_artwork(action="list", group="reading")' }
+      : {}),
   };
+  const proj = capJsonProjection(
+    base,
+    pairingStatus === "verified" ? hits.map((e) => e.id) : undefined,
+    '更多插图请调用 ef_artwork(action="list", group="reading")',
+  );
+  return { ...result, artwork: proj };
 }

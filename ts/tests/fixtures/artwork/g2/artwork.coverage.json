@@ -45,7 +45,7 @@
   },
   "diff": {
     "baselineTag": "artwork-initial_1000-1_main_1000-1-r1",
-    "baselineManifestSha256": "b57b325d24c4596787cf4e0652188ae7b8f08fcfaff69c1ae6225db9106572d4",
+    "baselineManifestSha256": "a5f681ea2fb19184b51e3067203b1b32817c316ed6b26aff065a87a63a872a3c",
     "addedIds": 2,
     "removedIds": 1,
     "changedObjectIds": 1,

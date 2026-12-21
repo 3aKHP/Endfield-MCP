@@ -1,11 +1,27 @@
 /**
  * `endfield-mcp artwork <command>` — explicit management of the local artwork
  * asset store (`status`, `sync`, `import`, `rollback`, `export`, `verify`,
- * `prune`, `help`). Prints concise Chinese output to stdout and errors to stderr.
+ * `prune`, `help`). Enforces strict store-path isolation, per-subcommand flag
+ * validation, safe export destinations, and rich JSON `status` reporting.
  */
+import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
-import { loadArtworkConfig, loadStoryConfig } from "../config.js";
-import { ARTWORK_VARIANTS, type ArtworkVariantName } from "./contract.js";
+import { lstat, realpath } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { loadArtworkConfig, loadStoryConfig, type StoryConfig } from "../config.js";
+import { GenerationStore } from "../reading/store.js";
+import { assertDistinctStorePaths, assertStoreKind } from "../store/storeKind.js";
+import {
+  ARTWORK_CLI_USAGE,
+  CliUsageError,
+  parseArtworkCliArgs,
+  type ParsedArtworkArgs,
+} from "./cliArgs.js";
+import {
+  evaluatePairingStatus,
+  type PairingStatus,
+  type ReadingProvenanceInfo,
+} from "./pairing.js";
 import { pruneArtworkStore } from "./prune.js";
 import {
   exportArtworkFromStore,
@@ -32,108 +48,114 @@ const DEFAULT_IO: ArtworkCliIo = {
   stderr: (text) => void process.stderr.write(`${text}\n`),
 };
 
-const USAGE = [
-  "用法：endfield-mcp artwork <命令> [选项]",
-  "  status                                    查看图片资产代际、订阅、空间分账与租约状态",
-  "  sync [--groups g1,g2] [--replace-groups]  从 GitHub Releases 同步图片资产",
-  "       [--original] [--pin <tag> | --unpin] [--repo <owner/repo>]",
-  "  import <本地目录> [--groups g1,g2]        零网络导入本地图片资产包",
-  "       [--replace-groups] [--original]",
-  "  rollback                                  将当前图片代际回退至上一代",
-  "  export <artwork_id> --out <路径>          校验并导出单张图片到本地文件",
-  "       [--variant original|large|preview]",
-  "  verify [--deep]                           校验清单、索引与已同步对象完整性",
-  "  prune [--dry-run]                         安全回收过期代际与孤立对象",
-  "  help                                      显示本帮助信息",
-].join("\n");
-
-interface ParsedArgs {
-  positional: string[];
-  help: boolean;
-  groups?: string[];
-  replaceGroups: boolean;
-  original: boolean;
-  pin?: string;
-  unpin: boolean;
-  out?: string;
-  variant?: ArtworkVariantName;
-  deep: boolean;
-  dryRun: boolean;
-  repo?: string;
-}
-
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
   return `${(bytes / (1024 * 1024)).toFixed(2)} MiB`;
 }
 
-function parseArgs(argv: readonly string[]): ParsedArgs {
-  const out: ParsedArgs = {
-    positional: [],
-    help: false,
-    replaceGroups: false,
-    original: false,
-    unpin: false,
-    deep: false,
-    dryRun: false,
-  };
-
-  const requireValue = (flag: string, idx: number): string => {
-    const val = argv[idx];
-    if (!val || val.startsWith("-")) {
-      throw new Error(`选项 ${flag} 缺少参数值`);
-    }
-    return val;
-  };
-
-  for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i]!;
-    if (arg === "--help" || arg === "-h") {
-      out.help = true;
-    } else if (arg === "--groups") {
-      const raw = requireValue(arg, ++i);
-      const parsed = raw.split(",").map((s) => s.trim()).filter(Boolean);
-      if (parsed.length === 0) throw new Error("--groups 不能为空");
-      out.groups = parsed;
-    } else if (arg === "--replace-groups") {
-      out.replaceGroups = true;
-    } else if (arg === "--original") {
-      out.original = true;
-    } else if (arg === "--pin") {
-      out.pin = requireValue(arg, ++i);
-    } else if (arg === "--unpin") {
-      out.unpin = true;
-    } else if (arg === "--out") {
-      out.out = requireValue(arg, ++i);
-    } else if (arg === "--variant") {
-      const val = requireValue(arg, ++i);
-      if (!(ARTWORK_VARIANTS as readonly string[]).includes(val)) {
-        throw new Error(`--variant 必须是 original、large 或 preview，收到：${val}`);
+async function resolveCanonicalPath(target: string): Promise<string> {
+  let current = resolve(target);
+  const suffix: string[] = [];
+  for (;;) {
+    try {
+      const real = await realpath(current);
+      return suffix.length > 0 ? join(real, ...suffix.reverse()) : real;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code !== "ENOENT" && code !== "ENOTDIR") throw err;
+      const parent = dirname(current);
+      if (parent === current) {
+        return suffix.length > 0 ? join(current, ...suffix.reverse()) : current;
       }
-      out.variant = val as ArtworkVariantName;
-    } else if (arg === "--deep") {
-      out.deep = true;
-    } else if (arg === "--dry-run") {
-      out.dryRun = true;
-    } else if (arg === "--repo") {
-      out.repo = requireValue(arg, ++i);
-    } else if (arg.startsWith("-")) {
-      throw new Error(`未知选项：${arg}`);
-    } else {
-      out.positional.push(arg);
+      suffix.push(basename(current));
+      current = parent;
     }
   }
+}
 
-  if (out.pin && out.unpin) {
-    throw new Error("--pin 与 --unpin 不能同时使用");
+function isOutside(rel: string): boolean {
+  return rel === ".." || rel.startsWith(`..${sep}`) || rel.startsWith("../") || isAbsolute(rel);
+}
+
+/** Reject `--out` targets resolving inside `artworkHome` or `storyHome` (or pointing at an existing dir/symlink). */
+async function assertSafeExportPath(
+  outPath: string,
+  protectedRoots: ReadonlyArray<{ path: string; label: string }>,
+): Promise<void> {
+  const resolvedOut = resolve(outPath);
+  const existing = await lstat(resolvedOut).catch((err: NodeJS.ErrnoException) => {
+    if (err.code === "ENOENT") return null;
+    throw err;
+  });
+  if (existing?.isSymbolicLink()) {
+    throw new Error(`导出路径不能为符号链接：${outPath}`);
   }
-  return out;
+  if (existing?.isDirectory()) {
+    throw new Error(`导出路径不能为已存在的目录：${outPath}`);
+  }
+
+  let realOut = await resolveCanonicalPath(resolvedOut);
+  if (process.platform === "win32") realOut = realOut.toLowerCase();
+
+  for (const root of protectedRoots) {
+    let realRoot = await resolveCanonicalPath(root.path);
+    if (process.platform === "win32") realRoot = realRoot.toLowerCase();
+    const rel = relative(realRoot, realOut);
+    if (rel === "" || !isOutside(rel)) {
+      throw new Error(`导出路径不能位于${root.label}目录内部，已拒绝写入：${outPath}`);
+    }
+  }
+}
+
+async function readStoryProvenance(storyCfg: StoryConfig): Promise<ReadingProvenanceInfo | null> {
+  if (storyCfg.explicitDatabase) {
+    let db: Database | null = null;
+    try {
+      db = new Database(storyCfg.explicitDatabase, { readonly: true });
+      const snapRow = db.query<{ id: string }, []>("select id from snapshot limit 1").get();
+      if (!snapRow?.id) return null;
+      const provRow = db.query<{ indexes: string }, []>("select indexes from provenance limit 1").get();
+      let indexes: Record<string, string> | null = null;
+      if (provRow?.indexes) {
+        const parsed: unknown = JSON.parse(provRow.indexes);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          indexes = {};
+          for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+            if (typeof v === "string") indexes[k] = v;
+          }
+        }
+      }
+      return { snapshot: snapRow.id, indexes };
+    } catch {
+      return null;
+    } finally {
+      db?.close();
+    }
+  }
+  if (!existsSync(storyCfg.home)) return null;
+  try {
+    const store = new GenerationStore(storyCfg.home);
+    const current = await store.current();
+    if (!current) return null;
+    return {
+      snapshot: current.snapshot,
+      indexes: current.manifest.inputs.indexes,
+    };
+  } catch {
+    return null;
+  }
 }
 
 async function cmdStatus(io: ArtworkCliIo, env?: Record<string, string | undefined>): Promise<number> {
   const cfg = loadArtworkConfig(env);
+  const storyCfg = loadStoryConfig(env);
+  await assertDistinctStorePaths(storyCfg.home, cfg.home);
+
   const exists = existsSync(cfg.home);
+  if (exists) {
+    await assertStoreKind(cfg.home, "artwork", { create: false });
+  }
   const state = exists ? await readArtworkState(cfg.home) : null;
   const currentGen = state?.current ? await loadInstalledGeneration(cfg.home, state.current) : null;
   const usage = exists
@@ -145,22 +167,52 @@ async function cmdStatus(io: ArtworkCliIo, env?: Record<string, string | undefin
         totalObjectsBytes: 0,
         activeLeaseCount: 0,
       };
+  const storyProv = await readStoryProvenance(storyCfg);
 
-  const lines = [
-    `图片资产存储状态：${currentGen ? "就绪" : "未安装"}`,
-    `  运行模式：${cfg.mode}`,
-    `  存储目录：${cfg.home}`,
-    `  当前代际：${currentGen ? `${currentGen.tag} (${currentGen.generation.slice(0, 12)})` : "无"}`,
-    `  上一代际：${state?.previous ?? "无"}`,
-    `  锁定标签：${cfg.pin ? `${cfg.pin}（来自 EF_ARTWORK_PIN）` : (state?.pin ?? "无")}`,
-    `  订阅分组：${(state?.subscriptions.groups ?? cfg.groups).join(", ")}（原图：${(state?.subscriptions.includeOriginal ?? cfg.includeOriginal) ? "开启" : "关闭"}）`,
-    `  受保护同步容量：${formatBytes(usage.protectedSyncBytes)}`,
-    `  回滚与租约额外容量：${formatBytes(usage.rollbackAndLeaseBytes)}`,
-    `  可淘汰缓存与孤立对象：${formatBytes(usage.evictableCacheBytes)}（预算上限 ${cfg.cacheMb} MiB）`,
-    `  对象仓总占用：${formatBytes(usage.totalObjectsBytes)}`,
-    `  活跃读租约数：${usage.activeLeaseCount}`,
-  ];
-  io.stdout(lines.join("\n"));
+  let pairingStatus: PairingStatus | "no_story_snapshot" | "uninstalled";
+  if (!currentGen) {
+    pairingStatus = "uninstalled";
+  } else if (!storyProv) {
+    pairingStatus = "no_story_snapshot";
+  } else {
+    pairingStatus = evaluatePairingStatus(currentGen, storyProv);
+  }
+
+  const report = {
+    state: currentGen ? "ready" : "uninstalled",
+    mode: cfg.mode,
+    home: cfg.home,
+    storyHome: storyCfg.home,
+    current: currentGen
+      ? {
+          dirName: currentGen.dirName,
+          tag: currentGen.tag,
+          generation: currentGen.generation,
+          syncedScopes: currentGen.synced.entries.map((e) => `${e.group}:${e.variant}`),
+        }
+      : null,
+    previous: state?.previous ?? null,
+    pin: {
+      effective: cfg.pin ?? state?.pin ?? null,
+      persisted: state?.pin ?? null,
+      env: cfg.pin,
+    },
+    subscriptions: state?.subscriptions ?? {
+      groups: cfg.groups,
+      includeOriginal: cfg.includeOriginal,
+    },
+    pairingStatus,
+    storySnapshot: storyProv?.snapshot ?? null,
+    disk: {
+      protectedSyncBytes: usage.protectedSyncBytes,
+      rollbackAndLeaseBytes: usage.rollbackAndLeaseBytes,
+      evictableCacheBytes: usage.evictableCacheBytes,
+      totalObjectsBytes: usage.totalObjectsBytes,
+      cacheMaxBytes: cfg.cacheMaxBytes,
+      activeLeaseCount: usage.activeLeaseCount,
+    },
+  };
+  io.stdout(JSON.stringify(report, null, 2));
   return 0;
 }
 
@@ -176,16 +228,17 @@ function formatSyncOutcome(verb: string, outcome: Awaited<ReturnType<typeof sync
 }
 
 async function cmdSync(
-  opts: ParsedArgs,
+  opts: ParsedArtworkArgs,
   io: ArtworkCliIo,
   run: ArtworkCliRunOptions,
 ): Promise<number> {
   const artworkCfg = loadArtworkConfig(run.env);
   const storyCfg = loadStoryConfig(run.env);
+  await assertDistinctStorePaths(storyCfg.home, artworkCfg.home);
+
   const existing = existsSync(artworkCfg.home)
     ? await readArtworkState(artworkCfg.home).catch(() => null)
     : null;
-
   const groups = opts.groups ?? (!existing ? artworkCfg.groups : undefined);
   const includeOriginal = opts.original
     ? true
@@ -202,8 +255,9 @@ async function cmdSync(
     pin: opts.pin,
     unpin: opts.unpin,
     envPin: artworkCfg.pin,
+    timeoutMinutes: opts.timeoutMinutes,
     releaseClient: {
-      token: artworkCfg.githubToken,
+      token: artworkCfg.githubToken ?? storyCfg.githubToken,
       fetcher: run.fetcher,
     },
   });
@@ -212,21 +266,18 @@ async function cmdSync(
 }
 
 async function cmdImport(
-  localDir: string | undefined,
-  opts: ParsedArgs,
+  localDir: string,
+  opts: ParsedArtworkArgs,
   io: ArtworkCliIo,
   run: ArtworkCliRunOptions,
 ): Promise<number> {
-  if (!localDir) {
-    io.stderr("import 命令缺少 <本地目录> 参数\n" + USAGE);
-    return 2;
-  }
   const artworkCfg = loadArtworkConfig(run.env);
   const storyCfg = loadStoryConfig(run.env);
+  await assertDistinctStorePaths(storyCfg.home, artworkCfg.home);
+
   const existing = existsSync(artworkCfg.home)
     ? await readArtworkState(artworkCfg.home).catch(() => null)
     : null;
-
   const groups = opts.groups ?? (!existing ? artworkCfg.groups : undefined);
   const includeOriginal = opts.original
     ? true
@@ -247,7 +298,9 @@ async function cmdImport(
 
 async function cmdRollback(io: ArtworkCliIo, env?: Record<string, string | undefined>): Promise<number> {
   const cfg = loadArtworkConfig(env);
-  const next = await rollbackArtworkStore(cfg.home);
+  const storyCfg = loadStoryConfig(env);
+  await assertDistinctStorePaths(storyCfg.home, cfg.home);
+  const next = await rollbackArtworkStore(cfg.home, { storyHome: storyCfg.home });
   io.stdout(
     [
       `回退完成：当前代际已切换为 ${next.current ?? "无"}`,
@@ -258,22 +311,41 @@ async function cmdRollback(io: ArtworkCliIo, env?: Record<string, string | undef
 }
 
 async function cmdExport(
-  artworkId: string | undefined,
-  opts: ParsedArgs,
+  artworkId: string,
+  opts: ParsedArtworkArgs,
   io: ArtworkCliIo,
   env?: Record<string, string | undefined>,
 ): Promise<number> {
-  if (!artworkId || !opts.out) {
-    io.stderr("export 命令必须提供 <artwork_id> 与 --out <路径>\n" + USAGE);
-    return 2;
-  }
   const cfg = loadArtworkConfig(env);
-  const result = await exportArtworkFromStore(
-    cfg.home,
-    artworkId,
-    opts.out,
-    opts.variant ?? "original",
-  );
+  const storyCfg = loadStoryConfig(env);
+  await assertDistinctStorePaths(storyCfg.home, cfg.home);
+  await assertSafeExportPath(opts.out!, [
+    { path: cfg.home, label: "图片资产存储" },
+    { path: storyCfg.home, label: "文本快照存储" },
+  ]);
+
+  await assertStoreKind(cfg.home, "artwork", { create: false, requireExisting: true });
+  const state = await readArtworkState(cfg.home);
+  if (!state?.current) {
+    throw new Error("当前没有已激活的图片资产代际，无法导出");
+  }
+  const gen = await loadInstalledGeneration(cfg.home, state.current);
+  if (!gen) {
+    throw new Error(`当前图片资产代际 ${state.current} 不完整或校验失败，无法导出`);
+  }
+  const art = gen.index.artworks.find((a) => a.id === artworkId);
+  if (!art) {
+    throw new Error(`当前代际中未找到作品「${artworkId}」`);
+  }
+  const variant = opts.variant ?? "original";
+  const syncedScopeKeys = new Set(gen.synced.entries.map((e) => `${e.group}:${e.variant}`));
+  if (!syncedScopeKeys.has(`${art.group}:${variant}`)) {
+    throw new Error(
+      `作品「${artworkId}」所属范围（${art.group}:${variant}）不在当前代际已同步清单中，无法导出`,
+    );
+  }
+
+  const result = await exportArtworkFromStore(cfg.home, artworkId, opts.out!, variant);
   io.stdout(
     [
       `导出完成：${result.artworkId}（${result.variant}）`,
@@ -285,11 +357,13 @@ async function cmdExport(
 }
 
 async function cmdVerify(
-  opts: ParsedArgs,
+  opts: ParsedArtworkArgs,
   io: ArtworkCliIo,
   env?: Record<string, string | undefined>,
 ): Promise<number> {
   const cfg = loadArtworkConfig(env);
+  const storyCfg = loadStoryConfig(env);
+  await assertDistinctStorePaths(storyCfg.home, cfg.home);
   const result = await verifyArtworkStore(cfg.home, { deep: opts.deep });
   io.stdout(
     [
@@ -302,12 +376,18 @@ async function cmdVerify(
 }
 
 async function cmdPrune(
-  opts: ParsedArgs,
+  opts: ParsedArtworkArgs,
   io: ArtworkCliIo,
   env?: Record<string, string | undefined>,
 ): Promise<number> {
   const cfg = loadArtworkConfig(env);
-  const result = await pruneArtworkStore(cfg.home, { dryRun: opts.dryRun });
+  const storyCfg = loadStoryConfig(env);
+  await assertDistinctStorePaths(storyCfg.home, cfg.home);
+  const result = await pruneArtworkStore(cfg.home, {
+    dryRun: opts.dryRun,
+    envPin: cfg.pin,
+    storyHome: storyCfg.home,
+  });
   if (result.aborted) {
     io.stderr(`清理已安全中止：${result.abortReason ?? "未知原因"}`);
     return 1;
@@ -329,34 +409,34 @@ export async function runArtworkCommand(
   io: ArtworkCliIo = DEFAULT_IO,
   run: ArtworkCliRunOptions = {},
 ): Promise<number> {
-  let opts: ParsedArgs;
+  let opts: ParsedArtworkArgs;
   try {
-    opts = parseArgs(argv);
+    opts = parseArtworkCliArgs(argv);
   } catch (err) {
-    io.stderr(err instanceof Error ? err.message : String(err));
+    const message = err instanceof Error ? err.message : String(err);
+    io.stderr(err instanceof CliUsageError ? `${message}\n${ARTWORK_CLI_USAGE}` : message);
     return 2;
   }
 
-  const [command, argument] = opts.positional;
-  if (opts.help || command === "help") {
-    io.stdout(USAGE);
+  if (opts.help || opts.command === "help") {
+    io.stdout(ARTWORK_CLI_USAGE);
     return 0;
   }
-  if (!command) {
-    io.stdout(USAGE);
+  if (!opts.command) {
+    io.stdout(ARTWORK_CLI_USAGE);
     return 2;
   }
 
   try {
-    if (command === "status") return await cmdStatus(io, run.env);
-    if (command === "sync") return await cmdSync(opts, io, run);
-    if (command === "import") return await cmdImport(argument, opts, io, run);
-    if (command === "rollback") return await cmdRollback(io, run.env);
-    if (command === "export") return await cmdExport(argument, opts, io, run.env);
-    if (command === "verify") return await cmdVerify(opts, io, run.env);
-    if (command === "prune") return await cmdPrune(opts, io, run.env);
+    if (opts.command === "status") return await cmdStatus(io, run.env);
+    if (opts.command === "sync") return await cmdSync(opts, io, run);
+    if (opts.command === "import") return await cmdImport(opts.positional[0]!, opts, io, run);
+    if (opts.command === "rollback") return await cmdRollback(io, run.env);
+    if (opts.command === "export") return await cmdExport(opts.positional[0]!, opts, io, run.env);
+    if (opts.command === "verify") return await cmdVerify(opts, io, run.env);
+    if (opts.command === "prune") return await cmdPrune(opts, io, run.env);
 
-    io.stderr(`未知子命令：${command}\n${USAGE}`);
+    io.stderr(`未知子命令：${opts.command}\n${ARTWORK_CLI_USAGE}`);
     return 2;
   } catch (err) {
     io.stderr(err instanceof Error ? err.message : String(err));

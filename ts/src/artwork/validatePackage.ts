@@ -2,7 +2,9 @@
 import {
   ARTWORK_VARIANTS,
   ArtworkContractError,
+  ZIP_LOCAL_HEADER_FIXED_BYTES,
   artworkTag,
+  partBucketKey,
   type ArtworkCoverage,
   type ArtworkIndex,
   type ArtworkManifest,
@@ -36,11 +38,12 @@ export function validateArtworkPackage(
   const partMap = new Map<string, ArtworkPartRecord>();
   const liveMembersByPart = new Map<
     string,
-    Map<string, { offset: number; bytes: number; sha256: string }>
+    Map<string, { offset: number; bytes: number; sha256: string; member: string }>
   >();
   for (const part of manifest.parts) {
-    partMap.set(part.sha256, part);
-    liveMembersByPart.set(part.sha256, new Map());
+    const key = partBucketKey(part.group, part.variant, part.sha256);
+    partMap.set(key, part);
+    liveMembersByPart.set(key, new Map());
   }
 
   const declaredGroups = new Set(manifest.groups);
@@ -69,25 +72,30 @@ export function validateArtworkPackage(
       const v = art.variants[variantName];
       uniqueObjects[variantName].add(v.sha256);
 
-      const part = partMap.get(v.partSha256);
+      const bucketKey = partBucketKey(art.group, variantName, v.partSha256);
+      const part = partMap.get(bucketKey);
       if (!part) {
-        throw new ArtworkContractError(`作品 ${art.id} (${variantName}) 指向未登记的分片摘要`);
-      }
-      if (part.group !== art.group || part.variant !== variantName) {
-        throw new ArtworkContractError(`作品 ${art.id} 存在跨分组或跨档位分片共享`);
+        throw new ArtworkContractError(
+          `作品 ${art.id} (${art.group}/${variantName}) 指向未登记或跨桶的分片摘要`,
+        );
       }
       if (v.offset + v.bytes > part.bytes) {
         throw new ArtworkContractError(`作品 ${art.id} (${variantName}) 偏移与长度超出分片边界`);
       }
 
-      const partMembers = liveMembersByPart.get(part.sha256)!;
+      const partMembers = liveMembersByPart.get(bucketKey)!;
       const existing = partMembers.get(v.member);
       if (existing) {
         if (existing.offset !== v.offset || existing.bytes !== v.bytes || existing.sha256 !== v.sha256) {
           throw new ArtworkContractError(`同一分片内成员 ${v.member} 出现冲突定位描述`);
         }
       } else {
-        partMembers.set(v.member, { offset: v.offset, bytes: v.bytes, sha256: v.sha256 });
+        partMembers.set(v.member, {
+          offset: v.offset,
+          bytes: v.bytes,
+          sha256: v.sha256,
+          member: v.member,
+        });
       }
     }
   }
@@ -102,9 +110,23 @@ export function validateArtworkPackage(
   let newParts = 0;
   let reusedParts = 0;
   for (const part of manifest.parts) {
-    const liveCount = liveMembersByPart.get(part.sha256)!.size;
+    const bucketKey = partBucketKey(part.group, part.variant, part.sha256);
+    const liveMap = liveMembersByPart.get(bucketKey)!;
+    const liveCount = liveMap.size;
     if (liveCount !== part.liveMembers) {
       throw new ArtworkContractError(`分片 ${part.asset} 的 liveMembers 与索引活跃成员数不一致`);
+    }
+    const ranges = [...liveMap.values()].sort((a, b) => a.offset - b.offset);
+    for (let i = 1; i < ranges.length; i++) {
+      const prev = ranges[i - 1]!;
+      const cur = ranges[i]!;
+      const prevEnd = prev.offset + prev.bytes;
+      const curHeaderStart = cur.offset - ZIP_LOCAL_HEADER_FIXED_BYTES - cur.member.length;
+      if (curHeaderStart < prevEnd) {
+        throw new ArtworkContractError(
+          `分片 ${part.asset} 中活跃成员 ${prev.member} 与 ${cur.member} 存在区间重叠`,
+        );
+      }
     }
     if (part.releaseTag === currentTag) newParts++;
     else reusedParts++;

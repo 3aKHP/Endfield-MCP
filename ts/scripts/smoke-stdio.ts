@@ -1,6 +1,6 @@
 /**
  * stdio smoke test through the MCP SDK against a real binary and a real
- * snapshot: spawns the entry point, lists the tools and drives all eight.
+ * snapshot: spawns the entry point, lists the tools and drives all nine.
  *
  * Usage (from the package directory):
  *   EF_STORY_DB=<database> bun run scripts/smoke-stdio.ts
@@ -84,7 +84,30 @@ try {
     "ef_wiki_page",
     "ef_wiki_search",
   ]);
+  const artworkTool = list.tools.find((t) => t.name === "ef_artwork") as
+    | Record<string, unknown>
+    | undefined;
+  assert(
+    artworkTool && artworkTool.outputSchema === undefined,
+    "ef_artwork must not declare outputSchema",
+  );
   console.log("tools/list bytes", Buffer.byteLength(JSON.stringify(list)));
+
+  const artOff = await client.callTool({
+    name: "ef_artwork",
+    arguments: { action: "list" },
+  });
+  calls++;
+  assert.equal(!!artOff.isError, false, "ef_artwork off-mode should not error");
+  assert.equal(
+    artOff.structuredContent,
+    undefined,
+    "ef_artwork must not emit structuredContent",
+  );
+  assert.match(
+    (artOff.content as Array<{ text?: string }>)[0]?.text ?? "",
+    /EF_ARTWORK_MODE=off/,
+  );
 
   for (const { kind, target } of questions) {
     let cursor: string | undefined;

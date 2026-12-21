@@ -1,5 +1,5 @@
 /**
- * Fixture battery: all eight tools through a real binary, no real snapshot.
+ * Fixture battery: all nine tools through a real binary, no real snapshot.
  *
  * Builds the synthetic package out of the shared fixture — the same content
  * the tool-layer tests use, invented for the tests and free of game text —
@@ -48,7 +48,7 @@ const cleanEnv = (): Record<string, string> =>
   ) as Record<string, string>;
 
 interface CallResult {
-  content: Array<{ type: string; text: string }>;
+  content: Array<{ type: string; text?: string; data?: string; mimeType?: string }>;
   structuredContent?: Record<string, any>;
   isError?: boolean;
 }
@@ -90,29 +90,16 @@ const dataOf = async (
 const failText = async (
   name: string,
   args: Record<string, unknown>,
-): Promise<string> => (await call(name, args, true)).content[0]!.text;
+): Promise<string> => (await call(name, args, true)).content[0]!.text ?? "";
 
 /** Assert a list answer of the common page shape (`total` is optional). */
-function assertPage(
-  label: string,
-  data: Record<string, any>,
-  minRows: number,
-): void {
+function assertPage(label: string, data: Record<string, any>, minRows: number): void {
   checks++;
   assert(typeof data.snapshot === "string", `${label}: no snapshot`);
-  assert(
-    data.offset === undefined || typeof data.offset === "number",
-    `${label}: offset is neither a number nor absent`,
-  );
-  assert(
-    data.total === undefined || typeof data.total === "number",
-    `${label}: total is neither a number nor absent`,
-  );
+  assert(data.offset === undefined || typeof data.offset === "number", `${label}: bad offset`);
+  assert(data.total === undefined || typeof data.total === "number", `${label}: bad total`);
   assert(Array.isArray(data.rows), `${label}: rows is not a list`);
-  assert(
-    data.rows.length >= minRows,
-    `${label}: ${data.rows.length} rows, expected at least ${minRows}`,
-  );
+  assert(data.rows.length >= minRows, `${label}: ${data.rows.length} rows, expected >= ${minRows}`);
 }
 
 /** Follow `continue` to the last page; fails on a repeated or unshaped cursor. */
@@ -179,11 +166,18 @@ try {
   await client.connect(
     new StdioClientTransport({
       command: entry,
-      env: { ...baseEnv, EF_STORY_HOME: home },
+      env: { ...cleanEnv(), ...baseEnv, EF_STORY_HOME: home },
     }),
   );
   const list = await client.listTools();
   assert.equal(list.tools.length, 9, "tools/list is not the nine tools");
+  const artworkTool = list.tools.find((t) => t.name === "ef_artwork") as
+    | Record<string, unknown>
+    | undefined;
+  assert(
+    artworkTool && artworkTool.outputSchema === undefined,
+    "ef_artwork must not declare outputSchema",
+  );
 
   // --- ef_search -----------------------------------------------------------
 
@@ -192,37 +186,11 @@ try {
   assert.equal(hit.rows[0]!.k, "s_line1");
   assert.equal(hit.rows[0]!.open.tool, "ef_document");
 
-  assertPage(
-    "ef_search speaker",
-    await dataOf("search", {
-      scope: "dlg",
-      query: "合成台词一",
-      speaker: "合成干员",
-    }),
-    1,
-  );
-
-  assertPage(
-    "ef_search empty",
-    await dataOf("search", { scope: "all", query: "绝不存在的合成文本" }),
-    0,
-  );
-
-  assertPage(
-    "ef_search regex",
-    await dataOf("search", { scope: "dlg", query: "^合成", mode: "regex" }),
-    1,
-  );
-
+  assertPage("ef_search speaker", await dataOf("search", { scope: "dlg", query: "合成台词一", speaker: "合成干员" }), 1);
+  assertPage("ef_search empty", await dataOf("search", { scope: "all", query: "绝不存在的合成文本" }), 0);
+  assertPage("ef_search regex", await dataOf("search", { scope: "dlg", query: "^合成", mode: "regex" }), 1);
   // Past the schema's 240-character bound but past the regex limit of 120 too.
-  assert.match(
-    await failText("search", {
-      scope: "all",
-      query: "x".repeat(150),
-      mode: "regex",
-    }),
-    /正则表达式过长/,
-  );
+  assert.match(await failText("search", { scope: "all", query: "x".repeat(150), mode: "regex" }), /正则表达式过长/);
   console.log("ef_search: literal, speaker, empty, regex, oversize pattern");
 
   // --- ef_catalog ----------------------------------------------------------
@@ -233,11 +201,7 @@ try {
     ["chat", 1],
     ["main", 1],
   ] as const) {
-    assertPage(
-      `ef_catalog ${scope}`,
-      await dataOf("catalog", { scope }),
-      minRows,
-    );
+    assertPage(`ef_catalog ${scope}`, await dataOf("catalog", { scope }), minRows);
   }
   // The synthetic package carries no lore or wiki tables: the catalogs
   // answer with the Chinese missing-resource notice, or with an empty
@@ -260,18 +224,9 @@ try {
       assert(typeof level.hint === "string" && level.hint.length > 0);
     }
   }
-  assertPage(
-    "ef_catalog invitation",
-    await dataOf("catalog", { scope: "invitation", query: "合成干员" }),
-    1,
-  );
-  assert.match(
-    await failText("catalog", { scope: "mission", parent: "x" }),
-    /只有 lore 和 wiki 支持 parent/,
-  );
-  console.log(
-    "ef_catalog: mission, character, chat, lore, wiki, main, invitation, parent guard",
-  );
+  assertPage("ef_catalog invitation", await dataOf("catalog", { scope: "invitation", query: "合成干员" }), 1);
+  assert.match(await failText("catalog", { scope: "mission", parent: "x" }), /只有 lore 和 wiki 支持 parent/);
+  console.log("ef_catalog: mission, character, chat, lore, wiki, main, invitation, parent guard");
 
   // --- ef_story ------------------------------------------------------------
 
@@ -371,61 +326,28 @@ try {
 
   // --- ef_timeline ---------------------------------------------------------
 
-  const timeline = await dataOf("timeline", {
-    kind: "mission",
-    target: "tmain1",
-  });
+  const timeline = await dataOf("timeline", { kind: "mission", target: "tmain1" });
   assertPage("ef_timeline mission", timeline, 1);
   assert(
-    timeline.rows.every((row: Record<string, any>) => Array.isArray(row.scenes)) &&
-      timeline.rows.every((row: Record<string, any>) =>
-        row.scenes.every((s: Record<string, any>) =>
-          String(s.open?.tool ?? "").startsWith("ef_"),
-        ),
-      ),
+    timeline.rows.every((row: Record<string, any>) =>
+      Array.isArray(row.scenes) && row.scenes.every((s: Record<string, any>) => String(s.open?.tool ?? "").startsWith("ef_")),
+    ),
     "a timeline scene offers no call to open it",
   );
-  assertPage(
-    "ef_timeline invitation",
-    await dataOf("timeline", { kind: "invitation", target: "合成干员" }),
-    1,
-  );
-  assertPage(
-    "ef_timeline unplaced",
-    await dataOf("timeline", {
-      kind: "mission",
-      target: "tmain1",
-      section: "unplaced",
-    }),
-    0,
-  );
+  assertPage("ef_timeline invitation", await dataOf("timeline", { kind: "invitation", target: "合成干员" }), 1);
+  assertPage("ef_timeline unplaced", await dataOf("timeline", { kind: "mission", target: "tmain1", section: "unplaced" }), 0);
   console.log("ef_timeline: mission, invitation, unplaced");
 
   // --- ef_character --------------------------------------------------------
 
-  const basic = await dataOf("character", {
-    name: "合成干员",
-    section: "basic",
-  });
+  const basic = await dataOf("character", { name: "合成干员", section: "basic" });
   assert.equal(basic.id, "chr_0000_fixture");
-  const voices = await dataOf("character", {
-    name: "合成干员",
-    section: "voices",
-  });
+  const voices = await dataOf("character", { name: "合成干员", section: "voices" });
   assertPage("ef_character voices", voices, 1);
   assert.match(String(voices.rows[0]!.condition), /解锁|条件|默认/);
-  assertPage(
-    "ef_character archives",
-    await dataOf("character", { name: "合成干员", section: "archives" }),
-    1,
-  );
-  assert.match(
-    await failText("character", { name: "不存在角色", section: "basic" }),
-    /未找到干员/,
-  );
-  console.log(
-    "ef_character: basic, voices with conditions, archives, unknown name",
-  );
+  assertPage("ef_character archives", await dataOf("character", { name: "合成干员", section: "archives" }), 1);
+  assert.match(await failText("character", { name: "不存在角色", section: "basic" }), /未找到干员/);
+  console.log("ef_character: basic, voices with conditions, archives, unknown name");
 
   // --- ef_document ---------------------------------------------------------
 
@@ -434,16 +356,10 @@ try {
   assert(Array.isArray(text.missingLanguages));
   assert.equal(text.rows[0]!.open.tool, "ef_document");
 
-  const scene = await dataOf("document", {
-    kind: "scene",
-    target: "dlg_tmain1_1",
-  });
+  const scene = await dataOf("document", { kind: "scene", target: "dlg_tmain1_1" });
   assertPage("ef_document scene", scene, 1);
   assert.equal(scene.read.tool, "ef_story");
-  const bare = await dataOf("document", {
-    kind: "scene",
-    target: "dlg_tmain1_3",
-  });
+  const bare = await dataOf("document", { kind: "scene", target: "dlg_tmain1_3" });
   assertPage("ef_document graph without records", bare, 0);
   assert.equal(bare.total, 0);
   assert.equal(bare.read.tool, "ef_story");
@@ -452,35 +368,81 @@ try {
     await failText("document", { kind: "scene", target: "dlg_missing_9" }),
     "未找到资料「dlg_missing_9」。请从 ef_search 或 ef_timeline 的命中中取得标识",
   );
-  assert.match(
-    await failText("document", { kind: "text", target: "not-a-key" }),
-    /未找到原文/,
-  );
-  assert.match(
-    await failText("document", { kind: "lore", target: "lore_missing" }),
-    /未找到文献|缺少资料/,
-  );
-  console.log(
-    "ef_document: text, scene records, graph without records, three not-found messages",
-  );
+  assert.match(await failText("document", { kind: "text", target: "not-a-key" }), /未找到原文/);
+  assert.match(await failText("document", { kind: "lore", target: "lore_missing" }), /未找到文献|缺少资料/);
+  console.log("ef_document: text, scene records, graph without records, three not-found messages");
 
   // --- the two wiki tools, offline only ------------------------------------
 
-  assert.match(
-    await failText("wiki_search", { query: "Endfield", limit: 0 }),
-    /Validation|greater|必须/,
-  );
+  assert.match(await failText("wiki_search", { query: "Endfield", limit: 0 }), /Validation|greater|必须/);
   assert.equal(
-    await failText("wiki_page", {
-      title: "Endfield",
-      action: "sections",
-      section: 1,
-    }),
+    await failText("wiki_page", { title: "Endfield", action: "sections", section: 1 }),
     "section 仅用于 read；direction 和 limit 仅用于 links。",
   );
-  console.log(
-    "ef_wiki_search/ef_wiki_page: argument validation answers offline",
-  );
+  console.log("ef_wiki_search/ef_wiki_page: argument validation answers offline");
+
+  // --- ef_artwork (default EF_ARTWORK_MODE=off under EF_STRUCTURED=1) ------
+
+  const artOffList = (await client.callTool({
+    name: "ef_artwork",
+    arguments: { action: "list" },
+  })) as CallResult;
+  checks++;
+  assert.equal(!!artOffList.isError, false, "ef_artwork off list should not error");
+  assert.equal(artOffList.structuredContent, undefined, "ef_artwork must omit structuredContent");
+  assert.match(artOffList.content[0]?.text ?? "", /EF_ARTWORK_MODE=off/);
+
+  // --- ef_artwork enabled fixture check (g1 import + sync list & get) ------
+
+  const artHome = join(work, "artwork-home");
+  const g1Dir = join(pkgDir, "tests", "fixtures", "artwork", "g1");
+  const artImport = Bun.spawn([entry, "artwork", "import", g1Dir], {
+    cwd: pkgDir,
+    env: { ...cleanEnv(), ...baseEnv, EF_STORY_HOME: home, EF_ARTWORK_HOME: artHome },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [artOut, artErr] = await Promise.all([
+    new Response(artImport.stdout).text(),
+    new Response(artImport.stderr).text(),
+  ]);
+  assert.equal(await artImport.exited, 0, `artwork import failed: ${artErr || artOut}`);
+
+  const artClient = new Client({ name: "endfield-mcp-smoke-artwork", version: "1" });
+  try {
+    await artClient.connect(
+      new StdioClientTransport({
+        command: entry,
+        env: { ...cleanEnv(), ...baseEnv, EF_STORY_HOME: home, EF_ARTWORK_HOME: artHome, EF_ARTWORK_MODE: "sync" },
+      }),
+    );
+    const listed = (await artClient.callTool({
+      name: "ef_artwork",
+      arguments: { action: "list", group: "character" },
+    })) as CallResult;
+    checks++;
+    assert.equal(!!listed.isError, false, "ef_artwork enabled list failed");
+    assert.equal(listed.structuredContent, undefined, "ef_artwork list must omit structuredContent");
+    assert.match(listed.content[0]?.text ?? "", /art:character:portrait:chr_0000_fixture/);
+
+    const got = (await artClient.callTool({
+      name: "ef_artwork",
+      arguments: { action: "get", artwork_id: "art:character:portrait:chr_0000_fixture", variant: "large" },
+    })) as CallResult;
+    checks++;
+    assert.equal(!!got.isError, false, "ef_artwork enabled get failed");
+    assert.equal(got.structuredContent, undefined, "ef_artwork get must omit structuredContent");
+    assert.equal(got.content.length, 2, "ef_artwork get must return [text, image]");
+    assert.equal(got.content[0]?.type, "text");
+    assert.equal(got.content[1]?.type, "image");
+    assert.equal(got.content[1]?.mimeType, "image/webp");
+    const webp = Buffer.from(got.content[1]?.data ?? "", "base64");
+    assert.equal(webp.subarray(0, 4).toString("ascii"), "RIFF", "invalid WebP RIFF header");
+    assert.equal(webp.subarray(8, 12).toString("ascii"), "WEBP", "invalid WebP WEBP header");
+    console.log("ef_artwork: off-mode guidance + g1 sync list/get WebP verified");
+  } finally {
+    await artClient.close();
+  }
 
   console.log(`fixture OK, ${checks} shaped answers through ${entry}`);
 } finally {

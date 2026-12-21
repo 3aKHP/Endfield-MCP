@@ -2,8 +2,10 @@
 import {
   ARTWORK_COVERAGE_MAX_BYTES,
   ARTWORK_GROUP_PATTERN,
+  ARTWORK_INDEX_GROUP_ID_PATTERN,
   ARTWORK_INDEX_GZIP_MAX_BYTES,
   ARTWORK_INDEX_MAX_BYTES,
+  ARTWORK_PART_ASSET_PATTERN,
   ARTWORK_PART_MAX_BYTES,
   ARTWORK_PART_MAX_MEMBERS,
   ARTWORK_PUBLISH_KINDS,
@@ -16,6 +18,7 @@ import {
   artworkTag,
   deriveBuildFingerprint,
   parseArtworkTag,
+  partBucketKey,
   type ArtworkEligibilityMeta,
   type ArtworkEncoderMeta,
   type ArtworkManifest,
@@ -37,9 +40,6 @@ import {
   parseHexMap,
 } from "./parseHelpers.js";
 
-const PART_ASSET_RE =
-  /^artwork-part-([a-z][a-z0-9_]{0,31})-(preview|large|original)-([a-f0-9]{16,64})\.zip$/;
-
 function parseReadingPairing(
   raw: unknown,
   inputIndexes: Record<string, string>,
@@ -58,8 +58,10 @@ function parseReadingPairing(
   const seen = new Set<string>();
   const matchedIndexGroups: string[] = [];
   for (const g of rawGroups) {
-    if (typeof g !== "string" || g.length === 0 || seen.has(g)) {
-      throw new ArtworkContractError("manifest.readingPairing.matchedIndexGroups 包含非法或重复分组");
+    if (typeof g !== "string" || !ARTWORK_INDEX_GROUP_ID_PATTERN.test(g) || seen.has(g)) {
+      throw new ArtworkContractError(
+        "manifest.readingPairing.matchedIndexGroups 包含非法或重复的 8 位十六进制分组 ID",
+      );
     }
     seen.add(g);
     matchedIndexGroups.push(g);
@@ -173,7 +175,7 @@ function parsePartRecord(
   if (!(ARTWORK_VARIANTS as readonly string[]).includes(variant)) {
     throw new ArtworkContractError(`${label}.variant 非法：${variant}`);
   }
-  const assetMatch = PART_ASSET_RE.exec(asset);
+  const assetMatch = ARTWORK_PART_ASSET_PATTERN.exec(asset);
   if (!assetMatch) {
     throw new ArtworkContractError(`${label}.asset 文件名不符合分片命名规范：${asset}`);
   }
@@ -282,18 +284,19 @@ export function parseArtworkManifest(input: unknown): ArtworkManifest {
     throw new ArtworkContractError("manifest.parts 必须是非空数组");
   }
   const parts: ArtworkPartRecord[] = [];
-  const partShaSet = new Set<string>();
+  const partBucketSet = new Set<string>();
   const tagAssetSet = new Set<string>();
   for (let i = 0; i < rawParts.length; i++) {
     const part = parsePartRecord(rawParts[i], i, groupSet);
-    if (partShaSet.has(part.sha256)) {
-      throw new ArtworkContractError(`manifest.parts 存在重复分片摘要：${part.sha256}`);
+    const bucketKey = partBucketKey(part.group, part.variant, part.sha256);
+    if (partBucketSet.has(bucketKey)) {
+      throw new ArtworkContractError(`manifest.parts 存在重复分片桶：${bucketKey}`);
     }
     const tagAssetKey = `${part.releaseTag}/${part.asset}`;
     if (tagAssetSet.has(tagAssetKey)) {
       throw new ArtworkContractError(`同一发布内存在重复分片资产名：${tagAssetKey}`);
     }
-    partShaSet.add(part.sha256);
+    partBucketSet.add(bucketKey);
     tagAssetSet.add(tagAssetKey);
     parts.push(part);
   }
@@ -322,4 +325,3 @@ export function parseArtworkManifest(input: unknown): ArtworkManifest {
     parts,
   };
 }
-

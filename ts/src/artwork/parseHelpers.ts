@@ -5,6 +5,28 @@ export const HEX64 = /^[a-f0-9]{64}$/;
 export const COMMIT40 = /^[a-f0-9]{40}$/;
 export const MD5_HEX = /^[A-Fa-f0-9]{32}$/;
 
+const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+export function assertSafeObjectKey(key: string, label: string): void {
+  if (FORBIDDEN_KEYS.has(key)) {
+    throw new ArtworkContractError(`${label} 包含非法保留键 ${key}`);
+  }
+}
+
+export function assertAllowedKeys(
+  obj: Record<string, unknown>,
+  allowed: readonly string[],
+  label: string,
+): void {
+  const allowedSet = new Set(allowed);
+  for (const key of Object.keys(obj)) {
+    assertSafeObjectKey(key, label);
+    if (!allowedSet.has(key)) {
+      throw new ArtworkContractError(`${label} 包含未声明的多余字段 ${key}`);
+    }
+  }
+}
+
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -69,8 +91,9 @@ export function parseHexMap(
   if (requireNonEmpty && entries.length === 0) {
     throw new ArtworkContractError(`${label} 不能为空`);
   }
-  const out: Record<string, string> = {};
+  const out: Record<string, string> = Object.create(null) as Record<string, string>;
   for (const [k, v] of entries) {
+    assertSafeObjectKey(k, label);
     if (typeof v !== "string" || !HEX64.test(v)) {
       throw new ArtworkContractError(`${label}.${k} 必须是 64 位小写 SHA-256 摘要`);
     }
@@ -78,4 +101,3 @@ export function parseHexMap(
   }
   return out;
 }
-

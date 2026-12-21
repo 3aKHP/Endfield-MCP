@@ -4,7 +4,7 @@
  *
  * Creates the McpServer instances, binds the wiki client to the loaded
  * config, binds one text snapshot generation for the life of the process,
- * registers the eight tools, then dispatches to the transport selected by
+ * registers the nine tools, then dispatches to the transport selected by
  * EF_TRANSPORT:
  *
  *   stdio (default) — for local Claude Desktop / Claude Code / Chatbox
@@ -32,6 +32,7 @@ import {
   startReading,
   type ReadingRuntime,
 } from "./reading/runtime.js";
+import { assertDistinctStorePaths } from "./store/storeKind.js";
 import { TOOL_NAMES, registerTools } from "./tools/index.js";
 import type { HealthReport } from "./transports/http.js";
 import { runHttp } from "./transports/http.js";
@@ -121,6 +122,16 @@ async function main(): Promise<void> {
     );
   }
 
+  // Fail fast if story and artwork stores overlap or nest before either runtime
+  // can stage, auto-install, or write `.store-kind` into either directory.
+  if (
+    !cfg.story.explicitDatabase &&
+    cfg.artwork.mode !== "off" &&
+    !cfg.artwork.configError
+  ) {
+    await assertDistinctStorePaths(cfg.story.home, cfg.artwork.home);
+  }
+
   // One process reads one generation, chosen here and kept until it exits.
   // A first install that has not finished within the budget goes on in the
   // background: clients must never see a blocked initialization.
@@ -130,7 +141,7 @@ async function main(): Promise<void> {
   const access = openAccess(runtime);
   const artwork = await ArtworkAccess.open({
     config: cfg.artwork,
-    storyHome: cfg.story.home,
+    storyHome: cfg.story.explicitDatabase ? undefined : cfg.story.home,
     reading: access,
     transport: cfg.transport,
   });

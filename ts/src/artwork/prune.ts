@@ -1,27 +1,38 @@
 /**
  * Three-step safe garbage collection (`prune`) for the artwork asset store:
- *   1. Quarantine unprotected generations and CAS objects into `quarantine/`
- *   2. Re-scan live leases; if a new lease targets any quarantined generation
- *      or any lease is unreadable, restore everything and abort before deleting
+ *   1. Quarantine unprotected valid generations and CAS objects into `quarantine/`
+ *   2. Re-scan live leases and live transaction intents; if anything unreadable
+ *      or conflicting appears, restore everything (reporting any failed restores)
+ *      and abort before permanent deletion
  *   3. Delete quarantined items via `withFsRetry`; any Windows lock failure
  *      remains in `quarantine/` for a future prune pass.
  */
 
 import { randomUUID } from "node:crypto";
-import { mkdir, readdir, rename, rm, stat } from "node:fs/promises";
+import { lstat, mkdir, readdir, rename, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { withFsRetry } from "../reading/fsRetry.js";
-import { scanLiveArtworkLeases } from "./leases.js";
+import { withFsRetry } from "../store/fsRetry.js";
+import {
+  StoreKindMismatchError, assertDistinctStorePaths, assertNotSymlink, assertStoreKind,
+} from "../store/storeKind.js";
+import { scanLiveArtworkLeases, scanLiveArtworkTxIntents } from "./leases.js";
 import { withArtworkLock } from "./lock.js";
 import {
-  collectSyncedObjects,
-  loadInstalledGeneration,
-  readArtworkState,
-  resolvePinnedDirNames,
-  scanPhysicalObjects,
+  collectSyncedObjects, isValidGenerationDirName,
+  loadInstalledGeneration, readArtworkState, resolvePinnedDirNames, scanPhysicalObjects,
   type ArtworkStoreState,
 } from "./store.js";
-import { assertStoreKind } from "./storeKind.js";
+
+const QUARANTINE_ENTRY_RE = /^(?:gen|obj)-[a-f0-9]{8}-/;
+const PROTECTED_SUBDIRS = ["generations", "objects", "leases", "quarantine", "tmp"] as const;
+
+export interface PruneArtworkOptions {
+  dryRun?: boolean;
+  /** Process-level `EF_ARTWORK_PIN` tag to protect in addition to `state.pin`. */
+  envPin?: string | null;
+  /** Optional `EF_STORY_HOME` path checked for strict distinctness before touching disk. */
+  storyHome?: string;
+}
 
 export interface PruneArtworkResult {
   aborted: boolean;
@@ -34,254 +45,237 @@ export interface PruneArtworkResult {
 }
 
 interface QuarantinedItem {
-  kind: "gen" | "obj";
-  label: string;
-  src: string;
-  dst: string;
-  bytes: number;
+  kind: "gen" | "obj"; label: string; src: string; dst: string; bytes: number;
 }
 
 function abortResult(dryRun: boolean, reason: string, quarantinedRemaining = 0): PruneArtworkResult {
-  return {
-    aborted: true,
-    abortReason: reason,
-    removedGenerations: [],
-    removedObjects: 0,
-    quarantinedRemaining,
-    reclaimedBytes: 0,
-    dryRun,
-  };
+  return { aborted: true, abortReason: reason, removedGenerations: [], removedObjects: 0, quarantinedRemaining, reclaimedBytes: 0, dryRun };
 }
 
 async function pathSizeBytes(target: string): Promise<number> {
-  let info: Awaited<ReturnType<typeof stat>>;
-  try {
-    info = await stat(target);
-  } catch {
-    return 0;
-  }
+  let info: Awaited<ReturnType<typeof lstat>>;
+  try { info = await lstat(target); } catch { return 0; }
+  if (info.isSymbolicLink()) return 0;
   if (info.isFile()) return info.size;
   if (!info.isDirectory()) return 0;
   let total = 0;
-  let children: string[];
-  try {
-    children = await readdir(target);
-  } catch {
-    return 0;
-  }
-  for (const child of children) {
-    total += await pathSizeBytes(join(target, child));
-  }
+  const children = await readdir(target).catch(() => [] as string[]);
+  for (const child of children) total += await pathSizeBytes(join(target, child));
   return total;
 }
 
 async function dirEntryCount(dir: string): Promise<number> {
-  try {
-    return (await readdir(dir)).length;
-  } catch {
-    return 0;
-  }
+  return (await readdir(dir).catch(() => [] as string[])).length;
 }
 
-async function exists(path: string): Promise<boolean> {
-  try {
-    await stat(path);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-async function restoreQuarantined(items: QuarantinedItem[]): Promise<void> {
+async function restoreQuarantined(items: QuarantinedItem[]): Promise<{ failed: string[] }> {
+  const failed: string[] = [];
   for (let i = items.length - 1; i >= 0; i--) {
-    const item = items[i];
-    await mkdir(dirname(item.src), { recursive: true }).catch(() => undefined);
-    await withFsRetry(() => rename(item.dst, item.src)).catch(() => undefined);
+    const item = items[i]!;
+    try {
+      await mkdir(dirname(item.src), { recursive: true });
+      await withFsRetry(() => rename(item.dst, item.src));
+    } catch (err) {
+      failed.push(`${item.label}（${err instanceof Error ? err.message : String(err)}）`);
+    }
   }
+  return { failed };
+}
+
+async function readInstalledGenDirNames(genRoot: string): Promise<string[]> {
+  let info: Awaited<ReturnType<typeof lstat>>;
+  try { info = await lstat(genRoot); }
+  catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return [];
+    throw err;
+  }
+  if (info.isSymbolicLink()) throw new StoreKindMismatchError("存储路径包含非法符号链接（generations），已拒绝访问或删除");
+  if (!info.isDirectory()) throw new Error("generations 不是目录");
+  const names = (await readdir(genRoot)).filter((d) => !d.startsWith("."));
+  for (const name of names) await assertNotSymlink(join(genRoot, name), `generations/${name}`);
+  return names;
+}
+
+async function runPruneBody(home: string, dryRun: boolean, envPin: string | null): Promise<PruneArtworkResult> {
+  const quarantineRoot = join(home, "quarantine");
+  for (const sub of PROTECTED_SUBDIRS) await assertNotSymlink(join(home, sub), sub);
+
+  let state: ArtworkStoreState | null;
+  try { state = await readArtworkState(home); }
+  catch (err) {
+    return abortResult(dryRun, `状态文件 state.json 损坏或不可读，已安全中止清理：${err instanceof Error ? err.message : String(err)}`, await dirEntryCount(quarantineRoot));
+  }
+
+  const genRoot = join(home, "generations");
+  const allGenEntries = await readInstalledGenDirNames(genRoot);
+  const physical = await scanPhysicalObjects(home);
+  if (state === null && (allGenEntries.length > 0 || physical.size > 0)) {
+    return abortResult(dryRun, "状态文件 state.json 缺失，但存储目录中仍存在代际或对象文件，无法确认受保护集合，已安全中止清理", await dirEntryCount(quarantineRoot));
+  }
+
+  const leaseScan = await scanLiveArtworkLeases(home, { pruneStale: !dryRun });
+  if (leaseScan.unreadable.length > 0) {
+    return abortResult(dryRun, `发现 ${leaseScan.unreadable.length} 个损坏或不可读的读租约文件，已安全中止清理`, await dirEntryCount(quarantineRoot));
+  }
+  const txScan = await scanLiveArtworkTxIntents(home);
+  if (txScan.unreadable.length > 0) {
+    return abortResult(dryRun, `发现 ${txScan.unreadable.length} 个损坏或不可读的进行中事务清单（tx-intent.json），已安全中止清理`, await dirEntryCount(quarantineRoot));
+  }
+
+  const protectedDirs = new Set<string>();
+  if (state?.current) protectedDirs.add(state.current);
+  if (state?.previous) protectedDirs.add(state.previous);
+  for (const pinned of await resolvePinnedDirNames(home, state?.pin ?? null)) protectedDirs.add(pinned);
+  for (const pinned of await resolvePinnedDirNames(home, envPin)) protectedDirs.add(pinned);
+  for (const lease of leaseScan.active) protectedDirs.add(lease.generationDir);
+
+  const protectedObjects = new Set<string>(txScan.protectedObjects);
+  for (const dirName of protectedDirs) {
+    const genPath = join(genRoot, dirName);
+    let genInfo: Awaited<ReturnType<typeof lstat>>;
+    try { genInfo = await lstat(genPath); }
+    catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === "ENOENT") continue;
+      return abortResult(dryRun, `无法读取受保护代际 ${dirName}：${err instanceof Error ? err.message : String(err)}，已安全中止清理`, await dirEntryCount(quarantineRoot));
+    }
+    if (genInfo.isSymbolicLink()) throw new StoreKindMismatchError(`存储路径包含非法符号链接（generations/${dirName}），已拒绝访问或删除`);
+    const gen = await loadInstalledGeneration(home, dirName);
+    if (!gen) {
+      return abortResult(dryRun, `受保护代际 ${dirName} 不完整或校验失败，无法确定其依赖对象集合，已安全中止清理`, await dirEntryCount(quarantineRoot));
+    }
+    const syncedObjs = collectSyncedObjects(gen);
+    if (syncedObjs.size === 0) {
+      return abortResult(dryRun, `受保护代际 ${dirName} 未声明任何有效对象，已安全中止清理`, await dirEntryCount(quarantineRoot));
+    }
+    for (const key of syncedObjs.keys()) protectedObjects.add(key);
+  }
+
+  // Strictly only touch validated artwork generation directory names; skip unknown non-store entries.
+  const unprotectedGens = allGenEntries.filter((d) => isValidGenerationDirName(d) && !protectedDirs.has(d)).sort();
+  const unprotectedObjs: Array<{ key: string; bytes: number }> = [];
+  for (const [key, bytes] of physical) {
+    if (!protectedObjects.has(key)) unprotectedObjs.push({ key, bytes });
+  }
+  unprotectedObjs.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+
+  if (dryRun) {
+    let reclaimable = 0;
+    for (const name of unprotectedGens) reclaimable += await pathSizeBytes(join(genRoot, name));
+    for (const obj of unprotectedObjs) reclaimable += obj.bytes;
+    return {
+      aborted: false, removedGenerations: unprotectedGens, removedObjects: unprotectedObjs.length,
+      quarantinedRemaining: await dirEntryCount(quarantineRoot), reclaimedBytes: reclaimable, dryRun: true,
+    };
+  }
+
+  await mkdir(quarantineRoot, { recursive: true });
+  const preexisting = new Set((await readdir(quarantineRoot)).filter((name) => QUARANTINE_ENTRY_RE.test(name)));
+
+  // Step 1: Move unprotected valid generations and CAS objects into quarantine/.
+  const runId = randomUUID().slice(0, 8);
+  const quarantined: QuarantinedItem[] = [];
+  const quarantinedGenSet = new Set<string>();
+  const quarantinedObjSet = new Set<string>();
+
+  for (const name of unprotectedGens) {
+    const src = join(genRoot, name);
+    const dst = join(quarantineRoot, `gen-${runId}-${name}`);
+    const bytes = await pathSizeBytes(src);
+    try {
+      await withFsRetry(() => rename(src, dst));
+      quarantined.push({ kind: "gen", label: name, src, dst, bytes });
+      quarantinedGenSet.add(name);
+    } catch { /* Leave in place if locked; next prune will retry. */ }
+  }
+  for (const obj of unprotectedObjs) {
+    const [shard, file] = obj.key.split("/");
+    if (!shard || !file) continue;
+    const src = join(home, "objects", shard, file);
+    const dst = join(quarantineRoot, `obj-${runId}-${shard}-${file}`);
+    try {
+      await withFsRetry(() => rename(src, dst));
+      quarantined.push({ kind: "obj", label: obj.key, src, dst, bytes: obj.bytes });
+      quarantinedObjSet.add(obj.key);
+    } catch { /* Leave in place if locked; next prune will retry. */ }
+  }
+
+  // Step 2: Re-check live leases and live tx intents before permanent deletion.
+  const recheckLeases = await scanLiveArtworkLeases(home, { pruneStale: true });
+  const recheckTx = await scanLiveArtworkTxIntents(home);
+  const newLeaseConflicts = recheckLeases.active.some(
+    (lease) => quarantinedGenSet.has(lease.generationDir) || !protectedDirs.has(lease.generationDir),
+  );
+  const newTxConflicts = [...recheckTx.protectedObjects].some((k) => quarantinedObjSet.has(k));
+
+  if (recheckLeases.unreadable.length > 0 || recheckTx.unreadable.length > 0 || newLeaseConflicts || newTxConflicts) {
+    const restored = await restoreQuarantined(quarantined);
+    let reason =
+      recheckLeases.unreadable.length > 0
+        ? `隔离复核期间出现 ${recheckLeases.unreadable.length} 个不可读租约文件，已回滚隔离并中止删除`
+        : recheckTx.unreadable.length > 0
+          ? `隔离复核期间出现 ${recheckTx.unreadable.length} 个不可读事务清单，已回滚隔离并中止删除`
+          : newLeaseConflicts
+            ? "隔离复核期间出现新的活跃读租约引用已隔离代际，已回滚隔离并中止删除"
+            : "隔离复核期间出现新的进行中事务引用已隔离对象，已回滚隔离并中止删除";
+    if (restored.failed.length > 0) {
+      reason += `；但回滚恢复时有 ${restored.failed.length} 项失败（${restored.failed.slice(0, 5).join("、")}），这些文件仍保留在 quarantine/ 中`;
+    }
+    return abortResult(false, reason, await dirEntryCount(quarantineRoot));
+  }
+
+  // Step 3: Permanently delete quarantined items (and retry valid leftover quarantine entries).
+  const removedGenerations: string[] = [];
+  let removedObjects = 0;
+  let reclaimedBytes = 0;
+
+  for (const item of quarantined) {
+    try {
+      await withFsRetry(() => rm(item.dst, { recursive: true, force: true }));
+      if (item.kind === "gen") removedGenerations.push(item.label);
+      else removedObjects++;
+      reclaimedBytes += item.bytes;
+    } catch { /* Windows transient lock: stays in quarantine/ for next prune. */ }
+  }
+  for (const leftover of preexisting) {
+    const target = join(quarantineRoot, leftover);
+    let info: Awaited<ReturnType<typeof lstat>>;
+    try { info = await lstat(target); } catch { continue; }
+    if (info.isSymbolicLink()) continue;
+    const bytes = await pathSizeBytes(target);
+    try {
+      await withFsRetry(() => rm(target, { recursive: true, force: true }));
+      reclaimedBytes += bytes;
+    } catch { /* Still locked; keep in quarantine/ for next prune. */ }
+  }
+
+  return {
+    aborted: false, removedGenerations, removedObjects,
+    quarantinedRemaining: await dirEntryCount(quarantineRoot), reclaimedBytes, dryRun: false,
+  };
 }
 
 /**
- * Safely reclaim unreferenced generations and CAS objects under `<home>/.lock`.
- * Aborts immediately without deleting anything if `state.json` is corrupt or
- * any lease file is unreadable/malformed.
+ * Safely reclaim unreferenced generations and CAS objects.
+ * Requires an established `.store-kind === "artwork"` (returns clean no-op if
+ * `home` does not exist), performs zero filesystem mutations when `dryRun: true`,
+ * and aborts fail-closed if protection metadata is missing or unreadable.
  */
-export async function pruneArtworkStore(
-  home: string,
-  options: { dryRun?: boolean } = {},
-): Promise<PruneArtworkResult> {
+export async function pruneArtworkStore(home: string, options: PruneArtworkOptions = {}): Promise<PruneArtworkResult> {
   const dryRun = Boolean(options.dryRun);
-  await assertStoreKind(home, "artwork", { create: false });
-
-  return withArtworkLock(home, async () => {
-    const quarantineRoot = join(home, "quarantine");
-
-    let state: ArtworkStoreState | null;
-    try {
-      state = await readArtworkState(home);
-    } catch (err) {
-      return abortResult(
-        dryRun,
-        `状态文件 state.json 损坏或不可读，已安全中止清理：${err instanceof Error ? err.message : String(err)}`,
-        await dirEntryCount(quarantineRoot),
-      );
+  if (options.storyHome) await assertDistinctStorePaths(options.storyHome, home);
+  try {
+    const info = await lstat(home);
+    if (info.isSymbolicLink()) throw new StoreKindMismatchError("图片资产根目录不能是符号链接，已拒绝清理");
+  } catch (err) {
+    if (err instanceof StoreKindMismatchError) throw err;
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
+      return { aborted: false, removedGenerations: [], removedObjects: 0, quarantinedRemaining: 0, reclaimedBytes: 0, dryRun };
     }
+    throw err;
+  }
 
-    const leaseScan = await scanLiveArtworkLeases(home);
-    if (leaseScan.unreadable.length > 0) {
-      return abortResult(
-        dryRun,
-        `发现 ${leaseScan.unreadable.length} 个损坏或不可读的读租约文件，已安全中止清理`,
-        await dirEntryCount(quarantineRoot),
-      );
-    }
-
-    const protectedDirs = new Set<string>();
-    if (state?.current) protectedDirs.add(state.current);
-    if (state?.previous) protectedDirs.add(state.previous);
-    for (const pinned of await resolvePinnedDirNames(home, state?.pin ?? null)) {
-      protectedDirs.add(pinned);
-    }
-    for (const lease of leaseScan.active) {
-      protectedDirs.add(lease.generationDir);
-    }
-
-    const protectedObjects = new Set<string>();
-    for (const dirName of protectedDirs) {
-      const genPath = join(home, "generations", dirName);
-      if (!(await exists(genPath))) continue;
-      const gen = await loadInstalledGeneration(home, dirName);
-      if (!gen) {
-        return abortResult(
-          dryRun,
-          `受保护代际 ${dirName} 不完整或校验失败，无法确定其依赖对象集合，已安全中止清理`,
-          await dirEntryCount(quarantineRoot),
-        );
-      }
-      for (const key of collectSyncedObjects(gen).keys()) {
-        protectedObjects.add(key);
-      }
-    }
-
-    const genRoot = join(home, "generations");
-    let installedDirs: string[] = [];
-    try {
-      installedDirs = (await readdir(genRoot)).filter((d) => !d.startsWith("."));
-    } catch {
-      installedDirs = [];
-    }
-    const unprotectedGens = installedDirs.filter((d) => !protectedDirs.has(d)).sort();
-
-    const physical = await scanPhysicalObjects(home);
-    const unprotectedObjs: Array<{ key: string; bytes: number }> = [];
-    for (const [key, bytes] of physical) {
-      if (!protectedObjects.has(key)) {
-        unprotectedObjs.push({ key, bytes });
-      }
-    }
-    unprotectedObjs.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
-
-    if (dryRun) {
-      let reclaimable = 0;
-      for (const name of unprotectedGens) {
-        reclaimable += await pathSizeBytes(join(genRoot, name));
-      }
-      for (const obj of unprotectedObjs) {
-        reclaimable += obj.bytes;
-      }
-      return {
-        aborted: false,
-        removedGenerations: unprotectedGens,
-        removedObjects: unprotectedObjs.length,
-        quarantinedRemaining: await dirEntryCount(quarantineRoot),
-        reclaimedBytes: reclaimable,
-        dryRun: true,
-      };
-    }
-
-    // Record pre-existing quarantine entries so we can retry removing them in step 3.
-    await mkdir(quarantineRoot, { recursive: true });
-    const preexisting = new Set(await readdir(quarantineRoot).catch(() => [] as string[]));
-
-    // Step 1: Move unprotected generations and objects into quarantine/.
-    const runId = randomUUID().slice(0, 8);
-    const quarantined: QuarantinedItem[] = [];
-    const quarantinedGenSet = new Set<string>();
-
-    for (const name of unprotectedGens) {
-      const src = join(genRoot, name);
-      const dst = join(quarantineRoot, `gen-${runId}-${name}`);
-      const bytes = await pathSizeBytes(src);
-      try {
-        await withFsRetry(() => rename(src, dst));
-        quarantined.push({ kind: "gen", label: name, src, dst, bytes });
-        quarantinedGenSet.add(name);
-      } catch {
-        // Leave in place if locked; next prune will retry.
-      }
-    }
-
-    for (const obj of unprotectedObjs) {
-      const [shard, file] = obj.key.split("/");
-      if (!shard || !file) continue;
-      const src = join(home, "objects", shard, file);
-      const dst = join(quarantineRoot, `obj-${runId}-${shard}-${file}`);
-      try {
-        await withFsRetry(() => rename(src, dst));
-        quarantined.push({ kind: "obj", label: obj.key, src, dst, bytes: obj.bytes });
-      } catch {
-        // Leave in place if locked; next prune will retry.
-      }
-    }
-
-    // Step 2: Re-check live leases before permanent deletion.
-    const recheck = await scanLiveArtworkLeases(home);
-    const newLeaseConflicts = recheck.active.some(
-      (lease) =>
-        quarantinedGenSet.has(lease.generationDir) || !protectedDirs.has(lease.generationDir),
-    );
-    if (recheck.unreadable.length > 0 || newLeaseConflicts) {
-      await restoreQuarantined(quarantined);
-      const reason =
-        recheck.unreadable.length > 0
-          ? `隔离复核期间出现 ${recheck.unreadable.length} 个不可读租约文件，已回滚隔离并中止删除`
-          : "隔离复核期间出现新的活跃读租约引用已隔离代际，已回滚隔离并中止删除";
-      return abortResult(false, reason, await dirEntryCount(quarantineRoot));
-    }
-
-    // Step 3: Permanently delete quarantined items (and retry leftover entries).
-    const removedGenerations: string[] = [];
-    let removedObjects = 0;
-    let reclaimedBytes = 0;
-
-    for (const item of quarantined) {
-      try {
-        await withFsRetry(() => rm(item.dst, { recursive: true, force: true }));
-        if (item.kind === "gen") removedGenerations.push(item.label);
-        else removedObjects++;
-        reclaimedBytes += item.bytes;
-      } catch {
-        // Windows transient lock: stays in quarantine/ for next prune.
-      }
-    }
-
-    for (const leftover of preexisting) {
-      const target = join(quarantineRoot, leftover);
-      const bytes = await pathSizeBytes(target);
-      try {
-        await withFsRetry(() => rm(target, { recursive: true, force: true }));
-        reclaimedBytes += bytes;
-      } catch {
-        // Still locked; keep in quarantine/ for next prune.
-      }
-    }
-
-    return {
-      aborted: false,
-      removedGenerations,
-      removedObjects,
-      quarantinedRemaining: await dirEntryCount(quarantineRoot),
-      reclaimedBytes,
-      dryRun: false,
-    };
-  });
+  await assertStoreKind(home, "artwork", { create: false, requireExisting: true });
+  return dryRun
+    ? runPruneBody(home, true, options.envPin ?? null)
+    : withArtworkLock(home, () => runPruneBody(home, false, options.envPin ?? null));
 }

@@ -128,7 +128,7 @@
 | --- | --- | --- |
 | `ef_character` | `section="basic"` 返回 JSON 文本（`ts/src/tools/storyTools.ts`） | **在既有 JSON 对象中追加可选字段** `artwork: { pairingStatus, count, queryHint, ids? }`，严禁在 JSON 字符串末尾拼接纯文本破坏解析 |
 | `ef_story` | 单场景 SNS 行含 `at`（场景 ID 取外层 `target`）；任务与附录行含 `scene` + `at` + `mediaRefs` | 在渲染层（分页后）按 `(scene, at, refIndex, rawRef)` 反查索引；命中则在原 `[图片消息 <ref>]` 后紧跟提示或文末汇总表，未命中保持原占位 |
-| `ef_document` | 必须同时覆盖 **`lore`**（文献）、**`scene`**（场景）、**`text`**（单键多语言）三条入口；14 语正文中的成对标签 `<image ...>...</image>` 均有效 | 仅匹配成对 `<image(?:\s+[^>]*)?>([^<>]+)</image>` 标签（**严禁匹配** `<image=...>` 类内嵌小图标标记），按 `(richContentId, segIndex, textKey, rawTag)` 或已验证来源键反查；在文末追加「关联插图」小节（不改写原正文） |
+| `ef_document` | 必须同时覆盖 **`lore`**（文献）、**`scene`**（场景）、**`text`**（单键多语言）三条入口；14 语正文中的成对标签 `<image ...>...</image>` 均有效 | 仅匹配成对 `<image(?:\s[^>]*)?>([^<>]+)</image>` 标签（**严禁匹配** `<image=...>` 类内嵌小图标标记），按 `(richContentId, segIndex, textKey, rawTag)` 或已验证来源键反查；在文末追加「关联插图」小节（不改写原正文） |
 
 ---
 
@@ -136,7 +136,7 @@
 
 ### 4.1 独立目录布局与类型隔离
 
-默认根目录位于 `EF_ARTWORK_HOME`（未设置时取 `EF_STORY_HOME` 同级 `artwork/`）。
+默认根目录位于 `EF_ARTWORK_HOME`（未设置时取平台应用数据根目录下 `endfield-mcp/artwork/`——容器内为 `/data/endfield/artwork/`——与默认 `endfield-mcp/reading/` 同级，且独立于显式覆盖的 `EF_STORY_HOME`）。
 
 **硬性防混用机制**：在文本快照目录与图片目录根部各自写入 `.store-kind`（内容固定为 `story` 或 `artwork`）。启动、同步、导入、清理前先解析 `realpath`，凡发现两目录相同、互为父子嵌套或 `.store-kind` 不匹配，立即硬失败拒绝任何写入或删除操作，防止两类清理器互相误删。
 
@@ -195,11 +195,12 @@
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
 | `EF_ARTWORK_MODE` | `off` | `off`（图片模块禁用）/ `sync`（仅本地已同步或导入资产）/ `ondemand`（阶段 B 独立验收后开放） |
-| `EF_ARTWORK_HOME` | `<数据根>/artwork` | 图片资产根目录（硬拒与 `EF_STORY_HOME` 同目录或嵌套） |
+| `EF_ARTWORK_HOME` | `<应用数据根>/endfield-mcp/artwork` | 图片资产根目录（容器内为 `/data/endfield/artwork`，与默认 `reading` 同级且独立于显式 `EF_STORY_HOME`；硬拒与 `EF_STORY_HOME` 同目录或嵌套） |
 | `EF_ARTWORK_GROUPS` | `character,sns,reading` | 首次同步默认订阅分组 |
 | `EF_ARTWORK_ORIGINAL` | `0` | 设为 `1` 时允许同步与读取 `original` 无损 PNG 档 |
 | `EF_ARTWORK_CACHE_MB` | `512` | 仅约束阶段 B 可淘汰缓存与孤立对象预算（MiB），不限制显式 `sync` |
 | `EF_ARTWORK_MAX_INLINE_BYTES` | `3670016` | MCP `ImageContent` 单图原始字节硬上限（默认 3.5 MiB） |
+| `EF_ARTWORK_MAX_ORIGINAL_BYTES` | `3500000` | `original` 无损 PNG 内联原始字节上限（实际生效上限取与 `EF_ARTWORK_MAX_INLINE_BYTES` 的较小值） |
 | `EF_ARTWORK_PIN` | （空） | 进程级环境变量锁定（优先级高于 `state.json` 持久 pin） |
 
 ### 5.2 CLI 子命令（`endfield-mcp artwork`）

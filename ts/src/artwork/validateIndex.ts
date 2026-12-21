@@ -6,6 +6,7 @@ import {
   ARTWORK_SCHEMA,
   ArtworkContractError,
   SUPPORTED_ARTWORK_RULES,
+  ZIP_LOCAL_HEADER_FIXED_BYTES,
   compareCodeUnits,
   deriveGeneration,
   memberPathFor,
@@ -24,14 +25,14 @@ import {
   HEX64,
   MD5_HEX,
   asRecord,
+  assertAllowedKeys,
+  assertSafeObjectKey,
   boolField,
   field,
   hex64,
   intRange,
   nonEmptyString,
 } from "./parseHelpers.js";
-
-const LFH_FIXED_BYTES = 30;
 
 function parseReference(raw: unknown, label: string): ArtworkReference {
   const rec = asRecord(raw, label);
@@ -81,7 +82,7 @@ function parseVariantEntry(
   if (member !== expectedMember) {
     throw new ArtworkContractError(`${label}.member 与摘要路径规范不一致`);
   }
-  const minOffset = LFH_FIXED_BYTES + member.length;
+  const minOffset = ZIP_LOCAL_HEADER_FIXED_BYTES + member.length;
   return {
     mime: expectedMime,
     width: intRange(rec, "width", label, 1, 32768),
@@ -143,8 +144,9 @@ export function parseArtworkIndex(input: unknown): ArtworkIndex {
       }
       if (s.names !== undefined) {
         const namesRec = asRecord(s.names, `${label}.subject.names`);
-        const names: Record<string, string> = {};
+        const names: Record<string, string> = Object.create(null) as Record<string, string>;
         for (const [lang, val] of Object.entries(namesRec)) {
+          assertSafeObjectKey(lang, `${label}.subject.names`);
           if (typeof val !== "string" || val.length === 0) {
             throw new ArtworkContractError(`${label}.subject.names.${lang} 必须是非空字符串`);
           }
@@ -239,6 +241,11 @@ export function parseArtworkIndex(input: unknown): ArtworkIndex {
 /** Validate `artwork.coverage.json`. */
 export function parseArtworkCoverage(input: unknown): ArtworkCoverage {
   const rec = asRecord(input, "coverage");
+  assertAllowedKeys(
+    rec,
+    ["schema", "rules", "region", "generation", "selected", "totals", "groups", "diff", "skippedSummary", "sizeStats"],
+    "coverage",
+  );
   if (rec.schema !== ARTWORK_SCHEMA) {
     throw new ArtworkContractError(`不支持的图片覆盖统计协议：${String(rec.schema)}`);
   }
@@ -254,35 +261,47 @@ export function parseArtworkCoverage(input: unknown): ArtworkCoverage {
   const selected = hex64(rec, "selected", "coverage");
 
   const totalsRec = asRecord(field(rec, "totals", "coverage"), "coverage.totals");
+  assertAllowedKeys(totalsRec, ["artworks", "references", "uniqueObjects", "parts", "reusedParts", "newParts"], "coverage.totals");
   const uoRec = asRecord(
     field(totalsRec, "uniqueObjects", "coverage.totals"),
     "coverage.totals.uniqueObjects",
   );
+  assertAllowedKeys(uoRec, ["preview", "large", "original"], "coverage.totals.uniqueObjects");
   const groupsRec = asRecord(field(rec, "groups", "coverage"), "coverage.groups");
+  assertAllowedKeys(groupsRec, ["character", "sns", "reading"], "coverage.groups");
   const charRec = asRecord(
     field(groupsRec, "character", "coverage.groups"),
     "coverage.groups.character",
   );
+  assertAllowedKeys(charRec, ["expectedEligible", "located", "decoded", "artworks", "byKind"], "coverage.groups.character");
   const byKindRec = asRecord(
     field(charRec, "byKind", "coverage.groups.character"),
     "coverage.groups.character.byKind",
   );
+  assertAllowedKeys(byKindRec, ["portrait", "potential"], "coverage.groups.character.byKind");
   const snsRec = asRecord(field(groupsRec, "sns", "coverage.groups"), "coverage.groups.sns");
+  assertAllowedKeys(snsRec, ["expectedRefs", "boundRefs", "unboundTextRefs", "orphanAssetsExcluded", "artworks"], "coverage.groups.sns");
   const readRec = asRecord(
     field(groupsRec, "reading", "coverage.groups"),
     "coverage.groups.reading",
   );
+  assertAllowedKeys(readRec, ["expectedTags", "boundTags", "expandedCandidates", "artworks", "sequences", "sequencesFullyVerified"], "coverage.groups.reading");
   const diffRec = asRecord(field(rec, "diff", "coverage"), "coverage.diff");
+  assertAllowedKeys(diffRec, ["baselineTag", "baselineManifestSha256", "addedIds", "removedIds", "changedObjectIds", "changedBindingIds"], "coverage.diff");
   const skipRec = asRecord(field(rec, "skippedSummary", "coverage"), "coverage.skippedSummary");
+  assertAllowedKeys(skipRec, ["preloadExcluded", "unknownEligibility", "lockedEncryptedReleased", "decodeErrors"], "coverage.skippedSummary");
   const sizeRec = asRecord(field(rec, "sizeStats", "coverage"), "coverage.sizeStats");
+  assertAllowedKeys(sizeRec, ["large", "original"], "coverage.sizeStats");
   const largeSizeRec = asRecord(
     field(sizeRec, "large", "coverage.sizeStats"),
     "coverage.sizeStats.large",
   );
+  assertAllowedKeys(largeSizeRec, ["p50Bytes", "p95Bytes", "p99Bytes", "maxBytes", "over700KB", "over3500KB"], "coverage.sizeStats.large");
   const origSizeRec = asRecord(
     field(sizeRec, "original", "coverage.sizeStats"),
     "coverage.sizeStats.original",
   );
+  assertAllowedKeys(origSizeRec, ["p50Bytes", "maxBytes", "over3500KB"], "coverage.sizeStats.original");
 
   const baselineTag = field(diffRec, "baselineTag", "coverage.diff");
   if (baselineTag !== null && (typeof baselineTag !== "string" || !parseArtworkTag(baselineTag))) {
@@ -295,6 +314,18 @@ export function parseArtworkCoverage(input: unknown): ArtworkCoverage {
   ) {
     throw new ArtworkContractError("coverage.diff.baselineManifestSha256 格式无效");
   }
+
+  const expectedEligible = intRange(charRec, "expectedEligible", "coverage.groups.character", 0);
+  const located = intRange(charRec, "located", "coverage.groups.character", 0, expectedEligible);
+  const decoded = intRange(charRec, "decoded", "coverage.groups.character", 0, located);
+  const sequences = intRange(readRec, "sequences", "coverage.groups.reading", 0);
+  const sequencesFullyVerified = intRange(
+    readRec,
+    "sequencesFullyVerified",
+    "coverage.groups.reading",
+    0,
+    sequences,
+  );
 
   return {
     schema: ARTWORK_SCHEMA,
@@ -316,9 +347,9 @@ export function parseArtworkCoverage(input: unknown): ArtworkCoverage {
     },
     groups: {
       character: {
-        expectedEligible: intRange(charRec, "expectedEligible", "coverage.groups.character", 0),
-        located: intRange(charRec, "located", "coverage.groups.character", 0),
-        decoded: intRange(charRec, "decoded", "coverage.groups.character", 0),
+        expectedEligible,
+        located,
+        decoded,
         artworks: intRange(charRec, "artworks", "coverage.groups.character", 0),
         byKind: {
           portrait: intRange(byKindRec, "portrait", "coverage.groups.character.byKind", 0),
@@ -337,13 +368,8 @@ export function parseArtworkCoverage(input: unknown): ArtworkCoverage {
         boundTags: intRange(readRec, "boundTags", "coverage.groups.reading", 0),
         expandedCandidates: intRange(readRec, "expandedCandidates", "coverage.groups.reading", 0),
         artworks: intRange(readRec, "artworks", "coverage.groups.reading", 0),
-        sequences: intRange(readRec, "sequences", "coverage.groups.reading", 0),
-        sequencesFullyVerified: intRange(
-          readRec,
-          "sequencesFullyVerified",
-          "coverage.groups.reading",
-          0,
-        ),
+        sequences,
+        sequencesFullyVerified,
       },
     },
     diff: {

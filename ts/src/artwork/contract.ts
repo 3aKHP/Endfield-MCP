@@ -6,6 +6,31 @@
  * and re-exports strict parsers and `STORE` ZIP verification primitives.
  */
 import { canonicalJson, compareCodeUnits, sha256Hex } from "./canonical.js";
+import {
+  ARTWORK_GROUP_PATTERN,
+  ARTWORK_INDEX_GROUP_ID_PATTERN,
+  ARTWORK_INITIAL_GROUPS,
+  ARTWORK_MATCHED_INDEX_GROUPS,
+  ARTWORK_PART_ASSET_PATTERN,
+  ARTWORK_VARIANTS,
+  ZIP_LOCAL_HEADER_FIXED_BYTES,
+  partBucketKey,
+  type ArtworkInitialGroup,
+  type ArtworkVariantName,
+} from "./constants.js";
+
+export {
+  ARTWORK_GROUP_PATTERN,
+  ARTWORK_INDEX_GROUP_ID_PATTERN,
+  ARTWORK_INITIAL_GROUPS,
+  ARTWORK_MATCHED_INDEX_GROUPS,
+  ARTWORK_PART_ASSET_PATTERN,
+  ARTWORK_VARIANTS,
+  ZIP_LOCAL_HEADER_FIXED_BYTES,
+  partBucketKey,
+  type ArtworkInitialGroup,
+  type ArtworkVariantName,
+};
 
 export {
   ARTWORK_TAG_PREFIX,
@@ -47,13 +72,6 @@ export const ARTWORK_MANIFEST_MAX_BYTES = 2 * 1024 * 1024;
 export const ARTWORK_COVERAGE_MAX_BYTES = 2 * 1024 * 1024;
 export const ARTWORK_INDEX_GZIP_MAX_BYTES = 16 * 1024 * 1024;
 export const ARTWORK_INDEX_MAX_BYTES = 64 * 1024 * 1024;
-
-export const ARTWORK_GROUP_PATTERN = /^[a-z][a-z0-9_]{0,31}$/;
-export const ARTWORK_INITIAL_GROUPS = ["character", "sns", "reading"] as const;
-export type ArtworkInitialGroup = (typeof ARTWORK_INITIAL_GROUPS)[number];
-
-export const ARTWORK_VARIANTS = ["preview", "large", "original"] as const;
-export type ArtworkVariantName = (typeof ARTWORK_VARIANTS)[number];
 
 export const ARTWORK_PUBLISH_KINDS = [
   "new_version",

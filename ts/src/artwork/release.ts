@@ -10,7 +10,9 @@ import {
   listReleases,
   type ReleaseAsset,
   type ReleaseClientOptions,
+  type RetryOptions,
 } from "../api/readingRelease.js";
+import { ARTWORK_PART_ASSET_PATTERN } from "./constants.js";
 import {
   compareArtworkResVersion,
   compareCodeUnits,
@@ -22,8 +24,6 @@ import {
 export const DEFAULT_ARTWORK_REPO = "3aKHP/endfield-data-pipeline";
 const DEFAULT_RELEASE_URL_BASE = "https://github.com";
 const REPO_ID_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
-const PART_ASSET_RE =
-  /^artwork-part-([a-z][a-z0-9_]{0,31})-(preview|large|original)-([a-f0-9]{16,64})\.zip$/;
 
 export interface ArtworkReleaseCandidate {
   tag: string;
@@ -126,7 +126,7 @@ export function partDownloadUrl(
   if (!parseArtworkTag(part.releaseTag)) {
     throw new Error(`分片引用了非法图片发布标签：${part.releaseTag}`);
   }
-  const assetMatch = PART_ASSET_RE.exec(part.asset);
+  const assetMatch = ARTWORK_PART_ASSET_PATTERN.exec(part.asset);
   if (
     !assetMatch ||
     assetMatch[1] !== part.group ||
@@ -151,7 +151,7 @@ export async function downloadArtworkAsset(
   url: string,
   destPath: string,
   maxBytes: number,
-  options?: { fetcher?: typeof fetch; signal?: AbortSignal },
+  options?: { fetcher?: typeof fetch; signal?: AbortSignal } & RetryOptions,
 ): Promise<number> {
   return downloadAsset(
     { name: "", size: 0, url },
@@ -160,6 +160,9 @@ export async function downloadArtworkAsset(
       maxBytes,
       fetcher: options?.fetcher,
       signal: options?.signal,
+      maxRetries: options?.maxRetries,
+      retryBaseDelayMs: options?.retryBaseDelayMs,
+      maxRetryDelayMs: options?.maxRetryDelayMs,
     },
   );
 }

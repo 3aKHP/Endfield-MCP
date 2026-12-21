@@ -17,6 +17,11 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 
 import pkg from "../package.json" with { type: "json" };
+import { parseArtworkTag, rankArtworkResVersion } from "./artwork/canonical.js";
+import {
+  ARTWORK_GROUP_PATTERN,
+  ARTWORK_INITIAL_GROUPS,
+} from "./artwork/constants.js";
 
 // ---------------------------------------------------------------------------
 // Wiki endpoint constants
@@ -206,14 +211,12 @@ export function loadStoryConfig(
 
 export type ArtworkMode = "off" | "sync" | "ondemand";
 
-export const DEFAULT_ARTWORK_GROUPS: readonly string[] = [
-  "character",
-  "sns",
-  "reading",
-];
+export const DEFAULT_ARTWORK_GROUPS: readonly string[] = ARTWORK_INITIAL_GROUPS;
 export const DEFAULT_ARTWORK_CACHE_MB = 512;
 /** 3.5 MiB raw cap -> ~4.89 MB Base64, safely below 5 MB cloud gateway ceilings. */
 export const DEFAULT_ARTWORK_MAX_INLINE_BYTES = 3_670_016;
+/** 3.5 MB raw cap for lossless PNG originals served inline via MCP. */
+export const DEFAULT_ARTWORK_MAX_ORIGINAL_BYTES = 3_500_000;
 export const ARTWORK_LARGE_WARN_BYTES = 716_800;
 
 export interface ArtworkConfig {
@@ -221,30 +224,29 @@ export interface ArtworkConfig {
   mode: ArtworkMode;
   /** `EF_ARTWORK_HOME`: independent artwork store root. */
   home: string;
+  /** `EF_ARTWORK_PIN`: process-level release tag pin (takes precedence over state.json). */
+  pin: string | null;
   /** `EF_ARTWORK_GROUPS`: default subscribed artwork groups for first sync. */
   groups: string[];
   /** `EF_ARTWORK_ORIGINAL`: allow syncing and serving lossless PNG originals. */
   includeOriginal: boolean;
-  /** `EF_ARTWORK_CACHE_MB`: evictable cache cap in MiB (does not cap explicit sync). */
-  cacheMb: number;
   /** `EF_ARTWORK_MAX_INLINE_BYTES`: hard raw-byte limit for MCP ImageContent. */
   maxInlineBytes: number;
-  /** `EF_ARTWORK_PIN`: process-level release tag pin (takes precedence over state.json). */
-  pin: string | null;
+  /** `EF_ARTWORK_MAX_ORIGINAL_BYTES`: hard raw-byte limit for lossless original ImageContent. */
+  maxOriginalBytes: number;
+  /** `EF_ARTWORK_CACHE_MB` in bytes: evictable cache cap (does not cap explicit sync). */
+  cacheMaxBytes: number;
+  /** Non-null when server startup isolated an invalid `EF_ARTWORK_*` env var. */
+  configError: string | null;
+  /** Evictable cache cap in MiB (convenience view of `cacheMaxBytes`). */
+  cacheMb?: number;
   /** `GITHUB_TOKEN`: optional API rate-limit token for metadata discovery only. */
-  githubToken: string | null;
+  githubToken?: string | null;
 }
 
-const CANONICAL_ARTWORK_PIN_RE = /^artwork-([A-Za-z0-9._-]+)-r([1-9]\d*)$/;
-const ARTWORK_GROUP_TOKEN_RE = /^[a-z][a-z0-9_]{0,31}$/;
-
 function validArtworkPin(pin: string): boolean {
-  const m = CANONICAL_ARTWORK_PIN_RE.exec(pin);
-  if (!m?.[1] || !m[2]) return false;
-  const revision = Number(m[2]);
-  if (!Number.isSafeInteger(revision) || revision < 1) return false;
-  const ranks = m[1].match(/\d+/g);
-  return Boolean(ranks && ranks.every((d) => Number.isSafeInteger(Number(d))));
+  const parsed = parseArtworkTag(pin);
+  return Boolean(parsed && rankArtworkResVersion(parsed.res));
 }
 
 function parseArtworkMode(raw: string | undefined): ArtworkMode {
@@ -254,9 +256,21 @@ function parseArtworkMode(raw: string | undefined): ArtworkMode {
   throw Error(`EF_ARTWORK_MODE 必须是 off、sync 或 ondemand，收到：${raw}`);
 }
 
+function parseBooleanEnv(
+  raw: string | undefined,
+  label: string,
+  fallback: boolean,
+): boolean {
+  if (raw === undefined || raw.trim() === "") return fallback;
+  const value = raw.trim().toLowerCase();
+  if (value === "1" || value === "true") return true;
+  if (value === "0" || value === "false") return false;
+  throw Error(`${label} 必须是 0、1、true 或 false，收到：${raw}`);
+}
+
 function parseArtworkGroups(raw: string | undefined): string[] {
   if (raw === undefined || raw.trim() === "") {
-    return [...DEFAULT_ARTWORK_GROUPS];
+    return [...ARTWORK_INITIAL_GROUPS];
   }
   const items = raw
     .split(",")
@@ -267,7 +281,7 @@ function parseArtworkGroups(raw: string | undefined): string[] {
   }
   const deduped: string[] = [];
   for (const item of items) {
-    if (!ARTWORK_GROUP_TOKEN_RE.test(item)) {
+    if (!ARTWORK_GROUP_PATTERN.test(item)) {
       throw Error(`EF_ARTWORK_GROUPS 包含非法分组名：${item}`);
     }
     if (!deduped.includes(item)) deduped.push(item);
@@ -303,17 +317,22 @@ export function loadArtworkConfig(
       "EF_ARTWORK_PIN 必须是合法的 artwork-<资源版本>-r<修订> 标签",
     );
   }
+  const cacheMb = parsePositiveIntEnv(
+    env["EF_ARTWORK_CACHE_MB"],
+    "EF_ARTWORK_CACHE_MB",
+    DEFAULT_ARTWORK_CACHE_MB,
+    1,
+    1024 * 1024,
+  );
   return {
     mode: parseArtworkMode(env["EF_ARTWORK_MODE"]),
     home: resolve(env["EF_ARTWORK_HOME"]?.trim() || defaultArtworkHome(env)),
+    pin: pin || null,
     groups: parseArtworkGroups(env["EF_ARTWORK_GROUPS"]),
-    includeOriginal: env["EF_ARTWORK_ORIGINAL"]?.trim() === "1",
-    cacheMb: parsePositiveIntEnv(
-      env["EF_ARTWORK_CACHE_MB"],
-      "EF_ARTWORK_CACHE_MB",
-      DEFAULT_ARTWORK_CACHE_MB,
-      1,
-      1024 * 1024,
+    includeOriginal: parseBooleanEnv(
+      env["EF_ARTWORK_ORIGINAL"],
+      "EF_ARTWORK_ORIGINAL",
+      false,
     ),
     maxInlineBytes: parsePositiveIntEnv(
       env["EF_ARTWORK_MAX_INLINE_BYTES"],
@@ -322,9 +341,51 @@ export function loadArtworkConfig(
       1024,
       64 * 1024 * 1024,
     ),
-    pin: pin || null,
+    maxOriginalBytes: parsePositiveIntEnv(
+      env["EF_ARTWORK_MAX_ORIGINAL_BYTES"],
+      "EF_ARTWORK_MAX_ORIGINAL_BYTES",
+      DEFAULT_ARTWORK_MAX_ORIGINAL_BYTES,
+      1024,
+      50 * 1024 * 1024,
+    ),
+    cacheMaxBytes: cacheMb * 1024 * 1024,
+    cacheMb,
     githubToken: env["GITHUB_TOKEN"]?.trim() || null,
+    configError: null,
   };
+}
+
+/**
+ * Fault-isolating artwork config loader for MCP server startup: catches any
+ * invalid `EF_ARTWORK_*` setting (even when `EF_ARTWORK_MODE=off`) so text
+ * tools and `/health` never fail to boot due to optional artwork config typos.
+ */
+export function loadArtworkConfigForServer(
+  env: Record<string, string | undefined> = process.env,
+): ArtworkConfig {
+  try {
+    return loadArtworkConfig(env);
+  } catch (err) {
+    let mode: ArtworkMode = "off";
+    try {
+      mode = parseArtworkMode(env["EF_ARTWORK_MODE"]);
+    } catch {
+      mode = (env["EF_ARTWORK_MODE"]?.trim() ?? "") === "" ? "off" : "sync";
+    }
+    return {
+      mode,
+      home: resolve(env["EF_ARTWORK_HOME"]?.trim() || defaultArtworkHome(env)),
+      pin: null,
+      groups: [...ARTWORK_INITIAL_GROUPS],
+      includeOriginal: false,
+      maxInlineBytes: DEFAULT_ARTWORK_MAX_INLINE_BYTES,
+      maxOriginalBytes: DEFAULT_ARTWORK_MAX_ORIGINAL_BYTES,
+      cacheMaxBytes: DEFAULT_ARTWORK_CACHE_MB * 1024 * 1024,
+      cacheMb: DEFAULT_ARTWORK_CACHE_MB,
+      githubToken: env["GITHUB_TOKEN"]?.trim() || null,
+      configError: err instanceof Error ? err.message : String(err),
+    };
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -371,7 +432,7 @@ export function loadConfig(): Config {
         : parseHttpPortOptional(process.env["PORT"]),
     httpHost: process.env["HOST"] ?? "0.0.0.0",
     story: loadStoryConfig(),
-    artwork: loadArtworkConfig(),
+    artwork: loadArtworkConfigForServer(),
   };
 }
 

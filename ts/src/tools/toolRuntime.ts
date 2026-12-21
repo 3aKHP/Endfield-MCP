@@ -9,6 +9,7 @@
  *   and correct the call.
  */
 
+import { resolveTransport } from "../config.js";
 import { createLogger } from "../utils/log.js";
 import { UnavailableError } from "../reading/access.js";
 import { CursorError } from "../reading/story.js";
@@ -28,9 +29,36 @@ export interface ToolResult {
 export type ToolArgs = Record<string, unknown>;
 
 const perfLog = createLogger("ef.perf");
+const toolLog = createLogger("ef.tool");
 const MIB = 1024 * 1024;
 /** Argument keys whose values are free text and are logged by length only. */
 const PRIVATE_KEYS = new Set(["query", "target", "name", "title", "speaker"]);
+const FS_ERRNO_RE =
+  /^(?:EACCES|EBUSY|EEXIST|EIO|EISDIR|ELOOP|EMFILE|ENAMETOOLONG|ENFILE|ENOENT|ENOSPC|ENOTDIR|ENOTEMPTY|EPERM|EROFS|EXDEV)$/;
+const QUOTED_HOST_PATH_RE =
+  /(['"`])(?:[A-Za-z]:\\[^'"`\r\n]+|\\\\[^\\/\r\n]+\\[^'"`\r\n]+|\/[A-Za-z0-9._-]+(?:\/[^'"`\r\n]+)+)\1/g;
+const WINDOWS_PATH_RE = /\b[A-Za-z]:\\[^\s"'`<>，。；：！？）》】]+/g;
+const UNC_PATH_RE =
+  /\\\\[^\s\\"'`<>，。；：！？）》】]+\\[^\s"'`<>，。；：！？）》】]+/g;
+const UNIX_PATH_RE =
+  /(?<![A-Za-z0-9_:/.])\/[A-Za-z0-9._-]+(?:\/[^\s"'`<>，。；：！？）》】]+)+/g;
+
+/** Strip Unix, Windows, and UNC filesystem paths before surfacing errors over HTTP. */
+export function sanitizeHttpErrorMessage(msg: string): string {
+  return msg
+    .replace(QUOTED_HOST_PATH_RE, "<本地存储>")
+    .replace(UNC_PATH_RE, "<本地存储>")
+    .replace(WINDOWS_PATH_RE, "<本地存储>")
+    .replace(UNIX_PATH_RE, "<本地存储>")
+    .trim();
+}
+
+function isFsOrErrnoError(err: unknown): err is NodeJS.ErrnoException {
+  if (!(err instanceof Error)) return false;
+  const e = err as NodeJS.ErrnoException;
+  if (typeof e.code === "string" && FS_ERRNO_RE.test(e.code)) return true;
+  return typeof e.syscall === "string" || typeof e.path === "string";
+}
 
 export function isPerfLogEnabled(): boolean {
   const raw = process.env.EF_PERF_LOG?.trim().toLowerCase();
@@ -116,7 +144,7 @@ export function withTool<T extends ToolArgs>(
       try {
         return await run(args);
       } catch (err) {
-        return failure(describe(err));
+        return failure(describe(err, toolName));
       }
     }
     const before = process.memoryUsage();
@@ -124,7 +152,7 @@ export function withTool<T extends ToolArgs>(
     try {
       return await run(args);
     } catch (err) {
-      return failure(describe(err));
+      return failure(describe(err, toolName));
     } finally {
       // Process-wide figures: under concurrent requests a delta is not
       // attributable to this call alone.
@@ -145,18 +173,25 @@ export function withTool<T extends ToolArgs>(
   };
 }
 
-function describe(err: unknown): string {
+function describe(err: unknown, toolName: string): string {
+  const isHttp = resolveTransport() === "http";
   if (err instanceof UnavailableError) {
-    return err.retry ? `${err.message}。请先运行：${err.retry}` : err.message;
+    const msg = err.retry ? `${err.message}。请先运行：${err.retry}` : err.message;
+    return isHttp ? sanitizeHttpErrorMessage(msg) : msg;
   }
   if (err instanceof CursorError) {
     return `${err.message}。请从首页重新开始，并把 next 原样作为 cursor 续读。`;
   }
   if (err instanceof Error) {
     if (err.name === "ZodError") return `参数无效：${err.message}`;
-    return err.message;
+    if (isHttp && isFsOrErrnoError(err)) {
+      toolLog("ERROR", `tool=${toolName} storage error: ${err.message}`);
+      return "服务端存储访问失败，请检查服务端日志或联系管理员。";
+    }
+    return isHttp ? sanitizeHttpErrorMessage(err.message) : err.message;
   }
-  return `处理请求时出错：${String(err)}`;
+  const msg = `处理请求时出错：${String(err)}`;
+  return isHttp ? sanitizeHttpErrorMessage(msg) : msg;
 }
 
 export { CursorError };

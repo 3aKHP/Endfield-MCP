@@ -5,7 +5,7 @@
  *   EF_STORY_DB=<database> bun run scripts/smoke-http.ts
  *
  * Starts the entry point on a free loopback port and checks, over plain
- * HTTP: the health endpoint, `GET /mcp` being 405, the eight-tool list,
+ * HTTP: the health endpoint, `GET /mcp` being 405, the nine-tool list,
  * continuation across requests (nothing is kept between them), concurrent
  * requests, and that a long regex scan does not hold up other requests. A
  * second instance without any snapshot must report 503 on `/health` and
@@ -155,6 +155,12 @@ async function withSnapshot(): Promise<void> {
       405,
     );
     assert.deepEqual(names(await rpc(server.base, "tools/list")), TOOLS);
+    const offArt = await rpc(server.base, "tools/call", {
+      name: "ef_artwork",
+      arguments: { action: "list" },
+    });
+    assert.equal(offArt.structuredContent, undefined);
+    assert.match(String(offArt.content?.[0]?.text ?? ""), /EF_ARTWORK_MODE=off/);
 
     // Continuation across requests: each request is served by a fresh server object.
     const page = async (cursor?: string) =>
@@ -216,7 +222,27 @@ async function withoutSnapshot(): Promise<void> {
     assert.equal(report.status, "unavailable");
     assert.match(report.reason, /EF_STORY_AUTO_INSTALL/);
     assert.equal(report.retry, RETRY);
-    assert.deepEqual(names(await rpc(server.base, "tools/list")), TOOLS);
+    const listRes = await rpc(server.base, "tools/list");
+    assert.deepEqual(names(listRes), TOOLS);
+    const artworkTool = listRes.tools.find(
+      (t: { name: string }) => t.name === "ef_artwork",
+    );
+    assert(
+      artworkTool && artworkTool.outputSchema === undefined,
+      "ef_artwork must not declare outputSchema",
+    );
+    const artOff = await rpc(server.base, "tools/call", {
+      name: "ef_artwork",
+      arguments: { action: "list" },
+    });
+    assert.equal(
+      artOff.structuredContent,
+      undefined,
+      "ef_artwork must not emit structuredContent",
+    );
+    const artOffText = String(artOff.content?.[0]?.text ?? "");
+    assert.match(artOffText, /EF_ARTWORK_MODE=off/);
+    assert(!artOffText.includes(home), "ef_artwork over HTTP must not leak host path");
     const refused = await failing(server.base, "ef_search", { query: "x" });
     assert.ok(
       refused.includes(RETRY),

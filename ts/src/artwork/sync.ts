@@ -2,23 +2,20 @@
  * Artwork synchronization (`syncArtwork`) and zero-network offline import
  * (`importArtwork`) for `efdp-artwork/v1`.
  *
- * Metadata validation, CAS hit checks, part acquisition, and active-member
- * extraction run inside an isolated `<home>/tmp/tx-<uuid>/` directory outside
- * `<home>/.lock`; only generation publication and `state.json` hold the lock.
+ * Metadata validation, disk pre-check, durable tx-intent recording, part
+ * acquisition, and active-member staging run inside `<home>/tmp/tx-<uuid>/`
+ * outside `<home>/.lock`. Only CAS commit, immutable generation publication,
+ * pre-promotion verification, and atomic `state.json` promotion hold `.lock`.
  */
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { gunzipSync } from "node:zlib";
-import type { ReleaseClientOptions } from "../api/readingRelease.js";
-import { withFsRetry } from "../reading/fsRetry.js";
+import type { ReleaseClientOptions, RetryOptions } from "../api/readingRelease.js";
+import { withFsRetry } from "../store/fsRetry.js";
+import { partBucketKey } from "./constants.js";
 import {
   ARTWORK_COVERAGE_MAX_BYTES, ARTWORK_FILES, ARTWORK_INDEX_GZIP_MAX_BYTES,
-  ARTWORK_INDEX_MAX_BYTES, ARTWORK_MANIFEST_MAX_BYTES, ARTWORK_SCHEMA,
-  ARTWORK_VARIANTS, artworkTag, hasValidImageMagic, parseArtworkCoverage,
-  parseArtworkIndex, parseArtworkManifest, parseArtworkTag, sha256Hex,
-  sliceVerifiedMember, validateArtworkPackage, verifyStoreZip,
-  type ArtworkIndex, type ArtworkManifest,
+  ARTWORK_MANIFEST_MAX_BYTES, ARTWORK_SCHEMA, parseArtworkTag,
   type ArtworkPartRecord, type ArtworkVariantName,
 } from "./contract.js";
 import { withArtworkLock } from "./lock.js";
@@ -27,11 +24,25 @@ import {
   partDownloadUrl, selectTargetArtworkRelease,
 } from "./release.js";
 import {
-  createTxDir, ensureArtworkStoreLayout, generationDirName,
-  loadInstalledGeneration, objectPathFor, readArtworkState,
-  writeArtworkStateAtomic, writeCasObject,
+  checkArtworkDiskSpace, commitStagedObjectsToCas, createImmutableGenerationDirName,
+  createTxDir, ensureArtworkStoreLayout, estimateSyncDiskNeed,
+  loadInstalledGeneration, readArtworkState, verifyRequiredCasObjects,
+  writeArtworkStateAtomic, writeTxIntent,
   type ArtworkStoreState, type ArtworkSyncedEntry, type ArtworkSyncedFile,
 } from "./store.js";
+import {
+  assertNotDowngrade, extractTagFromDirName, extractVerifiedPartMembers,
+  planCasAcquisition, readBoundedLocalFile, resolveSubscriptions,
+  validateAndDecodePackage, validateSyncPinFlags,
+  type MissingMember, type ScopeRef, type ScopeStats,
+  type SubscriptionPlan, type VerifiedPackage,
+} from "./syncPlan.js";
+
+export const DEFAULT_SYNC_TIMEOUT_MINUTES = 15;
+const MAX_SYNC_TIMEOUT_MINUTES = 24 * 60;
+const DEFAULT_MAX_RETRIES = 2;
+const DEFAULT_RETRY_BASE_MS = 200;
+const DEFAULT_MAX_RETRY_DELAY_MS = 5_000;
 
 export interface ImportArtworkOptions {
   storyHome?: string;
@@ -39,12 +50,16 @@ export interface ImportArtworkOptions {
   replaceGroups?: boolean;
   includeOriginal?: boolean;
   envPin?: string | null;
+  /** Optional free-bytes probe override for deterministic disk-guard tests. */
+  freeBytes?: (path: string) => Promise<number>;
 }
 
 export interface SyncArtworkOptions extends ImportArtworkOptions {
   repo?: string;
   pin?: string | null;
   unpin?: boolean;
+  /** Overall deadline in minutes for release discovery and asset downloads (default 15). */
+  timeoutMinutes?: number;
   releaseClient?: ReleaseClientOptions;
   partUrlBase?: string;
 }
@@ -60,280 +75,207 @@ export interface SyncArtworkOutcome {
   syncedScopes: Array<{ group: string; variant: ArtworkVariantName }>;
 }
 
-interface VerifiedPackage {
-  tag: string;
-  manifest: ArtworkManifest;
-  index: ArtworkIndex;
-  manifestBytes: Uint8Array;
-  indexBytes: Uint8Array;
-  coverageBytes: Uint8Array;
-}
-
-type MissingMember = { sha256: string; mime: "image/webp" | "image/png"; member: string; offset: number; bytes: number };
 type PinUpdate = { kind: "keep" } | { kind: "set"; value: string | null };
-type ScopeRef = { group: string; variant: ArtworkVariantName };
-type ScopeStats = { shas: Set<string>; totalBytes: number };
 
-function parseJsonStrict(bytes: Uint8Array, label: string): unknown {
-  try {
-    return JSON.parse(Buffer.from(bytes).toString("utf8"));
-  } catch {
-    throw new Error(`${label} 不是合法的 JSON`);
+function buildSyncDeadlineSignal(options: SyncArtworkOptions): AbortSignal {
+  const minutes = options.timeoutMinutes ?? DEFAULT_SYNC_TIMEOUT_MINUTES;
+  if (!Number.isFinite(minutes) || minutes <= 0 || minutes > MAX_SYNC_TIMEOUT_MINUTES) {
+    throw new Error(`--timeout 必须是 0 到 ${MAX_SYNC_TIMEOUT_MINUTES} 之间的有效分钟数`);
   }
-}
-
-function validateAndDecodePackage(
-  manifestBytes: Uint8Array,
-  coverageBytes: Uint8Array,
-  indexGzBytes: Uint8Array,
-  expectedTag?: string,
-): VerifiedPackage {
-  const manifest = parseArtworkManifest(parseJsonStrict(manifestBytes, ARTWORK_FILES.manifest));
-  const tag = artworkTag(manifest.versions.res, manifest.revision);
-  if (expectedTag && tag !== expectedTag) {
-    throw new Error(`图片清单声明标签 ${tag} 与发布标签 ${expectedTag} 不一致`);
-  }
-  if (coverageBytes.length !== manifest.coverage.bytes || sha256Hex(coverageBytes) !== manifest.coverage.sha256) {
-    throw new Error(`${ARTWORK_FILES.coverage} 体积或 SHA-256 与清单不一致`);
-  }
-  if (indexGzBytes.length !== manifest.index.gzipBytes || sha256Hex(indexGzBytes) !== manifest.index.gzipSha256) {
-    throw new Error(`${ARTWORK_FILES.indexGzip} 体积或 SHA-256 与清单不一致`);
-  }
-  let indexBytes: Uint8Array;
-  try {
-    indexBytes = new Uint8Array(gunzipSync(indexGzBytes, { maxOutputLength: ARTWORK_INDEX_MAX_BYTES }));
-  } catch {
-    throw new Error(`${ARTWORK_FILES.indexGzip} 解压失败或超过 64 MiB 安全上限`);
-  }
-  if (indexBytes.length !== manifest.index.bytes || sha256Hex(indexBytes) !== manifest.index.sha256) {
-    throw new Error(`${ARTWORK_FILES.index} 解压后体积或 SHA-256 与清单不一致`);
-  }
-  const coverage = parseArtworkCoverage(parseJsonStrict(coverageBytes, ARTWORK_FILES.coverage));
-  const index = parseArtworkIndex(parseJsonStrict(indexBytes, ARTWORK_FILES.index));
-  validateArtworkPackage(manifest, index, coverage);
-  return { tag, manifest, index, manifestBytes, indexBytes, coverageBytes };
-}
-
-function resolveSubscriptions(
-  existing: ArtworkStoreState | null,
-  manifest: ArtworkManifest,
-  options: Pick<ImportArtworkOptions, "groups" | "replaceGroups" | "includeOriginal">,
-): { groups: string[]; includeOriginal: boolean; scopes: ScopeRef[] } {
-  const available = new Set(manifest.groups);
-  const requested = options.groups
-    ? [...new Set(options.groups.map((g) => g.trim()).filter(Boolean))]
-    : undefined;
-  if (requested) {
-    if (requested.length === 0) throw new Error("订阅分组列表不能为空");
-    for (const g of requested) {
-      if (!available.has(g)) {
-        throw new Error(`发布清单中不包含分组「${g}」（可用：${manifest.groups.join(", ")}）`);
-      }
-    }
-  }
-  const prevGroups = (existing?.subscriptions.groups ?? []).filter((g) => available.has(g));
-  const groups = options.replaceGroups
-    ? (requested ?? [...manifest.groups])
-    : requested
-      ? [...new Set([...prevGroups, ...requested])]
-      : prevGroups.length > 0 ? prevGroups : [...manifest.groups];
-
-  const prevOrig = existing?.subscriptions.includeOriginal ?? false;
-  const includeOriginal =
-    options.includeOriginal !== undefined
-      ? options.replaceGroups ? options.includeOriginal : prevOrig || options.includeOriginal
-      : prevOrig;
-
-  const variants: ArtworkVariantName[] = includeOriginal ? ["preview", "large", "original"] : ["preview", "large"];
-  return { groups, includeOriginal, scopes: groups.flatMap((group) => variants.map((variant) => ({ group, variant }))) };
-}
-
-async function isValidCasObject(home: string, sha256: string, mime: "image/webp" | "image/png", bytes: number): Promise<boolean> {
-  try {
-    const data = new Uint8Array(await readFile(objectPathFor(home, sha256, mime)));
-    return data.length === bytes && hasValidImageMagic(data, mime) && sha256Hex(data) === sha256;
-  } catch {
-    return false;
-  }
-}
-
-async function planCasAcquisition(home: string, index: ArtworkIndex, scopes: readonly ScopeRef[]) {
-  const scopeSet = new Set(scopes.map((s) => `${s.group}:${s.variant}`));
-  const scopeStats = new Map<string, ScopeStats>([...scopeSet].map((k) => [k, { shas: new Set(), totalBytes: 0 }]));
-  const casValidCache = new Map<string, boolean>();
-  const reusedKeys = new Set<string>();
-  const missingByPart = new Map<string, Map<string, MissingMember>>();
-
-  for (const art of index.artworks) {
-    for (const variantName of ARTWORK_VARIANTS) {
-      const scopeKey = `${art.group}:${variantName}`;
-      if (!scopeSet.has(scopeKey)) continue;
-      const v = art.variants[variantName];
-      const stats = scopeStats.get(scopeKey)!;
-      if (!stats.shas.has(v.sha256)) {
-        stats.shas.add(v.sha256);
-        stats.totalBytes += v.bytes;
-      }
-      const objKey = `${v.sha256}:${v.mime}`;
-      let valid = casValidCache.get(objKey);
-      if (valid === undefined) {
-        valid = await isValidCasObject(home, v.sha256, v.mime, v.bytes);
-        casValidCache.set(objKey, valid);
-      }
-      if (valid) {
-        reusedKeys.add(objKey);
-      } else {
-        const partMap = missingByPart.get(v.partSha256) ?? new Map<string, MissingMember>();
-        missingByPart.set(v.partSha256, partMap);
-        if (!partMap.has(v.member)) {
-          partMap.set(v.member, { sha256: v.sha256, mime: v.mime, member: v.member, offset: v.offset, bytes: v.bytes });
-        }
-      }
-    }
-  }
-  return { missingByPart, reusedKeys, scopeStats };
-}
-
-async function extractVerifiedPartMembers(
-  home: string, txDir: string, part: ArtworkPartRecord,
-  zipBytes: Uint8Array, members: ReadonlyMap<string, MissingMember>,
-): Promise<{ written: number; reused: number }> {
-  if (zipBytes.length !== part.bytes || sha256Hex(zipBytes) !== part.sha256) {
-    throw new Error(`分片 ${part.asset} 体积或 SHA-256 校验失败`);
-  }
-  const entries = verifyStoreZip(zipBytes, { verifyPayloads: false });
-  if (entries.length !== part.members) {
-    throw new Error(`分片 ${part.asset} 成员总数不匹配（期望 ${part.members}，实际 ${entries.length}）`);
-  }
-  const byMember = new Map(entries.map((e) => [e.member, e]));
-  let written = 0;
-  let reused = 0;
-  for (const m of members.values()) {
-    const entry = byMember.get(m.member);
-    if (!entry || entry.offset !== m.offset || entry.bytes !== m.bytes || entry.sha256 !== m.sha256 || entry.mime !== m.mime) {
-      throw new Error(`分片 ${part.asset} 成员 ${m.member} 定位信息与索引不一致`);
-    }
-    const payload = sliceVerifiedMember(zipBytes, m.member, m.offset, m.bytes);
-    const res = await writeCasObject(home, m.sha256, m.mime, payload, txDir);
-    if (res.written) written++;
-    else reused++;
-  }
-  return { written, reused };
-}
-
-async function writeFileAtomic(target: string, content: Uint8Array | string, txDir: string): Promise<void> {
-  const staged = join(txDir, `stage-${randomUUID()}.tmp`);
-  try {
-    await writeFile(staged, content);
-    await withFsRetry(() => rename(staged, target));
-  } catch (err) {
-    await withFsRetry(() => rm(staged, { force: true })).catch(() => undefined);
-    throw err;
-  }
+  const deadline = AbortSignal.timeout(Math.ceil(minutes * 60_000));
+  return options.releaseClient?.signal
+    ? AbortSignal.any([options.releaseClient.signal, deadline])
+    : deadline;
 }
 
 async function publishGenerationLocked(
-  home: string, txDir: string, pkg: VerifiedPackage, dirName: string,
-  sub: { groups: string[]; includeOriginal: boolean; scopes: ScopeRef[] },
+  home: string,
+  txDir: string,
+  stagedDir: string,
+  pkg: VerifiedPackage,
+  sub: SubscriptionPlan,
   scopeStats: Map<string, ScopeStats>,
-  meta: { source: "sync" | "import"; replaceGroups: boolean; pinUpdate: PinUpdate },
-): Promise<ScopeRef[]> {
+  meta: {
+    source: "sync" | "import";
+    replaceGroups: boolean;
+    pinUpdate: PinUpdate;
+    envPin: string | null;
+  },
+): Promise<{ dirName: string; syncedScopes: ScopeRef[]; committed: number; reused: number }> {
   return withArtworkLock(home, async () => {
+    const live = await readArtworkState(home);
+    if (meta.envPin && meta.pinUpdate.kind === "set") {
+      throw new Error(`已通过 EF_ARTWORK_PIN 锁定发布标签（${meta.envPin}），拒绝同时修改持久化 pin`);
+    }
+
+    const effectivePin =
+      meta.envPin ?? (meta.pinUpdate.kind === "set" ? meta.pinUpdate.value : (live?.pin ?? null));
+    if (effectivePin !== null && effectivePin !== pkg.tag) {
+      throw new Error(
+        `提交期间存储已被锁定至 ${effectivePin}，与当前待提交版本 ${pkg.tag} 冲突，已拒绝覆盖`,
+      );
+    }
+
+    const liveCurrentGen = live?.current
+      ? await loadInstalledGeneration(home, live.current)
+      : null;
+
+    if (meta.source === "sync" && effectivePin === null && live?.current) {
+      const liveTag = liveCurrentGen?.tag ?? extractTagFromDirName(live.current);
+      if (liveTag) assertNotDowngrade(pkg.tag, liveTag);
+    }
+
+    const available = new Set(pkg.manifest.groups);
+    const liveGroups = (live?.subscriptions.groups ?? []).filter((g) => available.has(g));
+    const finalGroups = meta.replaceGroups
+      ? [...sub.groups]
+      : [...new Set([...liveGroups, ...sub.groups])];
+    const finalIncludeOriginal = meta.replaceGroups
+      ? sub.includeOriginal
+      : Boolean(live?.subscriptions.includeOriginal) || sub.includeOriginal;
+
+    const commitRes = await commitStagedObjectsToCas(home, stagedDir);
+
     const now = Date.now();
-    const genDir = join(home, "generations", dirName);
-    const existingGen = await loadInstalledGeneration(home, dirName);
     const entryMap = new Map<string, ArtworkSyncedEntry>();
-    if (existingGen && !meta.replaceGroups) {
-      for (const e of existingGen.synced.entries) entryMap.set(`${e.group}:${e.variant}`, e);
+    if (!meta.replaceGroups && liveCurrentGen && liveCurrentGen.generation === pkg.manifest.generation) {
+      for (const e of liveCurrentGen.synced.entries) entryMap.set(`${e.group}:${e.variant}`, e);
     }
     for (const s of sub.scopes) {
       const key = `${s.group}:${s.variant}`;
       const stats = scopeStats.get(key);
       entryMap.set(key, {
-        group: s.group, variant: s.variant, syncedAt: now, source: meta.source,
-        objectCount: stats?.shas.size ?? 0, totalBytes: stats?.totalBytes ?? 0,
+        group: s.group,
+        variant: s.variant,
+        syncedAt: now,
+        source: meta.source,
+        objectCount: stats?.shas.size ?? 0,
+        totalBytes: stats?.totalBytes ?? 0,
       });
     }
-    const syncedFile: ArtworkSyncedFile = {
-      schema: ARTWORK_SCHEMA, generation: pkg.manifest.generation, tag: pkg.tag, entries: [...entryMap.values()],
-    };
-    const syncedJson = `${JSON.stringify(syncedFile, null, 2)}\n`;
 
+    const syncedFile: ArtworkSyncedFile = {
+      schema: ARTWORK_SCHEMA,
+      generation: pkg.manifest.generation,
+      tag: pkg.tag,
+      entries: [...entryMap.values()],
+    };
+
+    const dirName = createImmutableGenerationDirName(pkg.tag, pkg.manifest.generation);
+    const genDir = join(home, "generations", dirName);
+    const stageGenDir = join(txDir, `gen-${randomUUID()}`);
+    await mkdir(stageGenDir, { recursive: true });
     const genFiles: Array<[string, Uint8Array | string]> = [
       [ARTWORK_FILES.manifest, pkg.manifestBytes],
       [ARTWORK_FILES.index, pkg.indexBytes],
       [ARTWORK_FILES.coverage, pkg.coverageBytes],
-      ["synced.json", syncedJson],
+      ["synced.json", `${JSON.stringify(syncedFile, null, 2)}\n`],
     ];
-    if (await stat(genDir).then((s) => s.isDirectory()).catch(() => false)) {
-      for (const [name, content] of genFiles) await writeFileAtomic(join(genDir, name), content, txDir);
-    } else {
-      const stageDir = join(txDir, `gen-${randomUUID()}`);
-      await mkdir(stageDir, { recursive: true });
-      for (const [name, content] of genFiles) await writeFile(join(stageDir, name), content);
-      await withFsRetry(() => rename(stageDir, genDir));
+    for (const [name, content] of genFiles) await writeFile(join(stageGenDir, name), content);
+    await withFsRetry(() => rename(stageGenDir, genDir));
+
+    try {
+      const installedGen = await loadInstalledGeneration(home, dirName);
+      if (!installedGen) throw new Error(`新安装的图片代际 ${dirName} 校验失败，已中止切换`);
+      await verifyRequiredCasObjects(home, installedGen);
+    } catch (err) {
+      await withFsRetry(() => rm(genDir, { recursive: true, force: true })).catch(() => undefined);
+      throw err;
     }
 
-    const live = await readArtworkState(home);
-    const previous = live?.current && live.current !== dirName ? live.current : (live?.previous ?? null);
+    const isSameGeneration =
+      liveCurrentGen !== null &&
+      liveCurrentGen.generation === pkg.manifest.generation &&
+      liveCurrentGen.tag === pkg.tag;
+    const previous =
+      live?.current && live.current !== dirName && !isSameGeneration
+        ? live.current
+        : (live?.previous ?? null);
+
     await writeArtworkStateAtomic(home, {
-      schema: ARTWORK_SCHEMA, current: dirName, previous,
+      schema: ARTWORK_SCHEMA,
+      current: dirName,
+      previous,
       pin: meta.pinUpdate.kind === "set" ? meta.pinUpdate.value : (live?.pin ?? null),
-      subscriptions: { groups: sub.groups, includeOriginal: sub.includeOriginal },
+      subscriptions: { groups: finalGroups, includeOriginal: finalIncludeOriginal },
       updatedAt: now,
     });
-    return syncedFile.entries.map((e) => ({ group: e.group, variant: e.variant }));
+
+    return {
+      dirName,
+      syncedScopes: syncedFile.entries.map((e) => ({ group: e.group, variant: e.variant })),
+      committed: commitRes.committed,
+      reused: commitRes.reused,
+    };
   });
 }
 
 async function installVerifiedPackage(
-  home: string, txDir: string, existingState: ArtworkStoreState | null, pkg: VerifiedPackage,
-  meta: { source: "sync" | "import"; options: ImportArtworkOptions; pinUpdate: PinUpdate },
+  home: string,
+  txDir: string,
+  existingState: ArtworkStoreState | null,
+  pkg: VerifiedPackage,
+  meta: {
+    source: "sync" | "import";
+    options: ImportArtworkOptions;
+    pinUpdate: PinUpdate;
+    envPin: string | null;
+  },
   acquirePart: (part: ArtworkPartRecord) => Promise<{ zipBytes: Uint8Array; downloadedBytes: number }>,
 ): Promise<SyncArtworkOutcome> {
   const sub = resolveSubscriptions(existingState, pkg.manifest, meta.options);
-  const { missingByPart, reusedKeys, scopeStats } = await planCasAcquisition(home, pkg.index, sub.scopes);
-  const partsBySha = new Map(pkg.manifest.parts.map((p) => [p.sha256, p]));
+  const { requiredObjects, missingByPart, reusedKeys, scopeStats } = await planCasAcquisition(
+    home,
+    pkg.index,
+    sub.scopes,
+  );
+  const partsByBucket = new Map(
+    pkg.manifest.parts.map((p) => [partBucketKey(p.group, p.variant, p.sha256), p]),
+  );
 
+  const pendingParts: Array<{ part: ArtworkPartRecord; missingMembers: Map<string, MissingMember> }> = [];
+  for (const [bucketKey, missingMembers] of missingByPart) {
+    const part = partsByBucket.get(bucketKey);
+    if (!part) throw new Error(`索引引用了清单中不存在的分片：${bucketKey}`);
+    pendingParts.push({ part, missingMembers });
+  }
+
+  const pendingPartSizes = meta.source === "sync" ? pendingParts.map((p) => p.part.bytes) : [];
+  const neededBytes = await estimateSyncDiskNeed(home, requiredObjects, pendingPartSizes);
+  await checkArtworkDiskSpace(home, neededBytes, { freeBytes: meta.options.freeBytes });
+
+  await writeTxIntent(txDir, { objects: [...requiredObjects.keys()] });
+
+  const stagedDir = join(txDir, "staged-objects");
   let downloadedParts = 0;
   let downloadedBytes = 0;
-  let objectsWritten = 0;
-  let objectsReusedFromCas = reusedKeys.size;
 
-  for (const [partSha, missingMembers] of missingByPart) {
-    const part = partsBySha.get(partSha);
-    if (!part) throw new Error(`索引引用了清单中不存在的分片：${partSha}`);
+  for (const { part, missingMembers } of pendingParts) {
     const acquired = await acquirePart(part);
     if (acquired.downloadedBytes > 0) {
       downloadedParts++;
       downloadedBytes += acquired.downloadedBytes;
     }
-    const extracted = await extractVerifiedPartMembers(home, txDir, part, acquired.zipBytes, missingMembers);
-    objectsWritten += extracted.written;
-    objectsReusedFromCas += extracted.reused;
+    await extractVerifiedPartMembers(stagedDir, part, acquired.zipBytes, missingMembers);
   }
 
-  const dirName = generationDirName(pkg.tag, pkg.manifest.generation);
-  const syncedScopes = await publishGenerationLocked(home, txDir, pkg, dirName, sub, scopeStats, {
-    source: meta.source, replaceGroups: Boolean(meta.options.replaceGroups), pinUpdate: meta.pinUpdate,
+  const published = await publishGenerationLocked(home, txDir, stagedDir, pkg, sub, scopeStats, {
+    source: meta.source,
+    replaceGroups: Boolean(meta.options.replaceGroups),
+    pinUpdate: meta.pinUpdate,
+    envPin: meta.envPin,
   });
-  return {
-    tag: pkg.tag, generation: pkg.manifest.generation, dirName,
-    downloadedParts, downloadedBytes, objectsWritten, objectsReusedFromCas, syncedScopes,
-  };
-}
 
-async function readBoundedLocalFile(path: string, maxBytes: number, label: string): Promise<Uint8Array> {
-  let info: Awaited<ReturnType<typeof stat>>;
-  try {
-    info = await stat(path);
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") throw new Error(`本地导入目录缺少必需文件：${label}`);
-    throw err;
-  }
-  if (!info.isFile()) throw new Error(`本地导入路径不是普通文件：${label}`);
-  if (info.size > maxBytes) throw new Error(`本地文件 ${label} 超过大小上限（${maxBytes} 字节）`);
-  return new Uint8Array(await readFile(path));
+  return {
+    tag: pkg.tag,
+    generation: pkg.manifest.generation,
+    dirName: published.dirName,
+    downloadedParts,
+    downloadedBytes,
+    objectsWritten: published.committed,
+    objectsReusedFromCas: reusedKeys.size + published.reused,
+    syncedScopes: published.syncedScopes,
+  };
 }
 
 async function withTxDir<T>(home: string, run: (txDir: string) => Promise<T>): Promise<T> {
@@ -349,7 +291,7 @@ async function downloadToBytes(
   url: string,
   destPath: string,
   maxBytes: number,
-  dlOpts: { fetcher?: typeof fetch; signal?: AbortSignal },
+  dlOpts: { fetcher?: typeof fetch; signal?: AbortSignal } & RetryOptions,
 ): Promise<{ bytes: Uint8Array; downloadedBytes: number }> {
   const downloadedBytes = await downloadArtworkAsset(url, destPath, maxBytes, dlOpts);
   return { bytes: new Uint8Array(await readFile(destPath)), downloadedBytes };
@@ -357,20 +299,38 @@ async function downloadToBytes(
 
 /**
  * Synchronize artwork metadata and subscribed asset scopes from GitHub Releases
- * into `<home>` with full CAS deduplication and atomic generation switching.
+ * into `<home>` with CAS deduplication, tx-intent GC protection, and immutable
+ * generation switching.
  */
 export async function syncArtwork(home: string, options: SyncArtworkOptions = {}): Promise<SyncArtworkOutcome> {
   const repo = options.repo ?? DEFAULT_ARTWORK_REPO;
+  validateSyncPinFlags(options);
+  const signal = buildSyncDeadlineSignal(options);
   await ensureArtworkStoreLayout(home, options.storyHome);
-  if (options.pin && options.unpin) throw new Error("--pin 与 --unpin 不能同时使用");
-  if (options.pin && !parseArtworkTag(options.pin)) throw new Error(`--pin 标签格式无效：${options.pin}`);
-  if (options.envPin && !parseArtworkTag(options.envPin)) throw new Error(`EF_ARTWORK_PIN 标签格式无效：${options.envPin}`);
+
+  const retryOpts: RetryOptions = {
+    maxRetries: options.releaseClient?.maxRetries ?? DEFAULT_MAX_RETRIES,
+    retryBaseDelayMs: options.releaseClient?.retryBaseDelayMs ?? DEFAULT_RETRY_BASE_MS,
+    maxRetryDelayMs: options.releaseClient?.maxRetryDelayMs ?? DEFAULT_MAX_RETRY_DELAY_MS,
+  };
+  const clientOpts: ReleaseClientOptions = { ...options.releaseClient, ...retryOpts, signal };
 
   const existingState = await readArtworkState(home);
-  const persistedPin = options.unpin ? null : options.pin !== undefined ? options.pin : (existingState?.pin ?? null);
-  const releaseMap = await discoverArtworkReleases(repo, options.releaseClient);
-  const target = selectTargetArtworkRelease(releaseMap, options.envPin || persistedPin);
+  const persistedPin = options.unpin
+    ? null
+    : options.pin !== undefined
+      ? options.pin
+      : (existingState?.pin ?? null);
+  const effectivePin = options.envPin ?? persistedPin;
+  const releaseMap = await discoverArtworkReleases(repo, clientOpts);
+  const target = selectTargetArtworkRelease(releaseMap, effectivePin);
   if (!target) throw new Error(`发布仓 ${repo} 中尚未找到可用的图片正式发布版本`);
+
+  if (effectivePin === null && existingState?.current) {
+    const existingGen = await loadInstalledGeneration(home, existingState.current);
+    const existingTag = existingGen?.tag ?? extractTagFromDirName(existingState.current);
+    if (existingTag) assertNotDowngrade(target.tag, existingTag);
+  }
 
   const manifestAsset = target.assets.get(ARTWORK_FILES.manifest);
   const coverageAsset = target.assets.get(ARTWORK_FILES.coverage);
@@ -380,25 +340,31 @@ export async function syncArtwork(home: string, options: SyncArtworkOptions = {}
   }
 
   return withTxDir(home, async (txDir) => {
-    const dlOpts = { fetcher: options.releaseClient?.fetcher, signal: options.releaseClient?.signal };
+    const dlOpts = { fetcher: clientOpts.fetcher, signal, ...retryOpts };
     const mRes = await downloadToBytes(manifestAsset.url, join(txDir, ARTWORK_FILES.manifest), ARTWORK_MANIFEST_MAX_BYTES, dlOpts);
     const cRes = await downloadToBytes(coverageAsset.url, join(txDir, ARTWORK_FILES.coverage), ARTWORK_COVERAGE_MAX_BYTES, dlOpts);
     const iRes = await downloadToBytes(indexGzAsset.url, join(txDir, ARTWORK_FILES.indexGzip), ARTWORK_INDEX_GZIP_MAX_BYTES, dlOpts);
     const pkg = validateAndDecodePackage(mRes.bytes, cRes.bytes, iRes.bytes, target.tag);
     const pinUpdate: PinUpdate = options.unpin
       ? { kind: "set", value: null }
-      : options.pin !== undefined ? { kind: "set", value: options.pin } : { kind: "keep" };
+      : options.pin !== undefined
+        ? { kind: "set", value: options.pin }
+        : { kind: "keep" };
 
-    return installVerifiedPackage(home, txDir, existingState, pkg, { source: "sync", options, pinUpdate }, async (part) => {
-      const url = partDownloadUrl(repo, part, releaseMap, options.partUrlBase);
-      const partPath = join(txDir, `part-${part.sha256}.zip`);
-      try {
-        const res = await downloadToBytes(url, partPath, part.bytes, dlOpts);
-        return { zipBytes: res.bytes, downloadedBytes: res.downloadedBytes };
-      } finally {
-        await withFsRetry(() => rm(partPath, { force: true })).catch(() => undefined);
-      }
-    });
+    return installVerifiedPackage(
+      home, txDir, existingState, pkg,
+      { source: "sync", options, pinUpdate, envPin: options.envPin ?? null },
+      async (part) => {
+        const url = partDownloadUrl(repo, part, releaseMap, options.partUrlBase);
+        const partPath = join(txDir, `part-${part.sha256}.zip`);
+        try {
+          const res = await downloadToBytes(url, partPath, part.bytes, dlOpts);
+          return { zipBytes: res.bytes, downloadedBytes: res.downloadedBytes };
+        } finally {
+          await withFsRetry(() => rm(partPath, { force: true })).catch(() => undefined);
+        }
+      },
+    );
   });
 }
 
@@ -411,8 +377,10 @@ export async function importArtwork(
   localDir: string,
   options: ImportArtworkOptions = {},
 ): Promise<SyncArtworkOutcome> {
+  if (options.envPin && !parseArtworkTag(options.envPin)) {
+    throw new Error(`EF_ARTWORK_PIN 标签格式无效：${options.envPin}`);
+  }
   await ensureArtworkStoreLayout(home, options.storyHome);
-  if (options.envPin && !parseArtworkTag(options.envPin)) throw new Error(`EF_ARTWORK_PIN 标签格式无效：${options.envPin}`);
   const resolvedDir = resolve(localDir);
   const existingState = await readArtworkState(home);
   const [mBytes, cBytes, iGzBytes] = await Promise.all([
@@ -421,21 +389,30 @@ export async function importArtwork(
     readBoundedLocalFile(join(resolvedDir, ARTWORK_FILES.indexGzip), ARTWORK_INDEX_GZIP_MAX_BYTES, ARTWORK_FILES.indexGzip),
   ]);
   const pkg = validateAndDecodePackage(mBytes, cBytes, iGzBytes);
-  const activePin = options.envPin || existingState?.pin || null;
+  const activePin = options.envPin ?? existingState?.pin ?? null;
   if (activePin && pkg.tag !== activePin) {
     throw new Error(`本地导入包标签 ${pkg.tag} 与锁定标签 ${activePin} 不一致，已拒绝导入`);
   }
 
   return withTxDir(home, (txDir) =>
-    installVerifiedPackage(home, txDir, existingState, pkg, { source: "import", options, pinUpdate: { kind: "keep" } }, async (part) => {
-      try {
-        return { zipBytes: await readBoundedLocalFile(join(resolvedDir, part.asset), part.bytes, part.asset), downloadedBytes: 0 };
-      } catch (err) {
-        if (err instanceof Error && err.message.includes("缺少必需文件")) {
-          throw new Error(`本地导入目录缺少依赖分片 ${part.asset}（来自发布 ${part.releaseTag}），且本地对象仓尚未包含所需对象`);
+    installVerifiedPackage(
+      home, txDir, existingState, pkg,
+      { source: "import", options, pinUpdate: { kind: "keep" }, envPin: options.envPin ?? null },
+      async (part) => {
+        try {
+          return {
+            zipBytes: await readBoundedLocalFile(join(resolvedDir, part.asset), part.bytes, part.asset),
+            downloadedBytes: 0,
+          };
+        } catch (err) {
+          if (err instanceof Error && err.message.includes("缺少必需文件")) {
+            throw new Error(
+              `本地导入目录缺少依赖分片 ${part.asset}（来自发布 ${part.releaseTag}），且本地对象仓尚未包含所需对象`,
+            );
+          }
+          throw err;
         }
-        throw err;
-      }
-    }),
+      },
+    ),
   );
 }

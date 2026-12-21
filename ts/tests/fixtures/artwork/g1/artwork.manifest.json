@@ -16,12 +16,12 @@
   "inputs": {
     "selected": "0a8397f550a258fd53eba6969a0a1e5892f7eac527687e1d2f9e5b2af2a72118",
     "indexes": {
-      "Table": "8626070b98502227ef1b5b3791268b5f37b2c562b8b2300ed2af759d43d93b52",
-      "JsonData": "97dd0c0095f2820e8b3b5c385d911c6205400c1ac0f9556a93942e6d44d99732",
-      "ExtendData": "8da4317f1b54a4cea4769ad3517872c10affc19d5bee411234e98cd7d3d3ae63",
-      "BundleManifest": "f70c52642488b3e61916bead0758de4306c76f84859e324a1e13c5c17e372376",
-      "Bundle": "90f716a05afb5bbbdeb57f432071091abbd24c32abb423ad54b1515b7e9acb03",
-      "InitBundle": "23bc14b5ac213a999eb31edd55e4da1e8cd6f3b384a21c565270a8097a376abf"
+      "42A8FCA6": "5e21fbd9836e6f8cbc7d89c5e64b1aa2c874cbcee3a1cec7e425d50096b2500a",
+      "775A31D1": "1bcb5395170fccde5b6b026312492e2c3eefdb2e1997f3fc66984f5c8d7b8d1b",
+      "D6E622F7": "bf56226df7aed6a4915326276fd55b82c5b45ef2ed48ed5a64ccff9f2c0f7b4f",
+      "1CDDBF1F": "38262d202afe75289068adc9152af3458d6d92354c62fd1404e6b1283fb5d219",
+      "7064D8E2": "a7aac2ce89b23726e468bf29fc72f656f5a455d308f14f90882acc311b2c27da",
+      "0CE8FA57": "c27c248ceaf1e74be802b91774294938e4435d8118ef8691fcab9be7d5328265"
     }
   },
   "readingPairing": {
@@ -29,18 +29,18 @@
     "readingRules": 2,
     "readingSnapshot": "5bad0c9370969b7e53b3fc1e1d146015678b7bd5d141a9d4373a825f891d8d01",
     "matchedIndexGroups": [
-      "Table",
-      "ExtendData",
-      "BundleManifest",
-      "Bundle",
-      "InitBundle"
+      "42A8FCA6",
+      "D6E622F7",
+      "1CDDBF1F",
+      "7064D8E2",
+      "0CE8FA57"
     ],
     "indexDigests": {
-      "Table": "8626070b98502227ef1b5b3791268b5f37b2c562b8b2300ed2af759d43d93b52",
-      "ExtendData": "8da4317f1b54a4cea4769ad3517872c10affc19d5bee411234e98cd7d3d3ae63",
-      "BundleManifest": "f70c52642488b3e61916bead0758de4306c76f84859e324a1e13c5c17e372376",
-      "Bundle": "90f716a05afb5bbbdeb57f432071091abbd24c32abb423ad54b1515b7e9acb03",
-      "InitBundle": "23bc14b5ac213a999eb31edd55e4da1e8cd6f3b384a21c565270a8097a376abf"
+      "42A8FCA6": "5e21fbd9836e6f8cbc7d89c5e64b1aa2c874cbcee3a1cec7e425d50096b2500a",
+      "D6E622F7": "bf56226df7aed6a4915326276fd55b82c5b45ef2ed48ed5a64ccff9f2c0f7b4f",
+      "1CDDBF1F": "38262d202afe75289068adc9152af3458d6d92354c62fd1404e6b1283fb5d219",
+      "7064D8E2": "a7aac2ce89b23726e468bf29fc72f656f5a455d308f14f90882acc311b2c27da",
+      "0CE8FA57": "c27c248ceaf1e74be802b91774294938e4435d8118ef8691fcab9be7d5328265"
     }
   },
   "eligibility": {

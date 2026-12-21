@@ -1,18 +1,23 @@
 /**
- * Conservative single-writer lock for the artwork asset store (`<home>/.lock`).
+ * Conservative, fenced single-writer lock for the artwork asset store (`<home>/.lock`).
  *
- * Unlike time-window locks, this lock NEVER steals ownership solely because time
- * has elapsed. Takeover is permitted ONLY when:
+ * Takeover is permitted ONLY when:
  *   (a) `owner.json` is readable, belongs to the exact same `(bootId, pidNs)`
  *       namespace (or both null on non-Linux), AND the owner PID is positively
  *       dead or recycled (`processStartTime` differs); OR
  *   (b) `owner.json` is missing and the lock directory is older than
- *       `ARTWORK_LOCK_OWNERLESS_GRACE_MS` (crash debris between `mkdir` and
- *       writing `owner.json`).
+ *       `ARTWORK_LOCK_OWNERLESS_GRACE_MS`.
+ *
+ * To eliminate the TOCTOU race where a delayed contender renames away a live
+ * successor's `.lock`, takeover renames `.lock` to `.lock.reclaim-<pid>-<uuid>`
+ * and immediately verifies that the moved directory still holds the exact
+ * expected `owner.json` (or ownerless inode/age). On any mismatch, the live
+ * successor's lock is restored back to `.lock` instead of deleted.
  */
 
 import { randomUUID } from "node:crypto";
 import {
+  lstatSync,
   mkdirSync,
   readFileSync,
   renameSync,
@@ -21,12 +26,13 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { withFsRetrySync } from "../reading/fsRetry.js";
+import { withFsRetrySync } from "../store/fsRetry.js";
 import {
-  processAlive,
-  processNamespaceContext,
-  processStartTime,
-} from "../utils/process.js";
+  currentProcessIdentity,
+  isProcessIdentityDead,
+  isSameProcessNamespace,
+} from "../store/process.js";
+import { assertNotSymlinkSync } from "../store/storeKind.js";
 
 /** Grace period for crash debris left between `mkdir` and `owner.json` write. */
 export const ARTWORK_LOCK_OWNERLESS_GRACE_MS = 10_000;
@@ -50,17 +56,24 @@ export interface ArtworkLockOwner {
   createdAt: number;
 }
 
+export type StaleArtworkLockPlan =
+  | { kind: "dead-owner"; expectedOwnerRaw: string }
+  | { kind: "ownerless"; expectedIdentity: { dev: bigint; ino: bigint } };
+
 type OwnerReadResult =
-  | { state: "ok"; owner: ArtworkLockOwner }
+  | { state: "ok"; owner: ArtworkLockOwner; raw: string }
   | { state: "missing" }
   | { state: "corrupt" };
 
 const NO_INODE = new Set<bigint>([0n, 0xffff_ffff_ffff_ffffn]);
 
 function readOwner(lockDir: string): OwnerReadResult {
+  const ownerPath = join(lockDir, "owner.json");
   let raw: string;
   try {
-    raw = readFileSync(join(lockDir, "owner.json"), "utf8");
+    const info = lstatSync(ownerPath);
+    if (info.isSymbolicLink() || !info.isFile()) return { state: "corrupt" };
+    raw = readFileSync(ownerPath, "utf8");
   } catch (err) {
     return (err as NodeJS.ErrnoException)?.code === "ENOENT"
       ? { state: "missing" }
@@ -88,6 +101,7 @@ function readOwner(lockDir: string): OwnerReadResult {
     }
     return {
       state: "ok",
+      raw,
       owner: {
         pid: obj.pid,
         startTime: obj.startTime,
@@ -102,81 +116,128 @@ function readOwner(lockDir: string): OwnerReadResult {
   }
 }
 
+function readRawOwnerText(dir: string): { state: "present"; raw: string } | { state: "missing" } | { state: "error" } {
+  const ownerPath = join(dir, "owner.json");
+  try {
+    const info = lstatSync(ownerPath);
+    if (info.isSymbolicLink() || !info.isFile()) return { state: "error" };
+    return { state: "present", raw: readFileSync(ownerPath, "utf8") };
+  } catch (err) {
+    return (err as NodeJS.ErrnoException)?.code === "ENOENT"
+      ? { state: "missing" }
+      : { state: "error" };
+  }
+}
+
 function lockDirAgeMs(lockDir: string): number | null {
   try {
-    return Date.now() - statSync(lockDir).mtimeMs;
+    return Date.now() - lstatSync(lockDir).mtimeMs;
   } catch {
     return null;
   }
 }
 
-function isSameNamespace(owner: Pick<ArtworkLockOwner, "bootId" | "pidNs">): boolean {
-  const current = processNamespaceContext();
-  const curBoot = current?.bootId ?? null;
-  const curNs = current?.pidNs ?? null;
-  return owner.bootId === curBoot && owner.pidNs === curNs;
-}
-
-function isOwnerPositivelyDead(owner: ArtworkLockOwner): boolean {
-  if (!isSameNamespace(owner)) return false;
-  if (!processAlive(owner.pid)) return true;
-  if (owner.startTime !== null) {
-    const currentStart = processStartTime(owner.pid);
-    if (currentStart !== null && currentStart !== owner.startTime) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function canTakeOver(lockDir: string): boolean {
-  const age = lockDirAgeMs(lockDir);
-  if (age === null) return false;
-  const result = readOwner(lockDir);
-  if (result.state === "ok") {
-    return isOwnerPositivelyDead(result.owner);
-  }
-  if (result.state === "missing") {
-    return age > ARTWORK_LOCK_OWNERLESS_GRACE_MS;
-  }
-  return false;
-}
-
-function takeover(lockDir: string): boolean {
-  if (!canTakeOver(lockDir)) return false;
-  const aside = `${lockDir}.stale-${randomUUID()}`;
-  try {
-    withFsRetrySync(() => renameSync(lockDir, aside));
-  } catch {
-    return false;
-  }
-  try {
-    withFsRetrySync(() => rmSync(aside, { recursive: true, force: true }));
-  } catch {
-    // Inert leftover aside directory; safe to ignore.
-  }
-  return true;
-}
-
 function sameDirectory(path: string, identity: { dev: bigint; ino: bigint }): boolean {
   if (NO_INODE.has(identity.ino)) return false;
   try {
-    const now = statSync(path, { bigint: true });
-    return now.dev === identity.dev && now.ino === identity.ino;
+    const now = lstatSync(path, { bigint: true });
+    return !now.isSymbolicLink() && now.dev === identity.dev && now.ino === identity.ino;
   } catch {
     return false;
   }
+}
+
+function restoreLiveLock(reclaimDir: string, lockDir: string): void {
+  try {
+    withFsRetrySync(() => renameSync(reclaimDir, lockDir));
+  } catch {
+    // Another contender already created `.lock`; leave `reclaimDir` intact rather
+    // than deleting the live successor's evidence.
+  }
+}
+
+/**
+ * Inspect `<home>/.lock` and return a fenced reclaim plan when the lock is
+ * provably stale, or `null` when it must not be taken over.
+ */
+export function inspectStaleArtworkLock(lockDir: string): StaleArtworkLockPlan | null {
+  assertNotSymlinkSync(lockDir, ".lock");
+  const age = lockDirAgeMs(lockDir);
+  if (age === null) return null;
+  const result = readOwner(lockDir);
+  if (result.state === "ok") {
+    return isProcessIdentityDead(result.owner)
+      ? { kind: "dead-owner", expectedOwnerRaw: result.raw }
+      : null;
+  }
+  if (result.state === "missing" && age > ARTWORK_LOCK_OWNERLESS_GRACE_MS) {
+    try {
+      const id = lstatSync(lockDir, { bigint: true });
+      if (id.isSymbolicLink() || !id.isDirectory()) return null;
+      return { kind: "ownerless", expectedIdentity: { dev: id.dev, ino: id.ino } };
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+/**
+ * Execute a fenced stale-lock takeover using a pre-captured {@link StaleArtworkLockPlan}.
+ * If a live successor replaced `.lock` before our rename landed, restores the
+ * successor's `.lock` and returns `false` without deleting it.
+ */
+export function reclaimStaleArtworkLock(
+  lockDir: string,
+  plan: StaleArtworkLockPlan,
+): boolean {
+  assertNotSymlinkSync(lockDir, ".lock");
+  const reclaimDir = `${lockDir}.reclaim-${process.pid}-${randomUUID()}`;
+  try {
+    withFsRetrySync(() => renameSync(lockDir, reclaimDir));
+  } catch {
+    return false;
+  }
+
+  let matched = false;
+  if (plan.kind === "dead-owner") {
+    const moved = readRawOwnerText(reclaimDir);
+    matched = moved.state === "present" && moved.raw === plan.expectedOwnerRaw;
+  } else {
+    const movedOwner = readRawOwnerText(reclaimDir);
+    const movedAge = lockDirAgeMs(reclaimDir);
+    const inodeOk =
+      NO_INODE.has(plan.expectedIdentity.ino) ||
+      sameDirectory(reclaimDir, plan.expectedIdentity);
+    matched =
+      movedOwner.state === "missing" &&
+      inodeOk &&
+      movedAge !== null &&
+      movedAge > ARTWORK_LOCK_OWNERLESS_GRACE_MS;
+  }
+
+  if (!matched) {
+    restoreLiveLock(reclaimDir, lockDir);
+    return false;
+  }
+
+  try {
+    withFsRetrySync(() => rmSync(reclaimDir, { recursive: true, force: true }));
+  } catch {
+    // Inert leftover reclaim directory; safe to ignore.
+  }
+  return true;
 }
 
 function buildBusyError(lockDir: string): ArtworkLockBusyError {
   const result = readOwner(lockDir);
   if (result.state === "ok") {
-    if (!isSameNamespace(result.owner)) {
+    if (!isSameProcessNamespace(result.owner)) {
       return new ArtworkLockBusyError(
         `图片资产存储目录正被其他命名空间或宿主机的进程（pid ${result.owner.pid}）持有写锁，保守策略已拒绝接管，请稍后重试`,
       );
     }
-    if (!isOwnerPositivelyDead(result.owner)) {
+    if (!isProcessIdentityDead(result.owner)) {
       return new ArtworkLockBusyError(
         `另一个进程（pid ${result.owner.pid}）正在修改图片资产目录，请稍后重试`,
       );
@@ -198,6 +259,12 @@ function buildBusyError(lockDir: string): ArtworkLockBusyError {
 }
 
 function releaseLock(lockDir: string, token: string): void {
+  try {
+    const info = lstatSync(lockDir);
+    if (info.isSymbolicLink()) return;
+  } catch {
+    return;
+  }
   const current = readOwner(lockDir);
   if (current.state !== "ok" || current.owner.token !== token) return;
   withFsRetrySync(() => rmSync(lockDir, { recursive: true, force: true }));
@@ -214,6 +281,7 @@ export async function withArtworkLock<T>(
 ): Promise<T> {
   mkdirSync(home, { recursive: true });
   const lockDir = join(home, ".lock");
+  assertNotSymlinkSync(lockDir, ".lock");
   const deadline = Date.now() + (options.waitMs ?? DEFAULT_WAIT_MS);
 
   for (;;) {
@@ -222,7 +290,8 @@ export async function withArtworkLock<T>(
       break;
     } catch (err) {
       if ((err as NodeJS.ErrnoException)?.code !== "EEXIST") throw err;
-      if (canTakeOver(lockDir) && takeover(lockDir)) continue;
+      const plan = inspectStaleArtworkLock(lockDir);
+      if (plan && reclaimStaleArtworkLock(lockDir, plan)) continue;
       if (Date.now() >= deadline) throw buildBusyError(lockDir);
       await Bun.sleep(POLL_MS);
     }
@@ -230,12 +299,8 @@ export async function withArtworkLock<T>(
 
   const token = randomUUID();
   const identity = statSync(lockDir, { bigint: true });
-  const ns = processNamespaceContext();
   const owner: ArtworkLockOwner = {
-    pid: process.pid,
-    startTime: processStartTime(process.pid),
-    bootId: ns?.bootId ?? null,
-    pidNs: ns?.pidNs ?? null,
+    ...currentProcessIdentity(),
     token,
     createdAt: Date.now(),
   };

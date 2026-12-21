@@ -19,6 +19,7 @@ const VALID_KINDS_BY_GROUP: Readonly<Record<string, ReadonlySet<string>>> = {
   sns: new Set(["message_image"]),
   reading: new Set(["illustration"]),
 };
+const EXPECTED_GENERATION_RE = /^[a-f0-9]{6,64}$/i;
 
 function formatBytesKb(bytes: number): string {
   if (bytes >= 1048576) return `${(bytes / 1048576).toFixed(2)} MiB`;
@@ -182,6 +183,17 @@ export function registerArtworkTools(
           true,
         );
       }
+      let expectedGeneration: string | undefined;
+      if (args.expected_generation !== undefined) {
+        const trimmed = args.expected_generation.trim();
+        if (!EXPECTED_GENERATION_RE.test(trimmed)) {
+          return replyTextOnly(
+            "参数无效：expected_generation 必须是 6–64 位十六进制代际标识或其前缀（不能包含空白或非十六进制字符）。",
+            true,
+          );
+        }
+        expectedGeneration = trimmed.toLowerCase();
+      }
       if (!artwork) {
         return replyTextOnly(
           "图片资产功能当前处于关闭状态（EF_ARTWORK_MODE=off）。",
@@ -192,7 +204,7 @@ export function registerArtworkTools(
       const outcome = await artwork.getArtworkImage({
         artworkId: args.artwork_id.trim(),
         variant: args.variant ?? "large",
-        expectedGeneration: args.expected_generation,
+        expectedGeneration,
       });
       if (!outcome.ok) {
         return replyTextOnly(outcome.message, outcome.isError);

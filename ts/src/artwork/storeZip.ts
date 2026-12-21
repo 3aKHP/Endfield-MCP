@@ -8,11 +8,19 @@
  * magic bytes.
  */
 import { compareCodeUnits, crc32, hasValidImageMagic, sha256Hex } from "./canonical.js";
+import {
+  ARTWORK_MEMBER_PATTERN,
+  ARTWORK_PART_MAX_BYTES,
+  ARTWORK_PART_MAX_MEMBERS,
+  ZIP_LOCAL_HEADER_FIXED_BYTES,
+} from "./constants.js";
 
-export const ARTWORK_PART_MAX_BYTES = 512 * 1024 * 1024;
-export const ARTWORK_PART_MAX_MEMBERS = 65535;
-export const ARTWORK_MEMBER_PATTERN =
-  /^objects\/([0-9a-f]{2})\/([0-9a-f]{64})\.(webp|png)$/;
+export {
+  ARTWORK_MEMBER_PATTERN,
+  ARTWORK_PART_MAX_BYTES,
+  ARTWORK_PART_MAX_MEMBERS,
+  ZIP_LOCAL_HEADER_FIXED_BYTES,
+};
 
 const LFH_SIG = 0x04034b50;
 const CD_SIG = 0x02014b50;
@@ -20,7 +28,7 @@ const EOCD_SIG = 0x06054b50;
 const ZIP_VERSION = 20;
 const ZIP_MOD_TIME = 0x0000;
 const ZIP_MOD_DATE = 0x0021;
-const LFH_FIXED_BYTES = 30;
+const LFH_FIXED_BYTES = ZIP_LOCAL_HEADER_FIXED_BYTES;
 const CD_FIXED_BYTES = 46;
 const EOCD_FIXED_BYTES = 22;
 
@@ -278,6 +286,7 @@ export function sliceVerifiedMember(
   member: string,
   offset: number,
   bytes: number,
+  expectedCrc32?: number,
 ): Uint8Array {
   const parsed = parseMemberPath(member);
   const minOffset = LFH_FIXED_BYTES + member.length;
@@ -290,6 +299,9 @@ export function sliceVerifiedMember(
   const slice = zipBytes.subarray(offset, offset + bytes);
   if (!hasValidImageMagic(slice, parsed.mime)) {
     throw new StoreZipError(`成员 ${member} 未通过 ${parsed.mime} 魔数校验`);
+  }
+  if (expectedCrc32 !== undefined && crc32(slice) !== expectedCrc32) {
+    throw new StoreZipError(`成员 ${member} CRC-32 校验不匹配`);
   }
   const actualSha = sha256Hex(slice);
   if (actualSha !== parsed.sha256) {

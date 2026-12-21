@@ -15,9 +15,9 @@
  *   5. import the shared synthetic fixture (`tests/fixtures/reading`) with
  *      `story import`, auto-install off and a temporary `EF_STORY_HOME`
  *   6. stdio handshake with the installed binary against the imported store:
- *      `initialize`, then `tools/list` with exactly the eight tools
+ *      `initialize`, then `tools/list` with exactly the nine tools
  *   7. smoke scripts with `EF_BIN=<prefix>/bin/endfield-mcp`: smoke-fixture
- *      always (all eight tools over the synthetic package, no snapshot and
+ *      always (all nine tools over the synthetic package, no snapshot and
  *      no network), smoke-http always (no-snapshot path, plus the snapshot
  *      path with `--smoke-db`), smoke-stdio only when `--smoke-db` names a
  *      snapshot database — its assertions target the sample snapshot
