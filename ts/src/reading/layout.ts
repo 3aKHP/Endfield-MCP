@@ -50,6 +50,8 @@ export async function ensureLayout(paths: StorePaths): Promise<void> {
   });
   await assertNotSymlink(paths.generations, "generations");
   await assertNotSymlink(paths.staging, "staging");
+  await assertNotSymlink(join(paths.home, "current"), "current");
+  await assertNotSymlink(join(paths.home, "previous"), "previous");
   for (const dir of [paths.home, paths.generations, paths.staging]) {
     await mkdir(dir, { recursive: true }).catch(() => undefined);
   }
@@ -60,8 +62,10 @@ export async function readPointer(
   paths: StorePaths,
   name: PointerName,
 ): Promise<string | null> {
+  const pointerPath = join(paths.home, name);
+  await assertNotSymlink(pointerPath, name);
   try {
-    const value = (await readFile(join(paths.home, name), "utf8")).trim();
+    const value = (await readFile(pointerPath, "utf8")).trim();
     return /^[a-f0-9]{64}$/.test(value) ? value : null;
   } catch {
     return null;

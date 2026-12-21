@@ -431,6 +431,7 @@ async function promote(
       );
     });
   }
+  await preflightGenerationSymlinks(paths);
   if (before !== info.snapshot) {
     if (before) await writePointer(paths, "previous", before);
     await writePointer(paths, "current", info.snapshot);
@@ -442,8 +443,8 @@ async function promote(
   };
 }
 
-/** Caller holds the lock. Record when a generation stops being current or previous. */
-async function stampRetirement(paths: StorePaths): Promise<void> {
+/** Verify `generations/` and every non-hidden generation entry are not symlinks before mutating pointers or meta. */
+async function preflightGenerationSymlinks(paths: StorePaths): Promise<void> {
   await assertNotSymlink(paths.generations, "generations");
   const names = await readdir(paths.generations).catch((err: NodeJS.ErrnoException) => {
     if (err.code === "ENOENT") return [] as string[];
@@ -453,6 +454,11 @@ async function stampRetirement(paths: StorePaths): Promise<void> {
     if (name.startsWith(".")) continue;
     await assertNotSymlink(generationPath(paths, name), `generations/${name}`);
   }
+}
+
+/** Caller holds the lock. Record when a generation stops being current or previous. */
+async function stampRetirement(paths: StorePaths): Promise<void> {
+  await preflightGenerationSymlinks(paths);
   const used = new Set([
     await readPointer(paths, "current"),
     await readPointer(paths, "previous"),

@@ -157,6 +157,8 @@ async function hasLegacyStoryPointer(pointerPath: string): Promise<boolean> {
 }
 
 async function isPositivelyLegacyStoryStore(home: string): Promise<boolean> {
+  await assertNotSymlink(join(home, "current"), "current");
+  await assertNotSymlink(join(home, "previous"), "previous");
   if (await hasLegacyStoryPointer(join(home, "current"))) return true;
   if (await hasLegacyStoryPointer(join(home, "previous"))) return true;
   return hasGenerationMarkerFile(home, "endfield.sqlite.manifest.json");
@@ -169,7 +171,7 @@ async function isValidLegacyStoryLockDir(lockDir: string): Promise<boolean> {
   } catch {
     return false;
   }
-  const allowedLockFiles = new Set(["owner", "beat", ".lock", "owner.json"]);
+  const allowedLockFiles = new Set(["owner", "beat", "owner.json"]);
   for (const child of children) {
     if (!allowedLockFiles.has(child)) return false;
     const childPath = join(lockDir, child);

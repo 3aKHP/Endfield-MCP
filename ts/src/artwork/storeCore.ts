@@ -386,7 +386,13 @@ export async function resolvePinnedGenerationDirNames(
     }
     try {
       const m = parseArtworkManifest(JSON.parse(await readFile(manifestPath, "utf8")));
-      if (artworkTag(m.versions.res, m.revision) === pin) {
+      const mTag = artworkTag(m.versions.res, m.revision);
+      if (strict && !matchesGenerationDirName(dirName, mTag, m.generation)) {
+        throw new Error(
+          `代际目录 ${dirName} 的清单标识（${mTag} / ${m.generation.slice(0, 12)}）与目录名不一致，无法安全确认固定代际 ${pin}`,
+        );
+      }
+      if (mTag === pin) {
         matched.push(dirName);
       } else if (hexPin && m.generation.startsWith(hexPin)) {
         matched.push(dirName);

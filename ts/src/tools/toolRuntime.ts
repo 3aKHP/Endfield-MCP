@@ -35,12 +35,12 @@ const MIB = 1024 * 1024;
 const PRIVATE_KEYS = new Set(["query", "target", "name", "title", "speaker"]);
 const FS_ERRNO_RE =
   /^(?:EACCES|EBUSY|EEXIST|EIO|EISDIR|ELOOP|EMFILE|ENAMETOOLONG|ENFILE|ENOENT|ENOSPC|ENOTDIR|ENOTEMPTY|EPERM|EROFS|EXDEV)$/;
-const HTTP_URL_RE = /https?:\/\/[^\s'"`<>，。；：！？）》】」』]+/gi;
+const HTTP_URL_RE = /https?:\/\/[^\s'"`<>“”‘’、，。；：！？）》】」』]+/gi;
 const HOST_PATH_RES: readonly RegExp[] = [
   /[A-Za-z]:[\\/]/,
   /\\\\[^\s]+/,
-  /(?:^|[\s:'"`(=,;，。；：！？（【「『\\[])\/[^\s'"`<>」』】）\]]+/,
-  /[\u4e00-\u9fff]\/(?:[A-Za-z0-9._-]+|[^\s'"`<>」』】）\]]+\/[^\s'"`<>」』】）\]]+)/,
+  /(?:^|[\s:'"`(=,;!?()[\]{}<>“”‘’、，。；：！？（）【】「」『』《》])\/[^\s'"`<>“”‘’、，。；：！？）」』】》\]]+/,
+  /[\u4e00-\u9fff]\/(?:[A-Za-z0-9._-]+|[^\s'"`<>“”‘’、，。；：！？）」』】》\]]+\/[^\s'"`<>“”‘’、，。；：！？）」』】》\]]+)/,
 ];
 const HTTP_SAFE_STORAGE_ERROR =
   "请求处理失败，请检查服务端日志或联系管理员。";

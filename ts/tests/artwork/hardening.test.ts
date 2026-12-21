@@ -287,6 +287,8 @@ describe("final review surgical hardening regressions", () => {
   test("B8: HTTP path redaction covers CJK brackets, unseparated CJK/path, ordinary errors, and /health", async () => {
     const leakSamples = [
       "无法打开「/用户/私人 目录/db.sqlite」",
+      "无法打开“/srv/private/db.sqlite”",
+      "路径、/memory/x",
       "打开/home/user/db.sqlite失败",
       "read:/workspace/private/thing",
       "C:/Users/Fred/db.sqlite",
@@ -371,50 +373,42 @@ describe("final review surgical hardening regressions", () => {
 
   test("S3 & S4: lore WeakMap keeps contentId absent in JSON; manifest requires 5 groups & digest-first conflict beats snapshot match", async () => {
     const root = makeSandbox();
-    const opened = await openPackage(join(root, "reading-s3"));
+    const opened = await openPackage(join(root, "reading-s3"), {});
     try {
-      const memStore: JsonStore = {
-        snapshot: opened.reader.snapshot,
-        has: (rel) =>
-          rel === "RichContentTable.json" ||
-          rel === "prts/PrtsAllItem.json" ||
-          rel === "prts/PrtsFirstLv.json" ||
-          rel === "prts/PrtsCategory.json" ||
-          rel === "wiki/WikiEntryDataTable.json" ||
-          rel === "wiki/WikiGroupTable.json" ||
-          rel === "tables/TextTable.json" ||
-          rel === "tables/I18nTextTable_CN.json",
-        readJson: <T,>(rel: string): T => {
-          const map: Record<string, unknown> = {
-            "tables/TextTable.json": { "100": "100" },
-            "tables/I18nTextTable_CN.json": { "100": "正文 <image>reading_fixture_tag</image>" },
-            "RichContentTable.json": {
-              rc_fixture_2: {
-                title: { id: "0", text: "测试文献" },
-                contentList: [{ content: { id: "0", text: "正文 <image>reading_fixture_tag</image>" } }],
-              },
-            },
-            "prts/PrtsAllItem.json": {
-              prts_test_1: {
-                id: "prts_test_1",
-                name: { id: "0", text: "测试文献" },
-                type: "document",
-                firstLvId: "grp_1",
-                order: 1,
-                desc: { id: "0", text: "" },
-                contentId: "rc_fixture_2",
-              },
-            },
-            "prts/PrtsFirstLv.json": {
-              grp_1: { firstLvId: "grp_1", categoryId: "cat_1", name: { id: "0", text: "组" }, itemIds: ["prts_test_1"] },
-            },
-            "prts/PrtsCategory.json": { cat_1: { id: "cat_1", name: { id: "0", text: "类" }, order: 1 } },
-            "wiki/WikiEntryDataTable.json": {},
-            "wiki/WikiGroupTable.json": {},
-          };
-          return map[rel] as T;
+      const memData: Record<string, unknown> = {
+        "tables/TextTable.json": { "100": "100" },
+        "tables/I18nTextTable_CN.json": { "100": "正文 <image>reading_fixture_tag</image>" },
+        "RichContentTable.json": {
+          rc_fixture_2: {
+            title: { id: "0", text: "测试文献" },
+            contentList: [{ content: { id: "0", text: "正文 <image>reading_fixture_tag</image>" } }],
+          },
         },
-        readJsonInt64Safe: <T,>(rel: string): T => memStore.readJson<T>(rel),
+        "prts/PrtsAllItem.json": {
+          prts_test_1: {
+            id: "prts_test_1",
+            name: { id: "0", text: "测试文献" },
+            type: "document",
+            firstLvId: "grp_1",
+            order: 1,
+            desc: { id: "0", text: "" },
+            contentId: "rc_fixture_2",
+          },
+        },
+        "prts/PrtsFirstLv.json": {
+          grp_1: { firstLvId: "grp_1", categoryId: "cat_1", name: { id: "0", text: "组" }, itemIds: ["prts_test_1"] },
+        },
+        "prts/PrtsCategory.json": { cat_1: { id: "cat_1", name: { id: "0", text: "类" }, order: 1 } },
+        "wiki/WikiEntryDataTable.json": {},
+        "wiki/WikiGroupTable.json": {},
+      };
+      const memStore: JsonStore = {
+        exists: (rel: string): boolean => Object.hasOwn(memData, rel),
+        readText: (rel: string): string => JSON.stringify(memData[rel]),
+        readJson: <T,>(rel: string): T => memData[rel] as T,
+        readJsonInt64Safe: <T,>(rel: string): T => memData[rel] as T,
+        describe: (): string => "mem-store",
+        close: (): void => undefined,
       };
       bindTextStore(memStore);
       bindWorldviewStore(memStore);
