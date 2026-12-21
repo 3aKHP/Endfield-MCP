@@ -6,16 +6,16 @@ _Last updated: 2026-12-22_
 
 | 实现 | 版本 | 状态 |
 |------|------|------|
-| TypeScript（Bun） | `0.5.2`（`main`）/ `0.6.0-dev.0`（`dev` 候选） | `main` 稳定版为 `0.5.2`（8 工具 + 文本快照 `r1`）；`dev` 已完成 `0.6.0` 图片资产阶段 A（`efdp-artwork/v1`、第 9 工具 `ef_artwork`、只读投影联动、首发 `r1` 锚点及 Codex / Claude Code / Gemini / Streamable HTTP 实测；RikkaHub 与 Antigravity UI 展示按维护者裁定留待上线后观察） |
+| TypeScript（Bun） | `0.6.0` | 已发布（2026-12-22）——新增 `efdp-artwork/v1` 图片资产阶段 A、第 9 工具 `ef_artwork`、文本只读投影联动、首发 `r1` 锚点及 `reading` 存储与租约加固；沿用 `reading-r1` 文本快照并保持默认 `EF_ARTWORK_MODE=off` |
 
-- 当前工具：`dev` 为 **9 个**（6 快照 + 1 图片 + 2 Wiki；`main` `v0.5.2` 为 8 个）
+- 当前工具：9 个（6 快照 + 1 图片 + 2 Wiki）
 - 单实现：仅 TypeScript / Bun（不搞双实现——TS 一套覆盖 stdio + HTTP）
-- 兼容性预期：1.0 前工具名/必填参数可变；1.0 后冻结（参考 PRTS-MCP 政策）。本轮为破坏性切换：19 个旧工具不保留别名
+- 兼容性预期：1.0 前工具名/必填参数可变；1.0 后冻结（参考 PRTS-MCP 政策）。`0.5.0` 起 19 个旧工具不保留别名
 
 ## 当前分支
 
-- `main` — `v0.5.2`（最新公开发布，8 工具 + 文本快照 `r1`）
-- `dev` — `0.6.0-dev.0`，已完成 `0.6.0` 图片资产阶段 A、`r1` 首发锚点与门禁升级，待合并至 `main` 发版 `v0.6.0`
+- `main` — `v0.6.0`（最新公开发布，9 工具 + 文本快照 `r1` + 图片资产阶段 A 首发 `r1` 锚点）
+- `dev` — 日常开发集成分支（合入 `v0.6.0` 后推进至 `0.7.0-dev.0`）
 
 ## 数据源
 
@@ -33,7 +33,7 @@ _Last updated: 2026-12-22_
 
 Wiki 内容以英文为主；调用方 LLM 负责桥接到用户语言。快照按语言逐语言核对覆盖统计，工具描述与项目文档使用中文。
 
-## 工具清单（9 个，`0.6.0` 候选；`v0.5.2` 为 8 个）
+## 工具清单（9 个，`v0.6.0`）
 
 | # | 工具 | 数据源 | 版本 |
 |---|------|--------|------|
@@ -81,7 +81,7 @@ Endfield-MCP/
 │   │   │   ├── stdio.ts         # StdioServerTransport 封装
 │   │   │   └── http.ts          # Stateless Streamable HTTP（`/health` 无可用快照时 503）
 │   │   └── utils/
-│   ├── tests/                   # bun:test（0.6.0-dev.0 实测 305 pass / 28 skip，零网络；含 `tests/reading/` 与 `tests/artwork/` 门禁基线）
+│   ├── tests/                   # bun:test（v0.6.0 实测 305 pass / 28 skip，零网络；含 `tests/reading/` 与 `tests/artwork/` 门禁基线）
 │   ├── scripts/
 │   │   ├── build.ts             # tsc emit 构建
 │   │   ├── pack-check.ts        # 打包检查：pack → 内容清单 → 干净安装 → 夹具导入与工具握手
@@ -114,16 +114,16 @@ Endfield-MCP/
 └── README.md                    # 面向用户的说明
 ```
 
-## 验收状态（`0.5.2`，`r1` 正式发布快照实测）
+## 验收状态（`0.6.0`，`reading-r1` + `artwork-r1` 正式发布实测）
 
-受纳快照：`869ef717…`（365,023,232 B，`rules=2`，tag `reading-initial_12641590-7_main_12641590-7-r1`）；跨代际对照为旧代 `b2fed4e0…`（363,864,064 B，同规则旧游戏构建）。下表包含 `v0.5.2` 复测结果及 `v0.5.0` 首发全量演练的延续项（各自标注版本）。
+受纳文本快照：`869ef717…`（365,023,232 B，`rules=2`，tag `reading-initial_12641590-7_main_12641590-7-r1`）；受纳图片资产：`2ccaeabcdc37…`（tag `artwork-initial_12641590-7_main_12641590-7-r1`，331 件作品，清单 SHA-256 `5e06fb12…`）。下表包含 `v0.6.0` 全量复测与图片资产实测结果，以及 `v0.5.0`/`v0.5.2` 首发演练的延续项（各自标注版本）。
 
 | 检查项 | 结果 |
 |--------|------|
-| `bun run typecheck` | ✅ 零错误（Bun 1.3.14，`v0.5.2`） |
-| `bun test` | ✅ **245 pass / 28 skip / 0 fail**（Linux，零网络；Windows CI 矩阵 **243 pass / 30 skip / 0 fail**，2 条平台专属用例按设计跳过；真库腿 `EF_STORY_DB=<库> bun test` 0 fail，其中 `reader.integration.test.ts` + `scene-text-navigation.test.ts` 36/36 通过） |
-| CI 矩阵（GitHub Actions `v0.5.2` `a95bc9d`：ubuntu + windows 双平台 test job 与 Linux package job） | ✅ 三 job 全过：Linux test ~53 s（**245 pass / 28 skip / 0 fail**）、Windows test ~2m43s（**243 pass / 30 skip / 0 fail**，传 `--timeout 60000` 适配文件锁释放等待）、打包检查 ~1m10s |
-| 验收门禁 `accept:reading`（`v0.5.0` 候选三件套，零网络） | ✅ exit 0；安装 10.6 s + 检查 20.6 s，共 2167 次调用，墙钟 34.7 s（共享机器带载测量）。数字：591 任务 / 1983 页 / 50295 行；主线 1.1 默认 63 页/2014 行 + guide+appendix 68 页/2174 行/149 步；邀约提弗洛斯 13 页/392 行/38 步；与随仓基线比较 `failures=[] notes=[] problems=[]` |
+| `bun run typecheck` | ✅ 零错误（Bun 1.3.14，`v0.6.0`） |
+| `bun test` | ✅ **305 pass / 28 skip / 0 fail**（Linux，零网络，33 个测试文件 / 1,940 assertions，`v0.6.0`；Windows CI 矩阵通过 `--timeout 60000`；真库腿 `EF_STORY_DB=<库> bun test` 0 fail） |
+| CI 矩阵（GitHub Actions `v0.6.0`：ubuntu + windows 双平台 test job 与 Linux package job） | ✅ 三 job 全过：Linux test ~1m4s（**305 pass / 28 skip / 0 fail**）、Windows test ~4m6s（传 `--timeout 60000` 适配文件锁释放等待）、打包检查 ~1m15s |
+| 验收门禁 `accept:reading`（`v0.6.0` 对应真实 `reading-r1` 三件套，零网络） | ✅ exit 0；安装 4.8 s + 检查 10.9 s，共 2,188 次调用（9 工具基线 + 6 次默认纯文本模式复核）。数字：591 任务 / 1,983 页 / 50,295 行；主线 1.1 默认 63 页/2,014 行 + guide+appendix 68 页/2,174 行/149 步；邀约提弗洛斯 13 页/392 行/38 步；与随仓基线比较 `failures=[] notes=[] problems=[]` |
 | 打包检查 `pack-check.ts --smoke-db`（`v0.5.0` 真快照腿） | ✅ exit 0（80 s）；tarball `endfield-mcp-0.5.0.tgz` 200587 B（sha256 `2f82324b…61280`，226 entries），三次运行逐字节相同；安装后的 0.5.0 bin 依次过 stdio 握手（8 工具）、smoke-fixture（24 项）、smoke-http 两腿、smoke-stdio（真库 111 次调用）。复测曾因 `smoke-http.ts` 未跟进 `retryHint()` 改动的一条旧断言失败，断言已修复，修复后同一代码上复跑通过 |
 | 全量驱动遍历（`v0.5.0` loopback HTTP） | ✅ 6089 次调用 0 错误（墙钟 2:59）；592 范围 / 58007 行 / 2186 页遍历 0 失败；ADR-0003 对照 219/220 可检索并打开（唯一缺失 `cutscene_e0m2_2_03`，所属场景仍可解析）；150 条未知引用集合与上一轮逐条一致，阅读内容与上一轮逐字节一致（报告对比零内容差异）。延迟 p50 12.2 ms / p95 57.5 ms / max 531 ms，RSS ≈215 MiB（共享机器带载，仅作参考） |
 | 启动到可用（`v0.5.0` 真快照，5 次） | ✅ 中位 863 ms（678–1269 ms，共享机器带载波动；含绑定代际时的 `quick_check`），五次均正确报告代际 `869ef7172a82` |
@@ -134,8 +134,8 @@ Endfield-MCP/
 | live Wiki 探测（`smoke-live.ts`） | ✅ 描述性 bot UA 实测 `ef_wiki_search` 3679 hits、`ef_wiki_page` 五种 action 全过（2026-12-18 实测）；浏览器风格 UA 同环境收到 403 JS 质询（旧默认已弃用） |
 | live 发布发现（`smoke-sync.ts`） | ✅ 首个 `reading-` 发布上线后实测：发现 `reading-initial_12641590-7_main_12641590-7-r1`，经正式发布客户端下载校验并装入临时 store（exit 0，安装 107 s），随后对已装入的代际完成 stdio 冒烟 |
 | 生产部署 | ✅ `endfield-mcp@0.5.2` 已通过 CD 流水线（npm OIDC Trusted Publishing + GitHub Release）正式发布并配合 `r1` 快照在线运行 |
-| 图片资产首发 `r1` 实测（`0.6.0-dev.0`，2026-12-21） | ✅ 正式发布 `artwork-initial_12641590-7_main_12641590-7-r1`（331 件作品 / 355 条绑定 / 10 分片共 677 MiB，`large` WebP P50 89.9 KB / P99 316.9 KB / Max 422.2 KB，0 解码失败）；真实 `endfield-mcp artwork sync` 从 GitHub Releases 同步 6 个 `preview+large` 分片（37.65 MiB，662 对象）+ 同代增补 `--original` 复用 662 CAS 对象 + `artwork verify --deep` 993/993 对象全过，与 `reading-r1` 配对状态为 `verified` |
-| 多客户端 `tools/call` 与视觉识图实测（`0.6.0-dev.0`，`EF_STRUCTURED=1`） | ✅ **已实测**：Codex（`gpt-6.3-astra`，7/7 成功，5/5 收到 `image/webp`，`PreferStructured` 零丢失，主体识图准确）、Claude Code（7/7 成功，5/5 收到 `image/webp`，主体识图准确）、Gemini 直接目视核验（5/5 清晰无暗边）及 Streamable HTTP 传输链路（`/health` 200、`tools/list` 9 工具 12,928 B、超 3.5 MiB 原图软拒且不泄露本地路径）。**上线后延后项**：RikkaHub 与 Antigravity UI 实机展示验证经维护者裁定留待 `0.6.0` 部署后线上实测（默认 `EF_ARTWORK_MODE=off`，可零成本回退）。注：不按 Alpha 合成的视觉后端（OpenAI）会在透明立绘/阅读插图外围显露 `alpha=0` 区域残留 RGB 色块，但不影响主体识图，后续可通过编码器版本升级清理 `alpha=0` 像素 RGB 优化 |
+| 图片资产首发 `r1` 实测（`v0.6.0`，2026-12-21） | ✅ 正式发布 `artwork-initial_12641590-7_main_12641590-7-r1`（331 件作品 / 355 条绑定 / 10 分片共 677 MiB，`large` WebP P50 89.9 KB / P99 316.9 KB / Max 422.2 KB，0 解码失败）；真实 `endfield-mcp artwork sync` 从 GitHub Releases 同步 6 个 `preview+large` 分片（37.65 MiB，662 对象）+ 同代增补 `--original` 复用 662 CAS 对象 + `artwork verify --deep` 993/993 对象全过，与 `reading-r1` 配对状态为 `verified` |
+| 多客户端 `tools/call` 与视觉识图实测（`v0.6.0`，`EF_STRUCTURED=1`） | ✅ **已实测**：Codex（`gpt-6.3-astra`，7/7 成功，5/5 收到 `image/webp`，`PreferStructured` 零丢失，主体识图准确）、Claude Code（7/7 成功，5/5 收到 `image/webp`，主体识图准确）、Gemini 直接目视核验（5/5 清晰无暗边）及 Streamable HTTP 传输链路（`/health` 200、`tools/list` 9 工具 12,928 B、超 3.5 MiB 原图软拒且不泄露本地路径）。**上线后延后项**：RikkaHub 与 Antigravity UI 实机展示验证经维护者裁定留待 `0.6.0` 部署后线上实测（默认 `EF_ARTWORK_MODE=off`，可零成本回退）。注：不按 Alpha 合成的视觉后端（OpenAI）会在透明立绘/阅读插图外围显露 `alpha=0` 区域残留 RGB 色块，但不影响主体识图，后续可通过编码器版本升级清理 `alpha=0` 像素 RGB 优化 |
 
 ## 已知遗留
 

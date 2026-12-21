@@ -6,6 +6,8 @@ versioning follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.6.0] — 2026-12-22 — Artwork Stage A (`efdp-artwork/v1`), `ef_artwork` tool, and reading hardening
+
 ### Added
 
 - **Artwork Stage A (`efdp-artwork/v1`) contract, local store, anchor, CLI, and `ef_artwork` tool.** Adds read-only contract/manifest/index/strict non-ZIP64 `STORE` ZIP verification (including `readingPairing` schema/rules validation and full 5-group pairing checks), first-release anchor (`ts/src/artwork/anchor.ts`, pinned to verified `artwork-initial_12641590-7_main_12641590-7-r1` manifest SHA-256 `5e06fb12…`, enforced in `artwork sync` and reported in `artwork status`), content-addressed local store (`EF_ARTWORK_HOME`) with `.store-kind` isolation from `story` stores, immutable `<tag>--<gen12>-<8hex>` generation directories, conservative single-writer locking, cross-process generation read leases, safe quarantine-and-recheck GC (`prune`), early durable `tx-intent.json` protection with deep pre-promotion CAS verification, 128 MiB disk-headroom pre-checks, safe concurrent subscription reconciliation, single-lease `export` (protecting `EF_STORY_DB` and SQLite sidecars), `endfield-mcp artwork <status|sync|import|rollback|verify|prune|export>` CLI subcommands, the ninth MCP tool `ef_artwork` (`list` / `get`, default WebP `preview`/`large` and optional PNG `original` with `EF_ARTWORK_MAX_INLINE_BYTES` / `EF_ARTWORK_MAX_ORIGINAL_BYTES` bounds, symlink-checked bounded CAS reads, and no `outputSchema`/`structuredContent`), ADR-0006 (`Accepted`), `docs/admin/artwork-workflow.md`, updated `README.md`/`STATUS.md`/`ROADMAP.md` 9-tool documentation, and mirrored 3-generation synthetic fixtures (`g1` / `g2` / `g3`).
