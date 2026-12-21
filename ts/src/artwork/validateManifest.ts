@@ -1,5 +1,9 @@
 /** Strict parser for `artwork.manifest.json` (`efdp-artwork/v1` §4). */
 import {
+  ARTWORK_READING_SCHEMA,
+  ARTWORK_SUPPORTED_READING_RULES,
+} from "./constants.js";
+import {
   ARTWORK_COVERAGE_MAX_BYTES,
   ARTWORK_GROUP_PATTERN,
   ARTWORK_INDEX_GROUP_ID_PATTERN,
@@ -46,7 +50,17 @@ function parseReadingPairing(
 ): ArtworkReadingPairing {
   const rec = asRecord(raw, "manifest.readingPairing");
   const readingSchema = nonEmptyString(rec, "readingSchema", "manifest.readingPairing");
+  if (readingSchema !== ARTWORK_READING_SCHEMA) {
+    throw new ArtworkContractError(
+      `不支持的配对文本快照协议：${readingSchema}（预期 ${ARTWORK_READING_SCHEMA}）`,
+    );
+  }
   const readingRules = intRange(rec, "readingRules", "manifest.readingPairing", 1);
+  if (!ARTWORK_SUPPORTED_READING_RULES.includes(readingRules)) {
+    throw new ArtworkContractError(
+      `不支持的配对文本快照规则版本：${readingRules}`,
+    );
+  }
   const rawSnap = field(rec, "readingSnapshot", "manifest.readingPairing");
   if (rawSnap !== null && (typeof rawSnap !== "string" || !HEX64.test(rawSnap))) {
     throw new ArtworkContractError("manifest.readingPairing.readingSnapshot 格式无效");

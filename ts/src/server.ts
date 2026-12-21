@@ -123,12 +123,10 @@ async function main(): Promise<void> {
   }
 
   // Fail fast if story and artwork stores overlap or nest before either runtime
-  // can stage, auto-install, or write `.store-kind` into either directory.
-  if (
-    !cfg.story.explicitDatabase &&
-    cfg.artwork.mode !== "off" &&
-    !cfg.artwork.configError
-  ) {
+  // can stage, auto-install, or write `.store-kind` into either directory —
+  // even when EF_ARTWORK_MODE=off or artwork config is invalid, so story
+  // startup/staging can never clobber a nested artwork store.
+  if (!cfg.story.explicitDatabase) {
     await assertDistinctStorePaths(cfg.story.home, cfg.artwork.home);
   }
 

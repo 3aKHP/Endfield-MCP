@@ -17,11 +17,11 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 
 import pkg from "../package.json" with { type: "json" };
-import { parseArtworkTag, rankArtworkResVersion } from "./artwork/canonical.js";
 import {
   ARTWORK_GROUP_PATTERN,
   ARTWORK_INITIAL_GROUPS,
 } from "./artwork/constants.js";
+import { parseArtworkTag, rankArtworkResVersion } from "./artwork/tag.js";
 
 // ---------------------------------------------------------------------------
 // Wiki endpoint constants

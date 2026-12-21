@@ -7,6 +7,11 @@
  * `efdp-reading/v1`.
  */
 import type { ReadingAccess } from "../reading/access.js";
+import {
+  ARTWORK_MATCHED_INDEX_GROUPS,
+  ARTWORK_READING_SCHEMA,
+  ARTWORK_SUPPORTED_READING_RULES,
+} from "./constants.js";
 import type { InstalledArtworkGeneration } from "./store.js";
 
 export type PairingStatus = "verified" | "unverified" | "conflict";
@@ -43,10 +48,13 @@ export function readProvenanceFromReading(
 
 /**
  * Evaluate three-state cross-snapshot pairing (`verified | unverified | conflict`):
- * - `verified`: exact `readingSnapshot` match, or every `matchedIndexGroups` digest
- *   matches `provenance.indexes` verbatim;
+ * - requires supported `readingSchema` (`efdp-reading/v1`) and `readingRules` (`[2]`),
+ *   plus all required `ARTWORK_MATCHED_INDEX_GROUPS` declared in the manifest;
+ * - `verified`: exact `readingSnapshot` match (with all required comparison groups
+ *   declared), or every `matchedIndexGroups` digest matches `provenance.indexes`;
  * - `conflict`: any compared group digest contradicts `provenance.indexes`;
- * - `unverified`: missing text snapshot or missing compared group digest.
+ * - `unverified`: unsupported schema/rules, missing text snapshot, or missing
+ *   required/compared group digest.
  */
 export function evaluatePairingStatus(
   gen: InstalledArtworkGeneration,
@@ -54,6 +62,17 @@ export function evaluatePairingStatus(
 ): PairingStatus {
   const pairing = gen.manifest.readingPairing;
   if (
+    pairing.readingSchema !== ARTWORK_READING_SCHEMA ||
+    !ARTWORK_SUPPORTED_READING_RULES.includes(pairing.readingRules)
+  ) {
+    return "unverified";
+  }
+  const declaredSet = new Set(pairing.matchedIndexGroups);
+  const hasAllRequiredGroups = ARTWORK_MATCHED_INDEX_GROUPS.every(
+    (g) => declaredSet.has(g) && Boolean(pairing.indexDigests[g]),
+  );
+  if (
+    hasAllRequiredGroups &&
     pairing.readingSnapshot &&
     prov.snapshot &&
     pairing.readingSnapshot === prov.snapshot
@@ -61,11 +80,11 @@ export function evaluatePairingStatus(
     return "verified";
   }
   if (!prov.indexes) return "unverified";
-  let missingAny = false;
+  let missingAny = !hasAllRequiredGroups;
   for (const group of pairing.matchedIndexGroups) {
     const expected = pairing.indexDigests[group];
     const actual = prov.indexes[group];
-    if (!actual) {
+    if (!expected || !actual) {
       missingAny = true;
       continue;
     }

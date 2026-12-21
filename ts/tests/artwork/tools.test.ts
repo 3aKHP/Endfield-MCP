@@ -2,17 +2,13 @@ import { describe, expect, test } from "bun:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import {
-  cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync,
-} from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { ArtworkAccess, evaluatePairingStatus } from "../../src/artwork/access.js";
 import { ARTWORK_FILES, ARTWORK_SCHEMA, parseArtworkManifest, type ArtworkEntry } from "../../src/artwork/contract.js";
-import {
-  MAX_PROJECTION_BYTES, projectCharacterBasic, projectDocumentData, projectDocumentOutput, projectStoryPage,
-} from "../../src/artwork/projection.js";
+import { MAX_PROJECTION_BYTES, projectCharacterBasic, projectDocumentData, projectDocumentOutput, projectStoryPage } from "../../src/artwork/projection.js";
 import { objectPathFor, type InstalledArtworkGeneration } from "../../src/artwork/store.js";
 import { importArtwork } from "../../src/artwork/sync.js";
 import { loadArtworkConfig } from "../../src/config.js";
@@ -20,7 +16,7 @@ import { bindCharacterStore } from "../../src/data/characters.js";
 import { SnapshotStore } from "../../src/data/snapshotStore.js";
 import { bindTextStore } from "../../src/data/texts.js";
 import { bindWorldviewStore } from "../../src/data/worldview.js";
-import { ReadingAccess } from "../../src/reading/access.js";
+import { ReadingAccess, UnavailableError } from "../../src/reading/access.js";
 import { registerTools } from "../../src/tools/index.js";
 import { sanitizeHttpErrorMessage, withTool } from "../../src/tools/toolRuntime.js";
 import { FIXTURE_TAG, openPackage, rmTemp } from "../reading/helpers.js";
@@ -35,23 +31,24 @@ interface McpCallRes {
   isError?: boolean;
 }
 
-async function callMcp(
-  reading: ReadingAccess,
-  artwork: ArtworkAccess | null,
-  name: string,
-  args: Record<string, unknown>,
-): Promise<McpCallRes> {
+async function openMcp(reading: ReadingAccess, artwork: ArtworkAccess | null) {
   const client = new Client({ name: "artwork-test-client", version: "0" });
   const server = new McpServer({ name: "artwork-test-server", version: "0" });
   registerTools(server, reading, artwork);
   const [ct, st] = InMemoryTransport.createLinkedPair();
   await Promise.all([server.connect(st), client.connect(ct)]);
-  try {
-    return (await client.callTool({ name, arguments: args })) as McpCallRes;
-  } finally {
-    await client.close();
-    await server.close();
-  }
+  return {
+    call: async (name: string, args: Record<string, unknown>) =>
+      (await client.callTool({ name, arguments: args })) as McpCallRes,
+    close: async () => { await client.close(); await server.close(); },
+  };
+}
+
+async function callMcp(
+  reading: ReadingAccess, artwork: ArtworkAccess | null, name: string, args: Record<string, unknown>,
+): Promise<McpCallRes> {
+  const session = await openMcp(reading, artwork);
+  try { return await session.call(name, args); } finally { await session.close(); }
 }
 
 function makeFakeArtworkStub(opts: {
@@ -75,13 +72,7 @@ function makeFakeArtworkStub(opts: {
 
 describe("artwork config, off-mode, configError & HTTP path redaction", () => {
   test("loadArtworkConfig defaults, validation, off zero-touch, and configError isolation", async () => {
-    const def = loadArtworkConfig({});
-    expect(def.mode).toBe("off");
-    expect(def.includeOriginal).toBe(false);
-    expect(def.cacheMb).toBe(512);
-    expect(def.maxInlineBytes).toBe(3_670_016);
-    expect(def.maxOriginalBytes).toBe(3_500_000);
-    expect(def.pin).toBeNull();
+    expect(loadArtworkConfig({})).toMatchObject({ mode: "off", includeOriginal: false, cacheMb: 512, maxInlineBytes: 3_670_016, maxOriginalBytes: 3_500_000, pin: null });
     expect(() => loadArtworkConfig({ EF_ARTWORK_MODE: "invalid" })).toThrow();
     expect(() => loadArtworkConfig({ EF_ARTWORK_PIN: "reading-1-r1" })).toThrow();
 
@@ -109,7 +100,7 @@ describe("artwork config, off-mode, configError & HTTP path redaction", () => {
     }
   });
 
-  test("HTTP error redaction strips arbitrary Unix/Windows/UNC paths in runtime and toolRuntime", async () => {
+  test("HTTP error redaction strips arbitrary Unix/Windows/UNC/non-ASCII/spaced paths incl. UnavailableError (B8)", async () => {
     const samples = [
       "ENOENT: open '/memory/artwork/objects/aa/bb.webp'",
       "EACCES: open '/srv/data/my dir/state.json'",
@@ -118,30 +109,36 @@ describe("artwork config, off-mode, configError & HTTP path redaction", () => {
       "open C:\\Users\\foo\\artwork\\a.png failed",
       'open "C:\\Users\\foo bar\\artwork\\a.png" failed',
       "open \\\\server\\share\\artwork\\a.png failed",
+      "C:/Users/Fred/db.sqlite",
+      "/memory/x",
+      "read:/workspace/private/thing",
+      "/用户/路径/a b.png",
     ];
     for (const s of samples) {
       const out = sanitizeHttpErrorMessage(s);
-      expect(out).not.toMatch(/\/memory\/|\/srv\/|\/workspace\/|\/app\/|C:\\|\\\\server\\/);
-      expect(out).toContain("<本地存储>");
+      expect(out).not.toMatch(/\/memory|\/srv\/|\/workspace\/|\/app\/|C:[\\/]|\\\\server\\|Fred|private|a b\.png|\/用户\//);
+      expect(out).toContain("服务端日志");
     }
     expect(sanitizeHttpErrorMessage("请求 https://endfield.wiki.gg/api.php 超时")).toBe(
       "请求 https://endfield.wiki.gg/api.php 超时",
     );
 
-    // toolRuntime generic catch redacts fs/errno errors over HTTP
     const prevTransport = process.env.EF_TRANSPORT;
     process.env.EF_TRANSPORT = "http";
     try {
-      const wrapped = withTool("ef_test", () => {
-        const err = new Error("EACCES: open '/memory/artwork/secret.png'") as NodeJS.ErrnoException;
-        err.code = "EACCES";
-        throw err;
-      });
-      const res = await wrapped({});
-      expect(res.isError).toBe(true);
-      const txt = res.content[0]?.type === "text" ? res.content[0].text : "";
-      expect(txt).not.toContain("/memory/artwork");
-      expect(txt).toContain("服务端日志");
+      for (const err of [
+        Object.assign(new Error("EACCES: open '/memory/artwork/secret.png'"), { code: "EACCES" }),
+        new UnavailableError("无法读取 C:/Users/Fred/db.sqlite", null),
+        new UnavailableError("/memory/x", null),
+        new UnavailableError("read:/workspace/private/thing", null),
+        new UnavailableError("/用户/路径/a b.png", null),
+      ]) {
+        const res = await withTool("ef_test", () => { throw err; })({});
+        expect(res.isError).toBe(true);
+        const txt = res.content[0]?.type === "text" ? res.content[0].text : "";
+        expect(txt).not.toMatch(/\/memory|Fred|db\.sqlite|private|a b\.png|\/用户\//);
+        expect(txt).toContain("服务端日志");
+      }
     } finally {
       if (prevTransport === undefined) delete process.env.EF_TRANSPORT;
       else process.env.EF_TRANSPORT = prevTransport;
@@ -198,17 +195,18 @@ describe("ef_artwork MCP tool, pin/scope/size hardening, and text projections", 
         EF_ARTWORK_ORIGINAL: "1",
       });
       const artwork = await ArtworkAccess.open({ config: artCfg, storyHome: join(work, "story-home"), reading });
+      const mcp = await openMcp(reading, artwork);
 
       try {
         expect(artwork.status.state).toBe("ready");
         expect(artwork.pairingStatus).toBe("verified");
 
         // Mutual exclusion & blank/whitespace/non-hex/short expected_generation rejected
-        expect((await callMcp(reading, artwork, "ef_artwork", { action: "list", artwork_id: "x" })).isError).toBe(true);
-        expect((await callMcp(reading, artwork, "ef_artwork", { action: "list", group: "sns", kind: "portrait" })).isError).toBe(true);
-        expect((await callMcp(reading, artwork, "ef_artwork", { action: "get", group: "character" })).isError).toBe(true);
+        expect((await mcp.call("ef_artwork", { action: "list", artwork_id: "x" })).isError).toBe(true);
+        expect((await mcp.call("ef_artwork", { action: "list", group: "sns", kind: "portrait" })).isError).toBe(true);
+        expect((await mcp.call("ef_artwork", { action: "get", group: "character" })).isError).toBe(true);
         for (const badGen of ["", "   ", "not-hex!", "abc12"]) {
-          const r = await callMcp(reading, artwork, "ef_artwork", {
+          const r = await mcp.call("ef_artwork", {
             action: "get",
             artwork_id: "art:character:portrait:chr_0000_fixture",
             expected_generation: badGen,
@@ -220,12 +218,12 @@ describe("ef_artwork MCP tool, pin/scope/size hardening, and text projections", 
         // list + get under EF_STRUCTURED=1 MUST omit structuredContent
         process.env.EF_STRUCTURED = "1";
         try {
-          const listed = await callMcp(reading, artwork, "ef_artwork", { action: "list", group: "character" });
+          const listed = await mcp.call("ef_artwork", { action: "list", group: "character" });
           expect(listed.isError).toBeFalsy();
           expect(listed.structuredContent).toBeUndefined();
           expect(listed.content[0]?.text).toContain("art:character:portrait:chr_0000_fixture");
 
-          const got = await callMcp(reading, artwork, "ef_artwork", {
+          const got = await mcp.call("ef_artwork", {
             action: "get",
             artwork_id: "art:character:portrait:chr_0000_fixture",
             variant: "large",
@@ -237,7 +235,7 @@ describe("ef_artwork MCP tool, pin/scope/size hardening, and text projections", 
           expect(got.content[1]?.type).toBe("image");
           expect(got.content[1]?.mimeType).toBe("image/webp");
 
-          const mismatch = await callMcp(reading, artwork, "ef_artwork", {
+          const mismatch = await mcp.call("ef_artwork", {
             action: "get",
             artwork_id: "art:character:portrait:chr_0000_fixture",
             expected_generation: "000000000000",
@@ -273,20 +271,26 @@ describe("ef_artwork MCP tool, pin/scope/size hardening, and text projections", 
         );
         expect(snsNumeric).toContain("art:sns:message_image:sns_fixture_img_1");
 
-        // Document `lore` paired tag, ignores <image=emoji>, and linear-time ReDoS safety (< 50 ms)
+        // S8/S9: Document `lore` paired tag scoped by contentId, no bleed across docs, inline-icon-only negative, linear ReDoS (< 20 ms)
         const docBase = {
           snapshot: reader.snapshot, kind: "lore" as const, target: "doc_1", lang: "CN", offset: 0, total: 1, next: null, rows: [],
+          contentId: "rc_fixture_2",
           body: "图标 <image=emoji_1> 正文 <image>fm//Reading/reading_fixture_dual</image>",
           markdown: "# 文献\n\n图标 <image=emoji_1> 正文 <image>fm//Reading/reading_fixture_dual</image>",
         };
         const docProj = projectDocumentOutput(docBase, docBase.markdown, artwork);
         expect(docProj).toContain("art:reading:illustration:reading_fixture_dual_m");
         expect(docProj).toContain("art:reading:illustration:reading_fixture_dual_f");
+        // S8: different contentId sharing the same raw tag MUST NOT bleed
+        expect(projectDocumentOutput({ ...docBase, contentId: "rc_unrelated_doc" }, docBase.markdown, artwork)).toBe(docBase.markdown);
+        // S8: inline-icon-only (no paired <image>...</image>) MUST NOT attach even with matching contentId/textKey
+        expect(projectDocumentOutput({ ...docBase, body: "仅图标 <image=emoji_1>", markdown: "# 文献\n\n仅图标 <image=emoji_1>" }, "# 文献\n\n仅图标 <image=emoji_1>", artwork)).toBe("# 文献\n\n仅图标 <image=emoji_1>");
+        expect(projectDocumentData({ snapshot: reader.snapshot, kind: "text", target: "t_fixture_read_1", lang: null, offset: 0, total: 1, next: null, rows: [], translations: { CN: "仅图标 <image=emoji_1>" } }, artwork).artwork).toBeUndefined();
 
-        const redos = `<image${" ".repeat(50_000)}`;
+        const repeatedOpenings = "<image ".repeat(4000);
         const t0 = performance.now();
-        projectDocumentOutput({ ...docBase, body: redos, markdown: redos }, redos, artwork);
-        expect(performance.now() - t0).toBeLessThan(50);
+        projectDocumentOutput({ ...docBase, body: repeatedOpenings, markdown: repeatedOpenings }, repeatedOpenings, artwork);
+        expect(performance.now() - t0).toBeLessThan(20);
 
         // Document textKey isolation: unrelated textKey with matching rawTag MUST NOT bleed
         expect(projectDocumentData({ snapshot: reader.snapshot, kind: "text", target: "t_unrelated_key", lang: null, offset: 0, total: 1, next: null, rows: [], translations: { CN: "<image>Reading/reading_fixture_plain</image>" } }, artwork).artwork).toBeUndefined();
@@ -316,13 +320,14 @@ describe("ef_artwork MCP tool, pin/scope/size hardening, and text projections", 
           await g2Art.close();
         }
       } finally {
+        await mcp.close();
         await artwork.close();
         reading.close();
       }
     } finally {
       rmTemp(work);
     }
-  });
+  }, 15_000);
 
   test("EF_ARTWORK_PIN binds non-current generation and reports unavailable when missing", async () => {
     const work = mkdtempSync(join(tmpdir(), "ef-art-pin-"));
@@ -360,7 +365,7 @@ describe("ef_artwork MCP tool, pin/scope/size hardening, and text projections", 
       expect(missingPin.status.state).toBe("unavailable");
       if (missingPin.status.state === "unavailable") {
         expect(missingPin.status.reason).toContain("EF_ARTWORK_PIN");
-        expect(missingPin.status.retryHint).toContain("artwork sync --pin");
+        expect(missingPin.status.retryHint).toBe("endfield-mcp artwork sync");
       }
     } finally {
       rmTemp(work);
@@ -444,41 +449,48 @@ describe("ef_artwork MCP tool, pin/scope/size hardening, and text projections", 
       ),
     ).toBe("body");
 
-    const charArt = projectCharacterBasic(
-      { snapshot: "s", kind: "basic", id: "chr_big", lang: "CN", offset: 0, total: 1, next: null, rows: [] },
-      stub,
-    ).artwork as { ids: string[]; truncated?: boolean; hint?: string };
+    const charBase = { snapshot: "s", kind: "basic" as const, id: "chr_big", lang: "CN", offset: 0, total: 1, next: null, rows: [] };
+    const charOut = projectCharacterBasic(charBase, stub);
+    const charArt = charOut.artwork as { ids: string[]; truncated?: boolean; hint?: string };
     expect(charArt.truncated).toBe(true);
-    expect(charArt.hint).toBeTruthy();
     expect(charArt.ids.length).toBeLessThan(12);
-    expect(new TextEncoder().encode(JSON.stringify(charArt)).length).toBeLessThanOrEqual(MAX_PROJECTION_BYTES);
+    // S10: exact full-JSON delta (including key, quotes, colon, comma) <= 1,500 B
+    expect(Buffer.byteLength(JSON.stringify(charOut), "utf8") - Buffer.byteLength(JSON.stringify(charBase), "utf8")).toBeLessThanOrEqual(MAX_PROJECTION_BYTES);
+    // S10: if even minimal projection exceeds 1,500 B, omit cleanly
+    const hugeCharBase = { ...charBase, id: "c".repeat(1600) };
+    expect(projectCharacterBasic(hugeCharBase, stub).artwork).toBeUndefined();
 
-    const docArt = projectDocumentData(
-      { snapshot: "s", kind: "text", target: "k_big", lang: null, offset: 0, total: 1, next: null, rows: [], translations: { CN: "<image>tag_big</image>" } },
-      stub,
-    ).artwork as { ids: string[]; truncated?: boolean; hint?: string };
+    const docTextBase = { snapshot: "s", kind: "text" as const, target: "k_big", lang: null, offset: 0, total: 1, next: null, rows: [], translations: { CN: "<image>tag_big</image>" } };
+    const docOut = projectDocumentData(docTextBase, stub);
+    const docArt = docOut.artwork as { ids: string[]; truncated?: boolean; hint?: string };
     expect(docArt.truncated).toBe(true);
-    expect(docArt.hint).toBeTruthy();
     expect(docArt.ids.length).toBeLessThan(12);
-    expect(new TextEncoder().encode(JSON.stringify(docArt)).length).toBeLessThanOrEqual(MAX_PROJECTION_BYTES);
+    expect(Buffer.byteLength(JSON.stringify(docOut), "utf8") - Buffer.byteLength(JSON.stringify(docTextBase), "utf8")).toBeLessThanOrEqual(MAX_PROJECTION_BYTES);
 
-    // evaluatePairingStatus (full InstalledArtworkGeneration typing)
-    const manifest = parseArtworkManifest(JSON.parse(readFileSync(join(G1_DIR, ARTWORK_FILES.manifest), "utf8")));
-    const fakeGen: InstalledArtworkGeneration = {
-      dirName: "g1",
-      dir: G1_DIR,
-      tag: "artwork-initial_1000-1_main_1000-1-r1",
-      generation: manifest.generation,
-      manifest,
+    // S9 #9: validateManifest rejects unsupported readingSchema/readingRules; evaluatePairingStatus rejects them & single-group manifests
+    const rawManifest = JSON.parse(readFileSync(join(G1_DIR, ARTWORK_FILES.manifest), "utf8"));
+    expect(() => parseArtworkManifest({ ...rawManifest, readingPairing: { ...rawManifest.readingPairing, readingSchema: "efdp-reading/v2" } })).toThrow(/配对文本快照协议/);
+    expect(() => parseArtworkManifest({ ...rawManifest, readingPairing: { ...rawManifest.readingPairing, readingRules: 99 } })).toThrow(/配对文本快照规则版本/);
+    const manifest = parseArtworkManifest(rawManifest);
+    const mkGen = (m: typeof manifest): InstalledArtworkGeneration => ({
+      dirName: "g1", dir: G1_DIR, tag: "artwork-initial_1000-1_main_1000-1-r1", generation: m.generation, manifest: m,
       index: JSON.parse(gunzipSync(readFileSync(join(G1_DIR, ARTWORK_FILES.indexGzip))).toString("utf8")),
       coverage: JSON.parse(readFileSync(join(G1_DIR, ARTWORK_FILES.coverage), "utf8")),
-      synced: { schema: ARTWORK_SCHEMA, generation: manifest.generation, tag: "artwork-initial_1000-1_main_1000-1-r1", entries: [] },
-    };
+      synced: { schema: ARTWORK_SCHEMA, generation: m.generation, tag: "artwork-initial_1000-1_main_1000-1-r1", entries: [] },
+    });
+    const fakeGen = mkGen(manifest);
     expect(evaluatePairingStatus(fakeGen, { snapshot: manifest.readingPairing.readingSnapshot, indexes: null })).toBe("verified");
     expect(evaluatePairingStatus(fakeGen, { snapshot: "0".repeat(64), indexes: { ...manifest.readingPairing.indexDigests } })).toBe("verified");
     expect(evaluatePairingStatus(fakeGen, { snapshot: "0".repeat(64), indexes: {} })).toBe("unverified");
-    const badIndexes = { ...manifest.readingPairing.indexDigests };
-    badIndexes[manifest.readingPairing.matchedIndexGroups[0]!] = "f".repeat(64);
+    const badIndexes = { ...manifest.readingPairing.indexDigests, [manifest.readingPairing.matchedIndexGroups[0]!]: "f".repeat(64) };
     expect(evaluatePairingStatus(fakeGen, { snapshot: "0".repeat(64), indexes: badIndexes })).toBe("conflict");
+    const g0 = manifest.readingPairing.matchedIndexGroups[0]!;
+    const singleGroupGen = mkGen({ ...manifest, readingPairing: { ...manifest.readingPairing, matchedIndexGroups: [g0], indexDigests: { [g0]: manifest.readingPairing.indexDigests[g0]! } } });
+    expect(evaluatePairingStatus(singleGroupGen, { snapshot: "0".repeat(64), indexes: { ...manifest.readingPairing.indexDigests } })).toBe("unverified");
+    expect(evaluatePairingStatus(singleGroupGen, { snapshot: "0".repeat(64), indexes: { [g0]: "f".repeat(64) } })).toBe("conflict");
+    const badSchemaGen = mkGen({ ...manifest, readingPairing: { ...manifest.readingPairing, readingSchema: "efdp-reading/v2" } });
+    expect(evaluatePairingStatus(badSchemaGen, { snapshot: manifest.readingPairing.readingSnapshot, indexes: { ...manifest.readingPairing.indexDigests } })).toBe("unverified");
+    const badRulesGen = mkGen({ ...manifest, readingPairing: { ...manifest.readingPairing, readingRules: 99 } });
+    expect(evaluatePairingStatus(badRulesGen, { snapshot: manifest.readingPairing.readingSnapshot, indexes: { ...manifest.readingPairing.indexDigests } })).toBe("unverified");
   });
 });

@@ -19,6 +19,7 @@ import {
   type ProcessIdentity,
 } from "../store/process.js";
 import { StoreKindMismatchError, assertNotSymlink } from "../store/storeKind.js";
+import { VALID_CAS_KEY_RE } from "./constants.js";
 import { ARTWORK_FILES } from "./contract.js";
 
 export interface ArtworkLeaseRecord {
@@ -38,7 +39,6 @@ export interface ArtworkLeaseHandle {
 }
 
 export const TX_INTENT_FILE = "tx-intent.json";
-const VALID_CAS_KEY_RE = /^[a-f0-9]{2}\/[a-f0-9]{64}\.(webp|png)$/;
 
 export interface ArtworkTxIntent extends ProcessIdentity {
   createdAt: number;
@@ -325,7 +325,7 @@ export async function writeTxIntent(
     join(txDir, `.${TX_INTENT_FILE}.${randomUUID()}.tmp`),
     join(txDir, TX_INTENT_FILE),
     `${JSON.stringify(record)}\n`,
-    false,
+    true,
   );
   return record;
 }

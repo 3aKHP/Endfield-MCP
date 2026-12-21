@@ -15,15 +15,16 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { ARTWORK_SCHEMA } from "../artwork/constants.js";
 import { withFsRetry } from "./fsRetry.js";
 
 export type StoreKind = "story" | "artwork";
 
 export const STORE_KIND_FILE = ".store-kind";
 
-const ARTWORK_SCHEMA = "efdp-artwork/v1";
 const HEX64_RE = /^[a-f0-9]{64}$/;
 const READONLY_ERRNOS = new Set(["EROFS", "EACCES", "EPERM"]);
+const LEGACY_EMPTY_STORY_DIRS = new Set(["generations", "staging", "lock", "leases"]);
 
 /** Thrown when a store root has the wrong `.store-kind`, conflicts with the other store type, or uses disallowed symlinks. */
 export class StoreKindMismatchError extends Error {
@@ -153,6 +154,41 @@ async function isPositivelyLegacyStoryStore(home: string): Promise<boolean> {
   if (await hasLegacyStoryPointer(join(home, "current"))) return true;
   if (await hasLegacyStoryPointer(join(home, "previous"))) return true;
   return hasGenerationMarkerFile(home, "endfield.sqlite.manifest.json");
+}
+
+/**
+ * Recognize a narrowly defined legacy empty story store (created before
+ * `.store-kind` existed): top-level entries are strictly a non-empty subset
+ * of `generations`, `staging`, `lock`, `leases`, every entry is a real
+ * non-symlink directory, and `generations/` & `staging/` contain no artwork
+ * markers or unexpected arbitrary files.
+ */
+async function isLegacyEmptyStoryStore(
+  home: string,
+  entries: readonly string[],
+): Promise<boolean> {
+  if (entries.length === 0) return false;
+  for (const name of entries) {
+    if (!LEGACY_EMPTY_STORY_DIRS.has(name)) return false;
+    let info: Stats;
+    try {
+      info = await lstat(join(home, name));
+    } catch {
+      return false;
+    }
+    if (info.isSymbolicLink() || !info.isDirectory()) return false;
+  }
+  for (const sub of ["generations", "staging"] as const) {
+    if (!entries.includes(sub)) continue;
+    let children: string[];
+    try {
+      children = await readdir(join(home, sub));
+    } catch {
+      return false;
+    }
+    if (children.length > 0) return false;
+  }
+  return true;
 }
 
 function isValidArtworkStateObject(raw: unknown): boolean {
@@ -292,7 +328,10 @@ export async function assertStoreKind(
       );
     }
     if (options.allowLegacyStory) {
-      if (!(await isPositivelyLegacyStoryStore(home))) {
+      const legacy =
+        (await isPositivelyLegacyStoryStore(home)) ||
+        (await isLegacyEmptyStoryStore(home, entries!));
+      if (!legacy) {
         throw new StoreKindMismatchError(
           `非空目录缺少 ${STORE_KIND_FILE} 且不含旧版文本快照结构，已拒绝作为文本快照目录使用`,
         );
@@ -323,21 +362,16 @@ export async function assertStoreKind(
       "目标目录疑似旧版文本快照存储目录，已拒绝作为图片资产目录使用",
     );
   }
-  if (!(await isPositivelyArtworkStore(home))) {
-    throw new StoreKindMismatchError(
-      `非空目录缺少 ${STORE_KIND_FILE} 且不含有效的图片资产状态文件（state.json），已拒绝初始化或修改无关文件`,
-    );
-  }
-  if (options.create) {
-    await writeStoreKindExclusive(home, "artwork", false);
-  }
+  throw new StoreKindMismatchError(
+    `非空目录缺少 ${STORE_KIND_FILE} 标记，已拒绝作为图片资产目录使用`,
+  );
 }
 
 /**
  * Resolve symlinks on the deepest existing ancestor of `target` and re-attach
  * the remaining non-existent path suffix.
  */
-async function resolveCanonicalPath(target: string): Promise<string> {
+export async function resolveCanonicalPath(target: string): Promise<string> {
   let current = resolve(target);
   const suffix: string[] = [];
   for (;;) {
@@ -357,7 +391,7 @@ async function resolveCanonicalPath(target: string): Promise<string> {
   }
 }
 
-function isOutside(rel: string): boolean {
+export function isOutsidePath(rel: string): boolean {
   return rel === ".." || rel.startsWith(`..${sep}`) || rel.startsWith("../") || isAbsolute(rel);
 }
 
@@ -377,7 +411,7 @@ export async function assertDistinctStorePaths(
   }
   const relStoryToArt = relative(realStory, realArtwork);
   const relArtToStory = relative(realArtwork, realStory);
-  if (relStoryToArt === "" || !isOutside(relStoryToArt) || !isOutside(relArtToStory)) {
+  if (relStoryToArt === "" || !isOutsidePath(relStoryToArt) || !isOutsidePath(relArtToStory)) {
     throw new StoreKindMismatchError(
       "文本快照目录（EF_STORY_HOME）与图片资产目录（EF_ARTWORK_HOME）不能相同或互为父子嵌套，请配置独立的存储目录",
     );

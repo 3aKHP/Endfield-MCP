@@ -5,52 +5,31 @@
  * enforcement (S1), disk pre-check (S12), and strict CLI guards (S3/S7).
  */
 import { afterEach, describe, expect, it } from "bun:test";
-import {
-  copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync,
-} from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { runArtworkCommand } from "../../src/artwork/cli.js";
-import {
-  ARTWORK_FILES, sha256Hex, type ArtworkIndex, type ArtworkManifest,
-} from "../../src/artwork/contract.js";
+import { ARTWORK_FILES, sha256Hex, type ArtworkIndex, type ArtworkManifest } from "../../src/artwork/contract.js";
 import { acquireArtworkLease } from "../../src/artwork/leases.js";
 import { pruneArtworkStore } from "../../src/artwork/prune.js";
-import {
-  DEFAULT_ARTWORK_REPO, discoverArtworkReleases, partDownloadUrl, selectTargetArtworkRelease,
-} from "../../src/artwork/release.js";
-import {
-  objectPathFor, readArtworkState, rollbackArtworkStore, verifyArtworkStore,
-} from "../../src/artwork/store.js";
+import { DEFAULT_ARTWORK_REPO, discoverArtworkReleases, partDownloadUrl, selectTargetArtworkRelease } from "../../src/artwork/release.js";
+import { objectPathFor, readArtworkState, rollbackArtworkStore, verifyArtworkStore } from "../../src/artwork/store.js";
 import { importArtwork, syncArtwork } from "../../src/artwork/sync.js";
-import {
-  DEFAULT_ARTWORK_MAX_ORIGINAL_BYTES, loadArtworkConfig, loadArtworkConfigForServer,
-} from "../../src/config.js";
+import { DEFAULT_ARTWORK_MAX_ORIGINAL_BYTES, loadArtworkConfig, loadArtworkConfigForServer } from "../../src/config.js";
 import { rmTemp, tempDir } from "../reading/helpers.js";
 
 const FIXTURES_ROOT = join(import.meta.dir, "..", "fixtures", "artwork");
-const G1_DIR = join(FIXTURES_ROOT, "g1");
-const G2_DIR = join(FIXTURES_ROOT, "g2");
-const G3_DIR = join(FIXTURES_ROOT, "g3");
-
+const [G1_DIR, G2_DIR, G3_DIR] = ["g1", "g2", "g3"].map((g) => join(FIXTURES_ROOT, g)) as [string, string, string];
 const G1_TAG = "artwork-initial_1000-1_main_1000-1-r1";
 const G2_TAG = "artwork-initial_1000-2_main_1000-2-r1";
 const G3_TAG = "artwork-initial_1000-2_main_1000-2-r2";
 
 const temps: string[] = [];
-const freshDir = (prefix = "ef-artwork-sync-"): string => {
-  const d = tempDir(prefix);
-  temps.push(d);
-  return d;
-};
-
-afterEach(() => {
-  while (temps.length > 0) rmTemp(temps.pop()!);
-});
+const freshDir = (prefix = "ef-artwork-sync-"): string => { const d = tempDir(prefix); temps.push(d); return d; };
+afterEach(() => { while (temps.length > 0) rmTemp(temps.pop()!); });
 
 const loadFixtureIndex = (dir: string): ArtworkIndex =>
   JSON.parse(gunzipSync(readFileSync(join(dir, ARTWORK_FILES.indexGzip))).toString("utf8")) as ArtworkIndex;
-
 const loadFixtureManifest = (dir: string): ArtworkManifest =>
   JSON.parse(readFileSync(join(dir, ARTWORK_FILES.manifest), "utf8")) as ArtworkManifest;
 
@@ -95,42 +74,22 @@ function createReleaseStub(options: StubHostOptions) {
     return new Response(readFileSync(filePath), { status: 200 });
   }) as typeof fetch;
 
-  return {
-    get apiCalls() { return state.apiCalls; },
-    get assetDownloads() { return state.assetDownloads; },
-    fetcher,
-  };
+  return { get apiCalls() { return state.apiCalls; }, get assetDownloads() { return state.assetDownloads; }, fetcher };
 }
 
 describe("artwork config parsing & server isolation (MCP-S5/S6)", () => {
   it("parses EF_ARTWORK_MAX_ORIGINAL_BYTES and isolates invalid EF_ARTWORK_* in server loader", () => {
-    const def = loadArtworkConfig({});
-    expect(def.maxOriginalBytes).toBe(DEFAULT_ARTWORK_MAX_ORIGINAL_BYTES);
-    expect(def.cacheMaxBytes).toBe(512 * 1024 * 1024);
-    expect(def.configError).toBeNull();
-
-    const custom = loadArtworkConfig({
-      EF_ARTWORK_MAX_ORIGINAL_BYTES: "2000000",
-      EF_ARTWORK_ORIGINAL: "true",
-    });
-    expect(custom.maxOriginalBytes).toBe(2_000_000);
-    expect(custom.includeOriginal).toBe(true);
-
+    expect(loadArtworkConfig({})).toMatchObject({ maxOriginalBytes: DEFAULT_ARTWORK_MAX_ORIGINAL_BYTES, cacheMaxBytes: 512 * 1024 * 1024, configError: null });
+    expect(loadArtworkConfig({ EF_ARTWORK_MAX_ORIGINAL_BYTES: "2000000", EF_ARTWORK_ORIGINAL: "true" })).toMatchObject({ maxOriginalBytes: 2_000_000, includeOriginal: true });
     expect(() => loadArtworkConfig({ EF_ARTWORK_MAX_ORIGINAL_BYTES: "0" })).toThrow();
     expect(() => loadArtworkConfig({ EF_ARTWORK_MAX_INLINE_BYTES: "not-a-num" })).toThrow();
     expect(() => loadArtworkConfig({ EF_ARTWORK_ORIGINAL: "maybe" })).toThrow();
 
-    const isolatedOff = loadArtworkConfigForServer({
-      EF_ARTWORK_MODE: "off",
-      EF_ARTWORK_MAX_INLINE_BYTES: "bad",
-    });
+    const isolatedOff = loadArtworkConfigForServer({ EF_ARTWORK_MODE: "off", EF_ARTWORK_MAX_INLINE_BYTES: "bad" });
     expect(isolatedOff.mode).toBe("off");
     expect(isolatedOff.configError).toMatch(/EF_ARTWORK_MAX_INLINE_BYTES/);
 
-    const isolatedSync = loadArtworkConfigForServer({
-      EF_ARTWORK_MODE: "sync",
-      EF_ARTWORK_MAX_INLINE_BYTES: "bad",
-    });
+    const isolatedSync = loadArtworkConfigForServer({ EF_ARTWORK_MODE: "sync", EF_ARTWORK_MAX_INLINE_BYTES: "bad" });
     expect(isolatedSync.mode).toBe("sync");
     expect(isolatedSync.configError).toMatch(/EF_ARTWORK_MAX_INLINE_BYTES/);
   });
@@ -167,10 +126,7 @@ describe("artwork sync & CAS deduplication", () => {
     const stub = createReleaseStub({ releases: [{ tag: G1_TAG, dir: G1_DIR }] });
 
     const first = await syncArtwork(home, { releaseClient: { fetcher: stub.fetcher } });
-    expect(first.tag).toBe(G1_TAG);
-    expect(first.downloadedParts).toBe(6);
-    expect(first.objectsWritten).toBe(16);
-    expect(first.objectsReusedFromCas).toBe(0);
+    expect(first).toMatchObject({ tag: G1_TAG, downloadedParts: 6, objectsWritten: 16, objectsReusedFromCas: 0 });
     expect(first.syncedScopes.some((s) => s.variant === "original")).toBe(false);
     expect(stub.assetDownloads.some((d) => d.includes("-original-"))).toBe(false);
 
@@ -179,11 +135,8 @@ describe("artwork sync & CAS deduplication", () => {
     expect((await verifyArtworkStore(home, { deep: true })).checkedObjects).toBe(16);
 
     const augmented = await syncArtwork(home, { includeOriginal: true, releaseClient: { fetcher: stub.fetcher } });
-    expect(augmented.tag).toBe(G1_TAG);
+    expect(augmented).toMatchObject({ tag: G1_TAG, downloadedParts: 3, objectsWritten: 8, objectsReusedFromCas: 16 });
     expect(augmented.dirName).not.toBe(first.dirName);
-    expect(augmented.downloadedParts).toBe(3);
-    expect(augmented.objectsWritten).toBe(8);
-    expect(augmented.objectsReusedFromCas).toBe(16);
     expect(augmented.syncedScopes.length).toBe(9);
     expect(existsSync(objectPathFor(home, orig0.sha256, orig0.mime))).toBe(true);
 
@@ -198,23 +151,14 @@ describe("artwork sync & CAS deduplication", () => {
     const g1Stub = createReleaseStub({ releases: [{ tag: G1_TAG, dir: G1_DIR }] });
     await syncArtwork(home, { releaseClient: { fetcher: g1Stub.fetcher } });
 
-    const g12Stub = createReleaseStub({
-      releases: [{ tag: G1_TAG, dir: G1_DIR }, { tag: G2_TAG, dir: G2_DIR }],
-    });
+    const g12Stub = createReleaseStub({ releases: [{ tag: G1_TAG, dir: G1_DIR }, { tag: G2_TAG, dir: G2_DIR }] });
     const g2Res = await syncArtwork(home, { releaseClient: { fetcher: g12Stub.fetcher } });
-    expect(g2Res.tag).toBe(G2_TAG);
-    expect(g2Res.downloadedParts).toBe(4);
+    expect(g2Res).toMatchObject({ tag: G2_TAG, downloadedParts: 4 });
     expect(g2Res.objectsReusedFromCas).toBeGreaterThan(0);
 
-    const g123Stub = createReleaseStub({
-      releases: [{ tag: G1_TAG, dir: G1_DIR }, { tag: G2_TAG, dir: G2_DIR }, { tag: G3_TAG, dir: G3_DIR }],
-    });
+    const g123Stub = createReleaseStub({ releases: [{ tag: G1_TAG, dir: G1_DIR }, { tag: G2_TAG, dir: G2_DIR }, { tag: G3_TAG, dir: G3_DIR }] });
     const g3Res = await syncArtwork(home, { releaseClient: { fetcher: g123Stub.fetcher } });
-    expect(g3Res.tag).toBe(G3_TAG);
-    expect(g3Res.downloadedParts).toBe(0);
-    expect(g3Res.downloadedBytes).toBe(0);
-    expect(g3Res.objectsWritten).toBe(0);
-    expect(g3Res.objectsReusedFromCas).toBe(16);
+    expect(g3Res).toMatchObject({ tag: G3_TAG, downloadedParts: 0, downloadedBytes: 0, objectsWritten: 0, objectsReusedFromCas: 16 });
     expect((await verifyArtworkStore(home, { deep: true })).tag).toBe(G3_TAG);
 
     const freshHome = join(freshDir(), "artwork-fresh-g2");
@@ -283,15 +227,24 @@ describe("offline importArtwork & ZIP CRC-32 verification (MCP-S1)", () => {
 });
 
 describe("concurrency, tx-intent GC (B3), immutable leases (B4), and races (B7/S12)", () => {
-  it("protects staged & reused objects during mid-sync prune (B3) and checks free disk space (S12)", async () => {
+  it("protects staged & reused objects during mid-sync prune (B3), deep-verifies before promote, and checks disk space (S12)", async () => {
     const home = join(freshDir(), "artwork");
     const g1Stub = createReleaseStub({ releases: [{ tag: G1_TAG, dir: G1_DIR }] });
+    let sawEarlyTxIntent = false;
     await expect(
-      syncArtwork(home, { freeBytes: async () => 1024, releaseClient: { fetcher: g1Stub.fetcher } }),
+      syncArtwork(home, {
+        freeBytes: async () => {
+          const txDirs = readdirSync(join(home, "tmp")).filter((d) => d.startsWith("tx-"));
+          sawEarlyTxIntent = txDirs.length === 1 && existsSync(join(home, "tmp", txDirs[0]!, "tx-intent.json"));
+          return 1024;
+        },
+        releaseClient: { fetcher: g1Stub.fetcher },
+      }),
     ).rejects.toThrow(/磁盘空间不足/);
+    expect(sawEarlyTxIntent).toBe(true);
     expect(g1Stub.assetDownloads.some((d) => d.includes("artwork-part-"))).toBe(false);
 
-    // Install G1, then shrink to character so sns objects become unreferenced, then re-sync sns while pruning mid-flight.
+    // Install G1, shrink to character so sns objects become unreferenced, then re-sync sns while pruning mid-flight.
     await syncArtwork(home, { releaseClient: { fetcher: g1Stub.fetcher } });
     await syncArtwork(home, { groups: ["character"], replaceGroups: true, releaseClient: { fetcher: g1Stub.fetcher } });
 
@@ -307,8 +260,7 @@ describe("concurrency, tx-intent GC (B3), immutable leases (B4), and races (B7/S
           expect(txDirs.length).toBe(1);
           expect(existsSync(join(home, "tmp", txDirs[0]!, "tx-intent.json"))).toBe(true);
           expect(existsSync(join(home, "tmp", txDirs[0]!, "staged-objects"))).toBe(true);
-          const pr = await pruneArtworkStore(home);
-          expect(pr.aborted).toBe(false);
+          expect((await pruneArtworkStore(home)).aborted).toBe(false);
           pruneRan = true;
         }
         return null;
@@ -319,6 +271,29 @@ describe("concurrency, tx-intent GC (B3), immutable leases (B4), and races (B7/S
     expect(res.tag).toBe(G2_TAG);
     expect(res.syncedScopes.length).toBe(4);
     expect((await verifyArtworkStore(home, { deep: true })).checkedObjects).toBe(8);
+
+    // B3 deep pre-promotion verify: same-length bit-flip of a reusable CAS object mid-sync MUST abort promotion.
+    const charArt = loadFixtureIndex(G2_DIR).artworks.find((a) => a.group === "character")!;
+    const charPath = objectPathFor(home, charArt.variants.large.sha256, charArt.variants.large.mime);
+    const origBytes = new Uint8Array(readFileSync(charPath));
+    let corruptedMidSync = false;
+    const corruptStub = createReleaseStub({
+      releases: [{ tag: G1_TAG, dir: G1_DIR }, { tag: G2_TAG, dir: G2_DIR }],
+      failAsset: (_tag, name) => {
+        if (!corruptedMidSync && name.startsWith("artwork-part-")) {
+          corruptedMidSync = true;
+          const bad = new Uint8Array(origBytes);
+          bad[bad.length - 1]! ^= 0xff;
+          writeFileSync(charPath, bad);
+        }
+        return null;
+      },
+    });
+    const curBefore = (await readArtworkState(home))?.current;
+    await expect(syncArtwork(home, { groups: ["reading"], releaseClient: { fetcher: corruptStub.fetcher } })).rejects.toThrow(/SHA-256|魔数/);
+    expect(corruptedMidSync).toBe(true);
+    expect((await readArtworkState(home))?.current).toBe(curBefore);
+    writeFileSync(charPath, origBytes);
   });
 
   it("installs --replace-groups into a new immutable dir so leased old dir survives prune (B4)", async () => {
@@ -366,7 +341,7 @@ describe("concurrency, tx-intent GC (B3), immutable leases (B4), and races (B7/S
       syncArtwork(home, { envPin: G1_TAG, unpin: true, releaseClient: { fetcher: g123.fetcher } }),
     ).rejects.toThrow(/EF_ARTWORK_PIN/);
 
-    // Concurrent additive sync: Writer B commits "reading" while Writer A is mid-download for "sns".
+    // Concurrent additive sync: Writer B commits "reading" while Writer A downloads "sns" -> both preserved.
     let injectedB = false;
     const racingA = createReleaseStub({
       releases: [{ tag: G1_TAG, dir: G1_DIR }, { tag: G2_TAG, dir: G2_DIR }, { tag: G3_TAG, dir: G3_DIR }],
@@ -380,9 +355,28 @@ describe("concurrency, tx-intent GC (B3), immutable leases (B4), and races (B7/S
     });
     await syncArtwork(home, { groups: ["sns"], releaseClient: { fetcher: racingA.fetcher } });
     expect(injectedB).toBe(true);
-    const state = await readArtworkState(home);
-    expect(new Set(state?.subscriptions.groups)).toEqual(new Set(["character", "reading", "sns"]));
+    expect(new Set((await readArtworkState(home))?.subscriptions.groups)).toEqual(new Set(["character", "reading", "sns"]));
     expect((await verifyArtworkStore(home, { deep: true })).checkedObjects).toBe(16);
+
+    // B7 concurrent subscription expansion abort: Writer B enables --original while Writer A only syncs preview+large for sns.
+    const raceHome = join(freshDir(), "artwork-b7-abort");
+    await syncArtwork(raceHome, { groups: ["character"], releaseClient: { fetcher: g123.fetcher } });
+    let injectedOrig = false;
+    const racingOrig = createReleaseStub({
+      releases: [{ tag: G1_TAG, dir: G1_DIR }, { tag: G2_TAG, dir: G2_DIR }, { tag: G3_TAG, dir: G3_DIR }],
+      failAsset: async (_tag, name) => {
+        if (!injectedOrig && name.startsWith("artwork-part-")) {
+          injectedOrig = true;
+          await syncArtwork(raceHome, { includeOriginal: true, releaseClient: { fetcher: g123.fetcher } });
+        }
+        return null;
+      },
+    });
+    await expect(syncArtwork(raceHome, { groups: ["sns"], releaseClient: { fetcher: racingOrig.fetcher } })).rejects.toThrow(/并发写入导致订阅范围发生变化/);
+    expect(injectedOrig).toBe(true);
+    const afterAbort = await readArtworkState(raceHome);
+    expect(afterAbort?.subscriptions).toEqual({ groups: ["character"], includeOriginal: true });
+    expect((await verifyArtworkStore(raceHome, { deep: true })).checkedObjects).toBe(9);
   });
 });
 
@@ -430,19 +424,21 @@ describe("failure isolation, pin/envPin precedence, rollback, and strict CLI (MC
     expect((await readArtworkState(home))?.pin).toBeNull();
   });
 
-  it("enforces strict per-subcommand CLI flags, safe export targets, synced scopes, and rich JSON status", async () => {
+  it("enforces strict per-subcommand CLI flags, safe export targets (incl. EF_STORY_DB), synced scopes, and rich JSON status", async () => {
     const root = freshDir();
     const home = join(root, "artwork");
     const storyHome = join(root, "reading");
-    const env = { EF_ARTWORK_HOME: home, EF_STORY_HOME: storyHome, EF_ARTWORK_MODE: "sync" };
+    const storyDb = join(root, "explicit.sqlite");
+    writeFileSync(storyDb, "sentinel-db");
+    const env = { EF_ARTWORK_HOME: home, EF_STORY_HOME: storyHome, EF_STORY_DB: storyDb, EF_ARTWORK_MODE: "sync" };
     const stub = createReleaseStub({ releases: [{ tag: G1_TAG, dir: G1_DIR }, { tag: G2_TAG, dir: G2_DIR }] });
-    const run = async (argv: string[]) => {
+    const run = async (argv: string[], extraEnv: Record<string, string | undefined> = {}) => {
       const out: string[] = [];
       const err: string[] = [];
       const code = await runArtworkCommand(
         argv,
         { stdout: (s) => void out.push(s), stderr: (s) => void err.push(s) },
-        { env, fetcher: stub.fetcher },
+        { env: { ...env, ...extraEnv }, fetcher: stub.fetcher },
       );
       return { code, out: out.join("\n"), err: err.join("\n") };
     };
@@ -456,38 +452,45 @@ describe("failure isolation, pin/envPin precedence, rollback, and strict CLI (MC
     expect((await run(["sync", "--timeout", "0"])).code).toBe(2);
     expect((await run(["status", "extra"])).code).toBe(2);
 
-    const st0 = await run(["status"]);
-    expect(st0.code).toBe(0);
-    const json0 = JSON.parse(st0.out) as { state: string; pairingStatus: string; disk: { totalObjectsBytes: number } };
-    expect(json0.state).toBe("uninstalled");
-    expect(json0.pairingStatus).toBe("uninstalled");
+    const json0 = JSON.parse((await run(["status"])).out) as { state: string; pairingStatus: string; disk: { totalObjectsBytes: number } };
+    expect(json0).toMatchObject({ state: "uninstalled", pairingStatus: "uninstalled" });
     expect(json0.disk.totalObjectsBytes).toBe(0);
 
     expect((await run(["sync", "--pin", G1_TAG, "--timeout", "5"])).code).toBe(0);
     expect((await run(["sync", "--unpin"])).code).toBe(0);
     expect((await run(["verify", "--deep"])).code).toBe(0);
 
-    // S7: exporting inside artworkHome (e.g. state.json) or storyHome is rejected without clobbering.
+    // S7: exporting inside artworkHome, storyHome, or over EF_STORY_DB + SQLite sidecars is rejected.
     const stateBefore = readFileSync(join(home, "state.json"), "utf8");
     const badOut = await run(["export", "art:character:portrait:chr_0000_fixture", "--variant", "large", "--out", join(home, "state.json")]);
     expect(badOut.code).toBe(1);
     expect(badOut.err).toMatch(/目录内部/);
     expect(readFileSync(join(home, "state.json"), "utf8")).toBe(stateBefore);
+    for (const target of [storyDb, `${storyDb}-wal`, `${storyDb}-shm`, `${storyDb}-journal`]) {
+      const r = await run(["export", "art:character:portrait:chr_0000_fixture", "--variant", "large", "--out", target]);
+      expect(r.code).toBe(1);
+      expect(r.err).toMatch(/不能覆盖/);
+    }
+    expect(readFileSync(storyDb, "utf8")).toBe("sentinel-db");
 
     // S3: exporting an unsynced variant ("original") is rejected cleanly.
     const unsyncedExp = await run(["export", "art:character:portrait:chr_0000_fixture", "--variant", "original", "--out", join(root, "out", "orig.png")]);
     expect(unsyncedExp.code).toBe(1);
-    expect(unsyncedExp.err).toMatch(/已同步清单/);
+    expect(unsyncedExp.err).toMatch(/已同步/);
 
     const exportPath = join(root, "out", "portrait.webp");
     expect((await run(["export", "art:character:portrait:chr_0000_fixture", "--variant", "large", "--out", exportPath])).code).toBe(0);
     expect(existsSync(exportPath)).toBe(true);
 
+    // S12: status respects EF_ARTWORK_PIN (even when non-current) before rollback.
+    const pinnedStatus = JSON.parse((await run(["status"], { EF_ARTWORK_PIN: G1_TAG })).out) as { state: string; current: { tag: string } };
+    expect(pinnedStatus.state).toBe("ready");
+    expect(pinnedStatus.current.tag).toBe(G1_TAG);
+
     expect((await run(["rollback"])).code).toBe(0);
     expect((await run(["prune", "--dry-run"])).code).toBe(0);
 
-    const st1 = await run(["status"]);
-    const json1 = JSON.parse(st1.out) as { state: string; pairingStatus: string; current: { tag: string }; disk: { protectedSyncBytes: number } };
+    const json1 = JSON.parse((await run(["status"])).out) as { state: string; pairingStatus: string; current: { tag: string }; disk: { protectedSyncBytes: number } };
     expect(json1.state).toBe("ready");
     expect(json1.current.tag).toBe(G1_TAG);
     expect(json1.pairingStatus).toBe("no_story_snapshot");

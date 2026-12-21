@@ -128,7 +128,7 @@
 | --- | --- | --- |
 | `ef_character` | `section="basic"` 返回 JSON 文本（`ts/src/tools/storyTools.ts`） | **在既有 JSON 对象中追加可选字段** `artwork: { pairingStatus, count, queryHint, ids? }`，严禁在 JSON 字符串末尾拼接纯文本破坏解析 |
 | `ef_story` | 单场景 SNS 行含 `at`（场景 ID 取外层 `target`）；任务与附录行含 `scene` + `at` + `mediaRefs` | 在渲染层（分页后）按 `(scene, at, refIndex, rawRef)` 反查索引；命中则在原 `[图片消息 <ref>]` 后紧跟提示或文末汇总表，未命中保持原占位 |
-| `ef_document` | 必须同时覆盖 **`lore`**（文献）、**`scene`**（场景）、**`text`**（单键多语言）三条入口；14 语正文中的成对标签 `<image ...>...</image>` 均有效 | 仅匹配成对 `<image(?:\s[^>]*)?>([^<>]+)</image>` 标签（**严禁匹配** `<image=...>` 类内嵌小图标标记），按 `(richContentId, segIndex, textKey, rawTag)` 或已验证来源键反查；在文末追加「关联插图」小节（不改写原正文） |
+| `ef_document` | 必须同时覆盖 **`lore`**（文献）、**`scene`**（场景）、**`text`**（单键多语言）三条入口；14 语正文中的成对标签 `<image ...>...</image>` 均有效 | 仅匹配线性时间成对 `<image(?:\s[^<>]*)?>([^<>]+)</image>` 标签（**严禁匹配** `<image=...>` 类内嵌小图标标记或无成对标签的纯文本），按 `(textKey, rawTag)` / `(richContentId, rawTag)` 反查；在文末追加「关联插图」小节（不改写原正文） |
 
 ---
 
@@ -148,7 +148,7 @@
 ├── leases/
 │   └── <pid>-<bootId>-<rand>.json     # 持久化跨进程读租约（保护对应代际与同步对象集合）
 ├── generations/
-│   └── <tag>--<gen12>/
+│   └── <tag>--<gen12>-<8hex>/         # 每次提交使用不可变目录名（读取兼容 <tag>--<gen12>）
 │       ├── artwork.manifest.json
 │       ├── artwork.index.json
 │       ├── artwork.coverage.json
@@ -168,9 +168,8 @@
 1. **读租约（对齐 `ts/src/reading/generation.ts` 机制）**：
    - 进程启动初始化 `ArtworkAccess` 时，先读取 `state.json` 确定目标代际，写入 `leases/<pid>-<bootId>-<rand>.json`（含 `generationDir`、`pid`、`processStartTime`、`bootId`、`createdAt`），随后**复查**目标代际目录与 `synced.json` 仍完整存在（防租约写入前瞬间被 `prune` 移走）；正常退出时删除租约。
 2. **两阶段事务与最短持锁**：
-   - 下载分片、整片校验与对象提取全部在 `tmp/tx-<uuid>/` 内完成（阶段 1 无需长时间独占提交锁，每个事务使用独立随机目录，绝不清扫其他事务的 `tmp/`）；
-   - 将新校验对象经原子 `rename`（Windows 经 `fsRetry` 包装）迁入 `objects/`（同 `sha256` 已存在则跳过覆盖）；
-   - 获取单写锁后执行最终核验与单一 `state.json` 原子替换（`state.json.tmp` → `fsync` → `rename`）。
+   - 阶段 1（锁外）：在校验清单与索引后、检查本地 CAS 复用或预估磁盘空间**之前**，先在独立事务目录 `tmp/tx-<uuid>/` 中持久化写入 `tx-intent.json`（声明全部依赖对象键，避免并发 `prune` 在规划/下载期间回收可复用对象），再执行磁盘余量预检（待写/待修复对象 + 最大在途单片 + 128 MiB 余量）、分片整片校验与对象提取至 `tmp/tx-<uuid>/staged-objects/`（每个事务使用独立随机目录，绝不清扫其他事务的 `tmp/`）；
+   - 阶段 2（持 `.lock`）：核对并发订阅合并结果（若并发写入新增了本次未拉取的分组或 `original` 档则安全中止并提示重试），将已校验的暂存对象经原子 `rename`（Windows 经 `fsRetry` 包装）迁入 `objects/`（同 `sha256` 有效对象跳过覆盖），发布不可变代际目录 `generations/<tag>--<gen12>-<8hex>/`，在切换前对全量必需 CAS 对象执行深度完整性校验（全量 SHA-256 与魔数），最后单一原子替换 `state.json`（`state.json.tmp` → `fsync` → `rename`）。
    - **保守锁接管**：不凭单纯时间窗接管仍可能存活的写者；仅当能可靠确认原属主进程已退出（PID 不存在或进程启动时间不匹配）或使用 OS 级独占锁时才回收陈旧锁，否则保守报告锁冲突，杜绝旧写者复活覆写新状态。
 3. **三步安全 GC（`prune`）**：
    - 仅在单写锁内执行；
@@ -184,7 +183,7 @@
 1. **受保护同步容量**：`current` 已同步 `(group, variant)` 占用的唯一对象总量（不受 `EF_ARTWORK_CACHE_MB` 限制）；
 2. **回滚与租约额外容量**：`previous` / `pin` / 活跃租约独有的额外唯一对象；
 3. **可淘汰缓存容量**：阶段 B 按需缓存与孤立对象，受 `EF_ARTWORK_CACHE_MB`（默认 `512` MiB）约束；
-4. **同步在途峰值**：分片串行下载释放时为 `待增唯一对象 + 待下最大单片 + 128 MiB 余量`；并发下载时须计入全部同时在途分片总字节。
+4. **同步在途峰值**：分片串行下载释放时为 `待增或待修复唯一对象 + 待下最大单片 + 128 MiB 余量`；并发下载时须计入全部同时在途分片总字节。
 
 ---
 

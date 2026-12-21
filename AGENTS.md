@@ -10,7 +10,7 @@ Endfield-MCP 是面向《明日方舟：终末地》同人创作的 MCP Server�
 | 传输层 | stdio（默认）+ Streamable HTTP stateless（`EF_TRANSPORT=http`） |
 | Wiki 源 | `endfield.wiki.gg`（MediaWiki 经典 `api.php`；注意 WAF 质询风险，见第 5 节） |
 | 游戏文本源 | 本地文本快照（`efdp-reading/v1` 三件套，安装自 `3aKHP/endfield-data-pipeline` 的 GitHub Releases；消费侧流程见 [`docs/admin/text-snapshot-workflow.md`](docs/admin/text-snapshot-workflow.md)） |
-| 工具数 | 8 个（6 快照 + 2 Wiki，`ef_*` 前缀：`ef_search`、`ef_catalog`、`ef_story`、`ef_timeline`、`ef_character`、`ef_document`、`ef_wiki_search`、`ef_wiki_page`） |
+| 工具数 | 9 个（6 快照 + 1 图片 + 2 Wiki，`ef_*` 前缀：`ef_search`、`ef_catalog`、`ef_story`、`ef_timeline`、`ef_character`、`ef_document`、`ef_artwork`、`ef_wiki_search`、`ef_wiki_page`；公开稳定版 `v0.5.2` 为 8 个） |
 | 分支模型 | `main`（稳定发布）+ `dev`（开发集成），禁止直推 |
 
 ## 2. 启动必读
@@ -56,8 +56,8 @@ bun run build
 cd ts
 bun run scripts/smoke-live.ts    # 探测 endfield.wiki.gg API（ef_wiki_search + ef_wiki_page 五种 action）
 bun run scripts/smoke-sync.ts    # 快照发布实测：正式 release client 发现最新 reading- 发布，下载校验后装入临时 store
-bun run scripts/smoke-fixture.ts # 零网络：合成夹具包经被测 bin 走全部八个工具
-bun run pack:check               # 发布打包检查：重建 dist → npm pack → 干净安装 → 夹具导入与八工具握手（网络面仅 npm registry）
+bun run scripts/smoke-fixture.ts # 零网络：合成夹具包经被测 bin 走全部九个工具
+bun run pack:check               # 发布打包检查：重建 dist → npm pack → 干净安装 → 夹具导入与九工具握手（网络面仅 npm registry）
 ```
 
 除注明「零网络」外，以上脚本会发起真实网络请求，**不进 `bun test`**（CI 单元测试保持零网络依赖）。禁止在单元测试或普通导入路径里访问外部 API。

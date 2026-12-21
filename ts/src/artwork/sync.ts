@@ -31,9 +31,9 @@ import {
   type ArtworkStoreState, type ArtworkSyncedEntry, type ArtworkSyncedFile,
 } from "./store.js";
 import {
-  assertNotDowngrade, extractTagFromDirName, extractVerifiedPartMembers,
-  planCasAcquisition, readBoundedLocalFile, resolveSubscriptions,
-  validateAndDecodePackage, validateSyncPinFlags,
+  assertNotDowngrade, collectRequiredScopeObjects, extractTagFromDirName,
+  extractVerifiedPartMembers, planCasAcquisition, readBoundedLocalFile,
+  resolveSubscriptions, validateAndDecodePackage, validateSyncPinFlags,
   type MissingMember, type ScopeRef, type ScopeStats,
   type SubscriptionPlan, type VerifiedPackage,
 } from "./syncPlan.js";
@@ -134,8 +134,6 @@ async function publishGenerationLocked(
       ? sub.includeOriginal
       : Boolean(live?.subscriptions.includeOriginal) || sub.includeOriginal;
 
-    const commitRes = await commitStagedObjectsToCas(home, stagedDir);
-
     const now = Date.now();
     const entryMap = new Map<string, ArtworkSyncedEntry>();
     if (!meta.replaceGroups && liveCurrentGen && liveCurrentGen.generation === pkg.manifest.generation) {
@@ -154,11 +152,29 @@ async function publishGenerationLocked(
       });
     }
 
+    // B7: Abort cleanly if concurrent writes expanded live subscriptions beyond
+    // what our staged + same-generation live scopes actually satisfy.
+    const finalVariants: ArtworkVariantName[] = finalIncludeOriginal
+      ? ["preview", "large", "original"]
+      : ["preview", "large"];
+    const requiredScopeKeys: string[] = [];
+    for (const g of finalGroups) {
+      for (const v of finalVariants) requiredScopeKeys.push(`${g}:${v}`);
+    }
+    const missingScopes = requiredScopeKeys.filter((k) => !entryMap.has(k));
+    if (missingScopes.length > 0) {
+      throw new Error(
+        `并发写入导致订阅范围发生变化（本次提交缺少已同步范围：${missingScopes.join(", ")}），已安全中止提交，请重试同步`,
+      );
+    }
+
+    const commitRes = await commitStagedObjectsToCas(home, stagedDir);
+
     const syncedFile: ArtworkSyncedFile = {
       schema: ARTWORK_SCHEMA,
       generation: pkg.manifest.generation,
       tag: pkg.tag,
-      entries: [...entryMap.values()],
+      entries: requiredScopeKeys.map((k) => entryMap.get(k)!),
     };
 
     const dirName = createImmutableGenerationDirName(pkg.tag, pkg.manifest.generation);
@@ -177,7 +193,7 @@ async function publishGenerationLocked(
     try {
       const installedGen = await loadInstalledGeneration(home, dirName);
       if (!installedGen) throw new Error(`新安装的图片代际 ${dirName} 校验失败，已中止切换`);
-      await verifyRequiredCasObjects(home, installedGen);
+      await verifyRequiredCasObjects(home, installedGen, { deep: true });
     } catch (err) {
       await withFsRetry(() => rm(genDir, { recursive: true, force: true })).catch(() => undefined);
       throw err;
@@ -224,7 +240,12 @@ async function installVerifiedPackage(
   acquirePart: (part: ArtworkPartRecord) => Promise<{ zipBytes: Uint8Array; downloadedBytes: number }>,
 ): Promise<SyncArtworkOutcome> {
   const sub = resolveSubscriptions(existingState, pkg.manifest, meta.options);
-  const { requiredObjects, missingByPart, reusedKeys, scopeStats } = await planCasAcquisition(
+  const { requiredObjects } = collectRequiredScopeObjects(pkg.index, sub.scopes);
+  // B3: Record durable tx-intent BEFORE inspecting/relying on local CAS or
+  // estimating disk space so concurrent prune never reclaims reusable objects.
+  await writeTxIntent(txDir, { objects: [...requiredObjects.keys()] });
+
+  const { objectsToStage, missingByPart, reusedKeys, scopeStats } = await planCasAcquisition(
     home,
     pkg.index,
     sub.scopes,
@@ -241,10 +262,8 @@ async function installVerifiedPackage(
   }
 
   const pendingPartSizes = meta.source === "sync" ? pendingParts.map((p) => p.part.bytes) : [];
-  const neededBytes = await estimateSyncDiskNeed(home, requiredObjects, pendingPartSizes);
+  const neededBytes = await estimateSyncDiskNeed(home, objectsToStage, pendingPartSizes);
   await checkArtworkDiskSpace(home, neededBytes, { freeBytes: meta.options.freeBytes });
-
-  await writeTxIntent(txDir, { objects: [...requiredObjects.keys()] });
 
   const stagedDir = join(txDir, "staged-objects");
   let downloadedParts = 0;

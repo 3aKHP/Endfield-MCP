@@ -13,7 +13,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, readdir, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { assertStoreKind } from "../store/storeKind.js";
+import { assertNotSymlink, assertStoreKind } from "../store/storeKind.js";
 import { withFsRetry } from "./fsRetry.js";
 import { readGeneration, type GenerationInfo } from "./generation.js";
 
@@ -48,6 +48,8 @@ export async function ensureLayout(paths: StorePaths): Promise<void> {
     allowLegacyStory: true,
     tolerateReadOnlyCreate: true,
   });
+  await assertNotSymlink(paths.generations, "generations");
+  await assertNotSymlink(paths.staging, "staging");
   for (const dir of [paths.home, paths.generations, paths.staging]) {
     await mkdir(dir, { recursive: true }).catch(() => undefined);
   }

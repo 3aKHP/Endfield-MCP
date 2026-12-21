@@ -14,8 +14,8 @@ import type { ArtworkEntry } from "./contract.js";
 export const MAX_PROJECTION_REFS = 10;
 export const MAX_PROJECTION_BYTES = 1_500;
 
-/** Paired `<image ...>...</image>` matcher — linear-time, strictly ignores `<image=...>` emoji markers. */
-const PAIRED_IMAGE_TAG_RE = /<image(?:\s[^>]*)?>([^<>]+)<\/image>/g;
+/** Paired `<image ...>...</image>` matcher — strict O(n) linear-time, ignores `<image=...>` emoji markers. */
+const PAIRED_IMAGE_TAG_RE = /<image(?:\s[^<>]*)?>([^<>]+)<\/image>/g;
 const UTF8 = new TextEncoder();
 
 export interface ArtworkJsonProjection {
@@ -67,16 +67,42 @@ function appendWithinBudget(
   return base + suffix;
 }
 
-/** Cap a JSON artwork projection object so its serialized UTF-8 byte size never exceeds `MAX_PROJECTION_BYTES`. */
+function jsonDeltaBytes(
+  baseObj: Record<string, unknown>,
+  baseBytes: number,
+  propName: string,
+  value: unknown,
+): number {
+  return (
+    Buffer.byteLength(JSON.stringify({ ...baseObj, [propName]: value }), "utf8") -
+    baseBytes
+  );
+}
+
+/**
+ * Cap an optional JSON artwork projection so the exact serialized UTF-8 delta
+ * `bytes(JSON.stringify({ ...baseObj, [propName]: candidate })) - bytes(JSON.stringify(baseObj))`
+ * never exceeds `MAX_PROJECTION_BYTES` (including property key, quotes, colon,
+ * comma, and truncation metadata). Returns `null` when even the minimal
+ * projection would exceed the budget.
+ */
 function capJsonProjection<T extends ArtworkJsonProjection>(
+  baseObj: Record<string, unknown>,
+  propName: string,
   base: T,
   allIds: string[] | undefined,
   truncatedHint: string,
-): T {
-  if (!allIds) return base;
+): T | null {
+  const baseBytes = Buffer.byteLength(JSON.stringify(baseObj), "utf8");
+  const fits = (candidate: T): boolean =>
+    jsonDeltaBytes(baseObj, baseBytes, propName, candidate) <= MAX_PROJECTION_BYTES;
+
+  if (!allIds) {
+    return fits(base) ? base : null;
+  }
   if (allIds.length <= MAX_PROJECTION_REFS) {
     const full = { ...base, ids: allIds };
-    if (utf8Bytes(JSON.stringify(full)) <= MAX_PROJECTION_BYTES) return full;
+    if (fits(full)) return full;
   }
   const kept: string[] = [];
   const cap = Math.min(allIds.length, MAX_PROJECTION_REFS);
@@ -87,10 +113,14 @@ function capJsonProjection<T extends ArtworkJsonProjection>(
       truncated: true,
       hint: truncatedHint,
     };
-    if (utf8Bytes(JSON.stringify(candidate)) > MAX_PROJECTION_BYTES) break;
+    if (!fits(candidate)) break;
     kept.push(allIds[i]!);
   }
-  return { ...base, ids: kept, truncated: true, hint: truncatedHint };
+  const fallback = { ...base, ids: kept, truncated: true, hint: truncatedHint };
+  if (fits(fallback)) return fallback;
+  const minimal = { ...base, truncated: true };
+  if (fits(minimal)) return minimal;
+  return fits(base) ? base : null;
 }
 
 /**
@@ -107,10 +137,14 @@ export function projectCharacterBasic(
   const pairingStatus = artwork.pairingStatus;
   const queryHint = `ef_artwork(action="list", group="character", query=${JSON.stringify(result.id)})`;
   if (pairingStatus === "conflict") {
-    return {
-      ...result,
-      artwork: { pairingStatus, count: 0, queryHint } satisfies CharacterArtworkProjection,
-    };
+    const conflictProj = capJsonProjection(
+      result as unknown as Record<string, unknown>,
+      "artwork",
+      { pairingStatus, count: 0, queryHint } satisfies CharacterArtworkProjection,
+      undefined,
+      "",
+    );
+    return conflictProj ? { ...result, artwork: conflictProj } : result;
   }
   const hits = artwork.findCharacterArtworks(result.id);
   if (hits.length === 0) return result;
@@ -121,11 +155,13 @@ export function projectCharacterBasic(
     queryHint,
   };
   const proj = capJsonProjection(
+    result as unknown as Record<string, unknown>,
+    "artwork",
     base,
     pairingStatus === "verified" ? hits.map((h) => h.id) : undefined,
     '更多图片请调用 ef_artwork(action="list", group="character")',
   );
-  return { ...result, artwork: proj };
+  return proj ? { ...result, artwork: proj } : result;
 }
 
 function normalizeSnsAt(raw: unknown): string | null {
@@ -248,22 +284,18 @@ function collectDocumentHits(
     tags: Iterable<string>,
   ): void => {
     const tagList = [...new Set(tags)];
-    if (tagList.length > 0) hasPairedTag = true;
+    // S8: Always require a paired `<image ...>...</image>` tag before attaching
+    // `reading_tag` artwork (never attach solely by textKey/richContentId when
+    // only inline `<image=...>` icons or plain text are present).
+    if (tagList.length === 0) return;
+    hasPairedTag = true;
     if (textKey) {
-      if (tagList.length > 0) {
-        for (const tag of tagList) addAll(artwork.findReadingByKeyAndTag(textKey, tag));
-      } else {
-        addAll(artwork.findReadingByTextKey(textKey));
-      }
+      for (const tag of tagList) addAll(artwork.findReadingByKeyAndTag(textKey, tag));
       return;
     }
     if (richContentId) {
-      if (tagList.length > 0) {
-        for (const tag of tagList) {
-          addAll(artwork.findReadingByRichContentAndTag(richContentId, tag));
-        }
-      } else {
-        addAll(artwork.findReadingByRichContentId(richContentId));
+      for (const tag of tagList) {
+        addAll(artwork.findReadingByRichContentAndTag(richContentId, tag));
       }
       return;
     }
@@ -371,9 +403,11 @@ export function projectDocumentData(
       : {}),
   };
   const proj = capJsonProjection(
+    result as unknown as Record<string, unknown>,
+    "artwork",
     base,
     pairingStatus === "verified" ? hits.map((e) => e.id) : undefined,
     '更多插图请调用 ef_artwork(action="list", group="reading")',
   );
-  return { ...result, artwork: proj };
+  return proj ? { ...result, artwork: proj } : result;
 }

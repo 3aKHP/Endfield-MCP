@@ -8,8 +8,7 @@
  * network endpoints.
  */
 import { existsSync } from "node:fs";
-import { open, readdir } from "node:fs/promises";
-import { join } from "node:path";
+import { open } from "node:fs/promises";
 import {
   ARTWORK_LARGE_WARN_BYTES,
   DEFAULT_ARTWORK_MAX_ORIGINAL_BYTES,
@@ -18,6 +17,7 @@ import {
 } from "../config.js";
 import type { ReadingAccess } from "../reading/access.js";
 import { createLogger } from "../utils/log.js";
+import { EXPECTED_GENERATION_RE } from "./constants.js";
 import { hasValidImageMagic, sha256Hex, type ArtworkEntry, type ArtworkVariantName } from "./contract.js";
 import { acquireArtworkLease, type ArtworkLeaseHandle } from "./leases.js";
 import {
@@ -28,14 +28,15 @@ import {
 } from "./pairing.js";
 import { compareArtworksForList, matchesArtworkQuery } from "./query.js";
 import {
+  assertSafeCasObjectPath,
   loadInstalledGeneration,
   objectPathFor,
   readArtworkState,
+  resolveEffectiveGenerationDirName,
   type InstalledArtworkGeneration,
 } from "./store.js";
 import {
   assertDistinctStorePaths,
-  assertNotSymlink,
   assertStoreKind,
   lstatNotSymlink,
 } from "./storeKind.js";
@@ -43,7 +44,6 @@ import {
 export { evaluatePairingStatus, readProvenanceFromReading, type PairingStatus, type ReadingProvenanceInfo };
 
 const log = createLogger("ef.artwork");
-const EXPECTED_GENERATION_RE = /^[a-f0-9]{6,64}$/i;
 const HTTP_CONFIG_ERROR = "图片模块配置无效，请检查服务端环境变量配置。";
 const HTTP_STORAGE_INIT_ERROR = "本地图片存储初始化失败，请检查服务端日志或联系管理员。";
 const HTTP_STORAGE_READ_ERROR = "本地图片存储读取失败，请检查服务端日志或联系管理员。";
@@ -101,42 +101,6 @@ function pushUnique(map: Map<string, ArtworkEntry[]>, key: string, art: ArtworkE
 
 function formatByteLimit(bytes: number): string {
   return bytes >= 1_048_576 ? `${(bytes / 1_048_576).toFixed(2)} MiB` : `${Math.round(bytes / 1024)} KB`;
-}
-
-/** Find the best installed generation directory matching `pin` (exact tag, dirName, or generation hex prefix). */
-async function findPinnedDirName(
-  home: string,
-  pin: string,
-  preferredDirs: Array<string | null | undefined>,
-): Promise<string | null> {
-  const genRoot = join(home, "generations");
-  await assertNotSymlink(genRoot, "generations");
-  let names: string[];
-  try {
-    names = await readdir(genRoot);
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return null;
-    throw err;
-  }
-  const pinLower = pin.toLowerCase();
-  const matches: Array<{ gen: InstalledArtworkGeneration; maxSyncedAt: number }> = [];
-  for (const name of names) {
-    if (name.startsWith(".")) continue;
-    const gen = await loadInstalledGeneration(home, name);
-    if (!gen) continue;
-    if (gen.tag === pin || gen.dirName === pin || gen.generation.toLowerCase().startsWith(pinLower)) {
-      const maxSyncedAt = gen.synced.entries.reduce((m, e) => (e.syncedAt > m ? e.syncedAt : m), 0);
-      matches.push({ gen, maxSyncedAt });
-    }
-  }
-  if (matches.length === 0) return null;
-  for (const preferred of preferredDirs) {
-    if (!preferred) continue;
-    const hit = matches.find((m) => m.gen.dirName === preferred);
-    if (hit) return hit.gen.dirName;
-  }
-  matches.sort((a, b) => b.maxSyncedAt - a.maxSyncedAt || b.gen.dirName.localeCompare(a.gen.dirName));
-  return matches[0]!.gen.dirName;
 }
 
 /** Bounded CAS read: checks `lstat` + `fh.stat().size <= maxBytes` before allocating, and reads at most `maxBytes + 1`. */
@@ -260,23 +224,17 @@ export class ArtworkAccess {
       }
       await assertStoreKind(config.home, "artwork", { create: false });
       const state = await readArtworkState(config.home);
-
-      let targetDir: string | null = null;
-      if (config.pin) {
-        targetDir = await findPinnedDirName(config.home, config.pin, [state?.current, state?.previous]);
-        if (!targetDir) {
+      const targetDir = await resolveEffectiveGenerationDirName(config.home, state, config.pin);
+      if (!targetDir) {
+        if (config.pin) {
           return ArtworkAccess.unavailable(
             config,
             transport,
             `已通过 EF_ARTWORK_PIN 锁定图片代际「${config.pin}」，但本地尚未安装匹配的代际`,
-            `endfield-mcp artwork sync --pin ${config.pin}`,
+            "endfield-mcp artwork sync",
           );
         }
-      } else {
-        if (!state?.current) {
-          return ArtworkAccess.unavailable(config, transport, "图片资产目录中尚无已激活代际", "endfield-mcp artwork sync");
-        }
-        targetDir = state.current;
+        return ArtworkAccess.unavailable(config, transport, "图片资产目录中尚无已激活代际", "endfield-mcp artwork sync");
       }
 
       const lease = await acquireArtworkLease(config.home, targetDir);
@@ -408,9 +366,9 @@ export class ArtworkAccess {
       return getFail(false, `作品「${entry.title}」所属分组（${entry.group}）的 ${variant} 档尚未同步。请运行 \`${scopeHint}\` 后重试。`);
     }
 
-    const objPath = objectPathFor(this.config.home, meta.sha256, meta.mime);
     let readResult: Awaited<ReturnType<typeof readBoundedCasFile>>;
     try {
+      const objPath = await assertSafeCasObjectPath(this.config.home, meta.sha256, meta.mime);
       readResult = await readBoundedCasFile(objPath, effectiveMax);
     } catch (err) {
       const rawMsg = err instanceof Error ? err.message : String(err);

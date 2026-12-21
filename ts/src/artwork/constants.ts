@@ -2,9 +2,23 @@
  * Dependency-free shared constants for the `efdp-artwork/v1` contract.
  *
  * Kept separate from `contract.ts` and `config.ts` so configuration parsing,
- * release discovery, ZIP verification, and schema validators share a single
- * source of truth without circular dependencies.
+ * store-kind checks, release discovery, ZIP verification, and schema
+ * validators share a single source of truth without circular dependencies.
  */
+
+export const ARTWORK_SCHEMA = "efdp-artwork/v1";
+export const ARTWORK_RULES = 1;
+export const SUPPORTED_ARTWORK_RULES: readonly number[] = [1];
+export const ARTWORK_REGION = "CN";
+export const ARTWORK_READING_SCHEMA = "efdp-reading/v1";
+export const ARTWORK_SUPPORTED_READING_RULES: readonly number[] = [2];
+
+export const CAS_OBJECT_KEY_RE = /^([a-f0-9]{64})\.(webp|png)$/;
+export const VALID_CAS_SHARD_RE = /^[a-f0-9]{2}$/;
+export const VALID_CAS_FILE_RE = CAS_OBJECT_KEY_RE;
+export const VALID_CAS_KEY_RE = /^[a-f0-9]{2}\/[a-f0-9]{64}\.(webp|png)$/;
+export const EXPECTED_GENERATION_RE = /^[a-f0-9]{6,64}$/i;
+export const ARTWORK_DISK_HEADROOM_BYTES = 128 * 1024 * 1024;
 
 export const ARTWORK_GROUP_PATTERN = /^[a-z][a-z0-9_]{0,31}$/;
 export const ARTWORK_INITIAL_GROUPS = ["character", "sns", "reading"] as const;

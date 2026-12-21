@@ -12,6 +12,7 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { ArtworkAccess, ArtworkListResponse } from "../artwork/access.js";
+import { EXPECTED_GENERATION_RE } from "../artwork/constants.js";
 import { replyTextOnly, replyWithImage, withTool } from "./toolRuntime.js";
 
 const VALID_KINDS_BY_GROUP: Readonly<Record<string, ReadonlySet<string>>> = {
@@ -19,7 +20,6 @@ const VALID_KINDS_BY_GROUP: Readonly<Record<string, ReadonlySet<string>>> = {
   sns: new Set(["message_image"]),
   reading: new Set(["illustration"]),
 };
-const EXPECTED_GENERATION_RE = /^[a-f0-9]{6,64}$/i;
 
 function formatBytesKb(bytes: number): string {
   if (bytes >= 1048576) return `${(bytes / 1048576).toFixed(2)} MiB`;

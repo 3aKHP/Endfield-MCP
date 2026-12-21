@@ -22,6 +22,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { join } from "node:path";
+import { assertNotSymlink } from "../store/storeKind.js";
 import { createLogger } from "../utils/log.js";
 import { READING_FILES, type ReadingManifest } from "./contract.js";
 import { FS_RETRY_LARGE_MS, withFsRetry } from "./fsRetry.js";
@@ -134,6 +135,8 @@ export async function installCandidate(
     home,
     async () => {
       // The lock proves no live install owns a staging directory.
+      await assertNotSymlink(paths.generations, "generations");
+      await assertNotSymlink(paths.staging, "staging");
       await withFsRetry(
         () => rm(paths.staging, { recursive: true, force: true }),
         { budgetMs: FS_RETRY_LARGE_MS },
@@ -380,6 +383,7 @@ async function promote(
       }
     } else if (inspected.status === "incomplete") {
       // An interrupted install left a directory missing its database or manifest.
+      await assertNotSymlink(dir, `generations/${manifest.snapshot}`);
       await withFsRetry(() => rm(dir, { recursive: true, force: true }));
     }
     try {
@@ -466,6 +470,8 @@ export async function pruneGenerations(
   return withLock(
     home,
     async () => {
+      await assertNotSymlink(paths.generations, "generations");
+      await assertNotSymlink(paths.staging, "staging");
       await stampRetirement(paths);
       const protectedIds = new Set([
         await readPointer(paths, "current"),
@@ -477,6 +483,7 @@ export async function pruneGenerations(
       for (const name of await readdir(paths.generations)) {
         if (name.startsWith(".")) continue;
         const dir = generationPath(paths, name);
+        await assertNotSymlink(dir, `generations/${name}`);
         // Protect active/rollback/pinned directory names and live leases BEFORE
         // attempting manifest validation, so an upgrade or transient read error
         // can never delete an in-use or protected generation.

@@ -57,6 +57,8 @@ export interface LoreDocumentView {
   order: number;
   /** Resolved description, or "" if absent. */
   description: string;
+  /** Underlying RichContentTable key when present (scopes document artwork matching). */
+  contentId?: string;
 }
 
 /** A fully-resolved wiki entry, ready for tool output. */
@@ -111,6 +113,7 @@ function toView(item: PrtsItem): LoreDocumentView {
     order: item.order,
     // id === 0 is upstream's "no description" marker — treat as empty.
     description: isEmptyLoc(item.desc) ? "" : resolveText(item.desc),
+    ...(item.contentId ? { contentId: item.contentId } : {}),
   };
 }
 

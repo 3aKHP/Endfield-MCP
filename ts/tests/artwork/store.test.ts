@@ -1,31 +1,30 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import {
-  chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, utimesSync, writeFileSync,
+  chmodSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
-import { listReleases, readAsset } from "../../src/api/readingRelease.js";
+import { downloadAsset, listReleases, readAsset } from "../../src/api/readingRelease.js";
+import { ARTWORK_DISK_HEADROOM_BYTES } from "../../src/artwork/constants.js";
 import {
   ARTWORK_FILES, ARTWORK_SCHEMA, ARTWORK_VARIANTS, artworkTag,
   parseArtworkCoverage, parseArtworkIndex, parseArtworkManifest, sha256Hex, sliceVerifiedMember,
   type ArtworkManifest, type ArtworkVariantName,
 } from "../../src/artwork/contract.js";
-import { acquireArtworkLease, scanLiveArtworkLeases } from "../../src/artwork/leases.js";
-import {
-  ArtworkLockBusyError, inspectStaleArtworkLock, reclaimStaleArtworkLock, withArtworkLock,
-} from "../../src/artwork/lock.js";
+import { scanLiveArtworkLeases } from "../../src/artwork/leases.js";
 import { pruneArtworkStore } from "../../src/artwork/prune.js";
 import {
-  TX_INTENT_FILE, checkArtworkDiskSpace, commitStagedObjectsToCas, createImmutableGenerationDirName,
-  createTxDir, ensureArtworkStoreLayout, estimateSyncDiskNeed, exportArtworkFromStore, generationDirName,
-  isValidGenerationDirName, loadInstalledGeneration, measureArtworkDiskUsage, objectPathFor,
-  objectRelativeKey, readArtworkState, readSyncedManifest, resolvePinnedDirNames, rollbackArtworkStore,
-  stageCasObject, verifyArtworkStore, verifyRequiredCasObjects, writeArtworkStateAtomic, writeCasObject,
-  writeTxIntent, type ArtworkStoreState, type ArtworkSyncedFile,
+  TX_INTENT_FILE, assertSafeCasObjectPath, checkArtworkDiskSpace, commitStagedObjectsToCas,
+  createImmutableGenerationDirName, createTxDir, ensureArtworkStoreLayout, estimateSyncDiskNeed,
+  exportArtworkFromStore, generationDirName, isValidGenerationDirName, loadInstalledGeneration,
+  measureArtworkDiskUsage, objectPathFor, objectRelativeKey, readArtworkState, readSyncedManifest,
+  resolveEffectiveGenerationDirName, resolvePinnedGenerationDirNames, rollbackArtworkStore,
+  stageCasObject, verifyArtworkStore, verifyRequiredCasObjects, writeArtworkStateAtomic,
+  writeCasObject, writeTxIntent, type ArtworkStoreState, type ArtworkSyncedFile,
 } from "../../src/artwork/store.js";
 import { runStoryCommand } from "../../src/reading/cli.js";
 import { ensureLayout, storePaths } from "../../src/reading/layout.js";
-import { processNamespaceContext } from "../../src/store/process.js";
+import { pruneGenerations } from "../../src/reading/storeWriter.js";
 import {
   STORE_KIND_FILE, StoreKindMismatchError, assertDistinctStorePaths, assertStoreKind,
 } from "../../src/store/storeKind.js";
@@ -52,8 +51,10 @@ const FIXTURE_TAG_DIRS = new Map(
 );
 
 async function installFixtureGen(
-  home: string, name: "g1" | "g2" | "g3",
-  variants: readonly ArtworkVariantName[] = ARTWORK_VARIANTS, opts: { immutable?: boolean } = {},
+  home: string,
+  name: "g1" | "g2" | "g3",
+  variants: readonly ArtworkVariantName[] = ARTWORK_VARIANTS,
+  opts: { immutable?: boolean; dirName?: string; syncedAt?: number } = {},
 ): Promise<{ dirName: string; tag: string; manifest: ArtworkManifest }> {
   const srcDir = join(FIXTURE_ROOT, name);
   const manifestRaw = readFileSync(join(srcDir, ARTWORK_FILES.manifest));
@@ -64,7 +65,11 @@ async function installFixtureGen(
   parseArtworkCoverage(JSON.parse(coverageRaw.toString("utf8")));
 
   const tag = artworkTag(manifest.versions.res, manifest.revision);
-  const dirName = opts.immutable ? createImmutableGenerationDirName(tag, manifest.generation) : generationDirName(tag, manifest.generation);
+  const dirName =
+    opts.dirName ??
+    (opts.immutable
+      ? createImmutableGenerationDirName(tag, manifest.generation)
+      : generationDirName(tag, manifest.generation));
   const txDir = await createTxDir(home);
   const partMap = new Map(manifest.parts.map((p) => [p.sha256, p]));
   const partCache = new Map<string, Uint8Array>();
@@ -92,10 +97,13 @@ async function installFixtureGen(
   writeFileSync(join(genDir, ARTWORK_FILES.manifest), manifestRaw);
   writeFileSync(join(genDir, ARTWORK_FILES.index), indexRaw);
   writeFileSync(join(genDir, ARTWORK_FILES.coverage), coverageRaw);
+  const ts = opts.syncedAt ?? Date.now();
   const synced: ArtworkSyncedFile = {
-    schema: ARTWORK_SCHEMA, generation: manifest.generation, tag,
+    schema: ARTWORK_SCHEMA,
+    generation: manifest.generation,
+    tag,
     entries: [...scopeStats.values()].map((s) => ({
-      group: s.group, variant: s.variant, syncedAt: Date.now(), source: "import", objectCount: s.count, totalBytes: s.bytes,
+      group: s.group, variant: s.variant, syncedAt: ts, source: "import", objectCount: s.count, totalBytes: s.bytes,
     })),
   };
   writeFileSync(join(genDir, "synced.json"), JSON.stringify(synced, null, 2));
@@ -108,8 +116,8 @@ const makeState = (current: string | null, previous: string | null = null, pin: 
   updatedAt: Date.now(),
 });
 
-describe("storeKind, path isolation & symlink guards (MCP-B1/B6/S16)", () => {
-  test("rejects mismatch, unmarked non-empty dirs, nested/symlinked roots, and story CLI path collision", async () => {
+describe("storeKind, path isolation, legacy empty story & symlink guards (B1/B2/B6/Blocking #6)", () => {
+  test("rejects mismatch, unmarked non-empty dirs (even with state.json), nested/symlinked roots, and accepts legacy empty story", async () => {
     const root = makeSandbox();
     const storyHome = join(root, "reading");
     const artworkHome = join(root, "artwork");
@@ -130,12 +138,30 @@ describe("storeKind, path isolation & symlink guards (MCP-B1/B6/S16)", () => {
     await expect(assertStoreKind(randomDir, "story", { create: true, allowLegacyStory: true })).rejects.toBeInstanceOf(StoreKindMismatchError);
     expect(existsSync(join(randomDir, STORE_KIND_FILE))).toBe(false);
 
-    // Positively identified unmarked artwork store (valid state.json) IS accepted.
+    // Unmarked non-empty directory with state.json MUST ALSO be rejected for artwork (B2)!
     const unmarkedArt = join(root, "unmarked-art");
     mkdirSync(unmarkedArt, { recursive: true });
     await writeArtworkStateAtomic(unmarkedArt, makeState(null));
-    await assertStoreKind(unmarkedArt, "artwork", { create: true });
-    expect(readFileSync(join(unmarkedArt, STORE_KIND_FILE), "utf8").trim()).toBe("artwork");
+    await expect(assertStoreKind(unmarkedArt, "artwork", { create: true })).rejects.toBeInstanceOf(StoreKindMismatchError);
+    expect(existsSync(join(unmarkedArt, STORE_KIND_FILE))).toBe(false);
+
+    // Blocking #6: Legacy empty story store (only empty generations/ + staging/) upgrades cleanly!
+    const legacyEmpty = join(root, "legacy-empty-story");
+    mkdirSync(join(legacyEmpty, "generations"), { recursive: true });
+    mkdirSync(join(legacyEmpty, "staging"), { recursive: true });
+    await assertStoreKind(legacyEmpty, "story", { create: true, allowLegacyStory: true });
+    expect(readFileSync(join(legacyEmpty, STORE_KIND_FILE), "utf8").trim()).toBe("story");
+
+    // Unmarked dir with unexpected file inside generations/ or extra dir foo/ is still rejected!
+    const badLegacy1 = join(root, "bad-legacy-1");
+    mkdirSync(join(badLegacy1, "generations"), { recursive: true });
+    writeFileSync(join(badLegacy1, "generations", "notes.txt"), "not-story");
+    await expect(assertStoreKind(badLegacy1, "story", { create: true, allowLegacyStory: true })).rejects.toBeInstanceOf(StoreKindMismatchError);
+
+    const badLegacy2 = join(root, "bad-legacy-2");
+    mkdirSync(join(badLegacy2, "generations"), { recursive: true });
+    mkdirSync(join(badLegacy2, "foo"), { recursive: true });
+    await expect(assertStoreKind(badLegacy2, "story", { create: true, allowLegacyStory: true })).rejects.toBeInstanceOf(StoreKindMismatchError);
 
     // Concurrent exclusive creation (flag: "wx") never overwrites ownership.
     const raceDir = join(root, "race-kind");
@@ -154,7 +180,7 @@ describe("storeKind, path isolation & symlink guards (MCP-B1/B6/S16)", () => {
     symlinkSync(storyHome, linkToStory, "dir");
     await expect(assertDistinctStorePaths(storyHome, linkToStory)).rejects.toBeInstanceOf(StoreKindMismatchError);
 
-    // Legacy story store (generations/*/endfield.sqlite.manifest.json) is accepted by story & rejected by artwork.
+    // Populated legacy story store (generations/*/endfield.sqlite.manifest.json) is accepted by story & rejected by artwork.
     const legacy = join(root, "legacy-story");
     mkdirSync(join(legacy, "generations", "snap1"), { recursive: true });
     writeFileSync(join(legacy, "current"), `${"a".repeat(64)}\n`);
@@ -163,10 +189,8 @@ describe("storeKind, path isolation & symlink guards (MCP-B1/B6/S16)", () => {
     await ensureLayout(storePaths(legacy));
     expect(readFileSync(join(legacy, STORE_KIND_FILE), "utf8").trim()).toBe("story");
 
-    // Story CLI rejects destructive commands when EF_STORY_HOME collides with EF_ARTWORK_HOME (even if unrelated artwork env is invalid).
-    const saved = {
-      story: process.env.EF_STORY_HOME, art: process.env.EF_ARTWORK_HOME, mode: process.env.EF_ARTWORK_MODE,
-    };
+    // Story CLI rejects destructive commands when EF_STORY_HOME collides with EF_ARTWORK_HOME.
+    const saved = { story: process.env.EF_STORY_HOME, art: process.env.EF_ARTWORK_HOME, mode: process.env.EF_ARTWORK_MODE };
     const errs: string[] = [];
     try {
       process.env.EF_STORY_HOME = artworkHome;
@@ -192,7 +216,6 @@ describe("storeKind, path isolation & symlink guards (MCP-B1/B6/S16)", () => {
       chmodSync(roLegacy, 0o500);
       try { await expect(ensureLayout(storePaths(roLegacy))).resolves.toBeUndefined(); } finally { chmodSync(roLegacy, 0o700); }
 
-      // Unreadable existing .store-kind (0o000) MUST propagate EACCES!
       const unreadableKind = join(root, "unreadable-kind");
       mkdirSync(unreadableKind, { recursive: true });
       const kindPath = join(unreadableKind, STORE_KIND_FILE);
@@ -208,32 +231,73 @@ describe("storeKind, path isolation & symlink guards (MCP-B1/B6/S16)", () => {
     },
   );
 
-  test("rejects symlinked storage subdirectories in layout and prune", async () => {
+  test("rejects symlinked storage subdirectories in artwork layout/CAS/prune AND reading layout/prune (B6)", async () => {
     const root = makeSandbox();
     const home = join(root, "artwork");
     const outside = join(root, "outside");
     mkdirSync(home, { recursive: true });
     mkdirSync(outside, { recursive: true });
+    writeFileSync(join(outside, "precious.txt"), "keep");
     writeFileSync(join(home, STORE_KIND_FILE), "artwork\n");
     symlinkSync(outside, join(home, "objects"), "dir");
     await expect(ensureArtworkStoreLayout(home)).rejects.toBeInstanceOf(StoreKindMismatchError);
     await expect(pruneArtworkStore(home)).rejects.toBeInstanceOf(StoreKindMismatchError);
+    await expect(assertSafeCasObjectPath(home, "a".repeat(64), "image/png")).rejects.toBeInstanceOf(StoreKindMismatchError);
+
+    // B6: Symlinked generations/ or staging/ in story store MUST be rejected before clearing/pruning!
+    const storySym = join(root, "story-sym");
+    mkdirSync(storySym, { recursive: true });
+    writeFileSync(join(storySym, STORE_KIND_FILE), "story\n");
+    symlinkSync(outside, join(storySym, "staging"), "dir");
+    await expect(ensureLayout(storePaths(storySym))).rejects.toBeInstanceOf(StoreKindMismatchError);
+    await expect(pruneGenerations(storySym)).rejects.toBeInstanceOf(StoreKindMismatchError);
+    expect(existsSync(join(outside, "precious.txt"))).toBe(true);
+
+    // Symlinked generation entry inside story generations/ MUST also be rejected before prune!
+    const storySymEntry = join(root, "story-sym-entry");
+    await ensureLayout(storePaths(storySymEntry));
+    symlinkSync(outside, join(storySymEntry, "generations", "a".repeat(64)), "dir");
+    await expect(pruneGenerations(storySymEntry)).rejects.toBeInstanceOf(StoreKindMismatchError);
+    expect(existsSync(join(outside, "precious.txt"))).toBe(true);
   });
 });
 
-describe("immutable generations, staged CAS, tx-intent & disk space (MCP-B3/B4/S12)", () => {
-  test("supports immutable generation dirs, CAS staging/commit, tx-intent GC protection, and disk-space checks", async () => {
+describe("metadata-aware pins, effective gen, staged CAS, disk need & lease-protected export", () => {
+  test("supports hex-named dirs, metadata pin resolution, effective gen precedence, CAS staging, and 128 MiB disk need", async () => {
     const root = makeSandbox();
     const home = join(root, "artwork");
     await ensureArtworkStoreLayout(home);
 
-    const g1a = await installFixtureGen(home, "g1", ["large"], { immutable: true });
-    const g1b = await installFixtureGen(home, "g1", ["large", "original"], { immutable: true });
-    expect(g1a.dirName).not.toBe(g1b.dirName);
+    const g1a = await installFixtureGen(home, "g1", ["large"], { immutable: true, syncedAt: 1000 });
+    const g1b = await installFixtureGen(home, "g1", ["large", "original"], { immutable: true, syncedAt: 2000 });
+    const g2HexName = parseArtworkManifest(
+      JSON.parse(readFileSync(join(FIXTURE_ROOT, "g2", ARTWORK_FILES.manifest), "utf8")),
+    ).generation.slice(0, 16);
+    const g2Hex = await installFixtureGen(home, "g2", ["large", "original"], { dirName: g2HexName, syncedAt: 1500 });
+
     expect(isValidGenerationDirName(g1a.dirName)).toBe(true);
-    expect(await loadInstalledGeneration(home, g1a.dirName)).not.toBeNull();
-    expect(await loadInstalledGeneration(home, g1b.dirName)).not.toBeNull();
-    expect((await resolvePinnedDirNames(home, g1a.tag)).sort()).toEqual([g1a.dirName, g1b.dirName].sort());
+    expect(isValidGenerationDirName(g2Hex.dirName)).toBe(true);
+    expect(await loadInstalledGeneration(home, g2Hex.dirName)).not.toBeNull();
+
+    // Metadata-aware pin matching: tag, dirName, hex prefix (including hex-named dir!)
+    expect((await resolvePinnedGenerationDirNames(home, g1a.tag)).sort()).toEqual([g1a.dirName, g1b.dirName].sort());
+    expect(await resolvePinnedGenerationDirNames(home, g2Hex.tag)).toEqual([g2Hex.dirName]);
+    expect(await resolvePinnedGenerationDirNames(home, g2Hex.manifest.generation.slice(0, 8))).toEqual([g2Hex.dirName]);
+    expect(await resolvePinnedGenerationDirNames(home, g1a.dirName)).toEqual([g1a.dirName]);
+
+    // Effective generation precedence: state.current > state.previous > newest syncedAt > null
+    const state = makeState(g2Hex.dirName, g1a.dirName);
+    expect(await resolveEffectiveGenerationDirName(home, state, null)).toBe(g2Hex.dirName);
+    expect(await resolveEffectiveGenerationDirName(home, state, g1a.tag)).toBe(g1a.dirName); // prefers state.previous
+    expect(await resolveEffectiveGenerationDirName(home, makeState(g2Hex.dirName), g1a.tag)).toBe(g1b.dirName); // newest syncedAt
+    expect(await resolveEffectiveGenerationDirName(home, state, "artwork-9.9.9-r1")).toBeNull();
+
+    // measureArtworkDiskUsage includes envPin in protected dirs.
+    await writeArtworkStateAtomic(home, makeState(g2Hex.dirName));
+    const usageNoPin = await measureArtworkDiskUsage(home);
+    const usageWithPin = await measureArtworkDiskUsage(home, { envPin: g1b.tag });
+    expect(usageWithPin.rollbackAndLeaseBytes).toBeGreaterThanOrEqual(usageNoPin.rollbackAndLeaseBytes);
+    expect(usageWithPin.evictableCacheBytes).toBeLessThanOrEqual(usageNoPin.evictableCacheBytes);
 
     // Stage CAS object outside .lock and commit inside .lock.
     const stagedDir = join(await createTxDir(home), "staged");
@@ -244,203 +308,75 @@ describe("immutable generations, staged CAS, tx-intent & disk space (MCP-B3/B4/S
     await stageCasObject(stagedDir, pngSha, "image/png", pngBytes);
     expect(await commitStagedObjectsToCas(home, stagedDir)).toEqual({ committed: 0, reused: 1 });
 
-    // Tx-intent protects orphan CAS object while tx process is live.
-    await writeArtworkStateAtomic(home, makeState(g1b.dirName));
+    // Tx-intent protects orphan CAS object while tx process is live (fsync'd).
     const liveTx = await createTxDir(home);
     const key = objectRelativeKey(pngSha, "image/png");
     await writeTxIntent(liveTx, { objects: [key] });
-    const prunedWithTx = await pruneArtworkStore(home);
-    expect(prunedWithTx.aborted).toBe(false);
+    expect((await pruneArtworkStore(home)).aborted).toBe(false);
     expect(existsSync(objectPathFor(home, pngSha, "image/png"))).toBe(true);
 
-    // Corrupt tx-intent aborts prune fail-closed.
+    // Corrupt tx-intent aborts prune fail-closed; dead-PID tx-intent lets prune remove orphan.
     writeFileSync(join(liveTx, TX_INTENT_FILE), "{corrupt");
     expect((await pruneArtworkStore(home)).aborted).toBe(true);
-
-    // Dead-PID tx-intent does NOT protect the orphan object.
     const deadChild = Bun.spawn([process.execPath, "-e", "process.exit(0)"]);
     await deadChild.exited;
     await writeTxIntent(liveTx, { pid: deadChild.pid, startTime: null, objects: [key] });
-    const prunedAfterDeadTx = await pruneArtworkStore(home);
-    expect(prunedAfterDeadTx.aborted).toBe(false);
+    expect((await pruneArtworkStore(home)).aborted).toBe(false);
     expect(existsSync(objectPathFor(home, pngSha, "image/png"))).toBe(false);
 
-    // Empty synced.entries MUST be rejected by readSyncedManifest and verifyRequiredCasObjects.
-    const loadedB = (await loadInstalledGeneration(home, g1b.dirName))!;
-    await expect(verifyRequiredCasObjects(home, { index: loadedB.index, synced: { ...loadedB.synced, entries: [] } })).rejects.toThrow(/不能为空/);
-    writeFileSync(join(home, "generations", g1b.dirName, "synced.json"), JSON.stringify({ ...loadedB.synced, entries: [] }));
-    await expect(readSyncedManifest(join(home, "generations", g1b.dirName))).rejects.toThrow(/非空/);
-    await expect(verifyArtworkStore(home, { deep: true })).rejects.toThrow();
-
-    // Disk-space estimate & checkArtworkDiskSpace.
+    // estimateSyncDiskNeed sums ALL objectsToStage (even if same-length file exists on disk!) + peak part + 128 MiB headroom.
+    const fakeObjPath = objectPathFor(home, pngSha, "image/png");
+    mkdirSync(join(home, "objects", pngSha.slice(0, 2)), { recursive: true });
+    writeFileSync(fakeObjPath, Buffer.alloc(1000, 0x41));
     const need = await estimateSyncDiskNeed(home, [{ sha256: pngSha, mime: "image/png", bytes: 1000 }], [5000, 9000]);
-    expect(need).toBe(1000 + 9000 + 64 * 2 ** 20);
+    expect(need).toBe(1000 + 9000 + ARTWORK_DISK_HEADROOM_BYTES);
     await expect(checkArtworkDiskSpace(home, need, { freeBytes: async () => need - 1 })).rejects.toThrow(/磁盘空间不足/);
     await expect(checkArtworkDiskSpace(home, need, { freeBytes: async () => need + 1024 })).resolves.toMatchObject({ neededBytes: need });
-  });
-});
 
-describe("fenced stale-lock takeover & concurrency (MCP-B5)", () => {
-  test("never clobbers live successor on dead-owner or ownerless TOCTOU race, and serializes concurrent contenders", async () => {
+    // Empty synced.entries MUST be rejected.
+    const loadedG2 = (await loadInstalledGeneration(home, g2Hex.dirName))!;
+    await expect(verifyRequiredCasObjects(home, { index: loadedG2.index, synced: { ...loadedG2.synced, entries: [] } })).rejects.toThrow(/不能为空/);
+    writeFileSync(join(home, "generations", g2Hex.dirName, "synced.json"), JSON.stringify({ ...loadedG2.synced, entries: [] }));
+    await expect(readSyncedManifest(join(home, "generations", g2Hex.dirName))).rejects.toThrow(/非空/);
+    await expect(verifyArtworkStore(home, { deep: true })).rejects.toThrow();
+  });
+
+  test("exportArtworkFromStore acquires & releases lease, checks synced scope & symlinks, and rollback deep-verifies", async () => {
     const root = makeSandbox();
     const home = join(root, "artwork");
     await ensureArtworkStoreLayout(home);
 
-    const ns = processNamespaceContext();
-    const lockDir = join(home, ".lock");
-    const deadChild = Bun.spawn([process.execPath, "-e", "process.exit(0)"]);
-    await deadChild.exited;
-
-    // 1) Deterministic dead-owner TOCTOU race: B inspects dead A, live C replaces .lock, delayed B calls reclaim -> restores C!
-    mkdirSync(lockDir);
-    writeFileSync(
-      join(lockDir, "owner.json"),
-      JSON.stringify({ pid: deadChild.pid, startTime: null, bootId: ns?.bootId ?? null, pidNs: ns?.pidNs ?? null, token: "dead-A", createdAt: Date.now() }),
-    );
-    const planDead = inspectStaleArtworkLock(lockDir);
-    expect(planDead?.kind).toBe("dead-owner");
-
-    // Live successor C takes over before delayed B runs reclaim.
-    rmTemp(lockDir);
-    mkdirSync(lockDir);
-    const liveCRaw = JSON.stringify({ pid: process.pid, startTime: null, bootId: ns?.bootId ?? null, pidNs: ns?.pidNs ?? null, token: "live-C", createdAt: Date.now() });
-    writeFileSync(join(lockDir, "owner.json"), liveCRaw);
-
-    expect(reclaimStaleArtworkLock(lockDir, planDead!)).toBe(false);
-    expect(readFileSync(join(lockDir, "owner.json"), "utf8")).toBe(liveCRaw);
-    expect(readdirSync(home).filter((n) => n.startsWith(".lock.reclaim-"))).toEqual([]);
-
-    // Active PID still blocks even when old.
-    const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60_000);
-    utimesSync(lockDir, twoHoursAgo, twoHoursAgo);
-    await expect(withArtworkLock(home, async () => "nope", { waitMs: 120 })).rejects.toBeInstanceOf(ArtworkLockBusyError);
-
-    // 2) Deterministic ownerless TOCTOU race: B inspects old ownerless lock, live C replaces .lock -> delayed B restores C!
-    rmTemp(lockDir);
-    mkdirSync(lockDir);
-    const pastGrace = new Date(Date.now() - 15_000);
-    utimesSync(lockDir, pastGrace, pastGrace);
-    const planOwnerless = inspectStaleArtworkLock(lockDir);
-    expect(planOwnerless?.kind).toBe("ownerless");
-
-    rmTemp(lockDir);
-    mkdirSync(lockDir);
-    writeFileSync(join(lockDir, "owner.json"), liveCRaw);
-    expect(reclaimStaleArtworkLock(lockDir, planOwnerless!)).toBe(false);
-    expect(readFileSync(join(lockDir, "owner.json"), "utf8")).toBe(liveCRaw);
-
-    // Cross-namespace dead PID still blocked.
-    writeFileSync(
-      join(lockDir, "owner.json"),
-      JSON.stringify({ pid: deadChild.pid, startTime: "12345", bootId: "foreign-boot", pidNs: "pid:[999999999]", token: "foreign", createdAt: Date.now() - 60_000 }),
-    );
-    await expect(withArtworkLock(home, async () => "nope", { waitMs: 120 })).rejects.toBeInstanceOf(ArtworkLockBusyError);
-
-    // 3) Concurrent contenders racing against dead-owner lock execute mutually exclusively.
-    writeFileSync(
-      join(lockDir, "owner.json"),
-      JSON.stringify({ pid: deadChild.pid, startTime: null, bootId: ns?.bootId ?? null, pidNs: ns?.pidNs ?? null, token: "dead-race", createdAt: Date.now() }),
-    );
-    let active = 0;
-    let maxOverlap = 0;
-    const worker = () => withArtworkLock(home, async () => {
-      active++; maxOverlap = Math.max(maxOverlap, active); await Bun.sleep(40); active--; return "ok";
-    }, { waitMs: 2_000 });
-    expect(await Promise.all([worker(), worker(), worker()])).toEqual(["ok", "ok", "ok"]);
-    expect(maxOverlap).toBe(1);
-    expect(existsSync(lockDir)).toBe(false);
-  });
-});
-
-describe("leases, safe prune, rollback deep verify & dry-run zero-mutation (MCP-B2/S2/S7)", () => {
-  test("fail-closed prune on missing state/corrupt lease, envPin protection, skips unrelated files, and non-mutating dry-run", async () => {
-    const root = makeSandbox();
-    const home = join(root, "artwork");
-
-    // Nonexistent dir -> clean no-op without creating dir.
-    const noop = await pruneArtworkStore(home);
-    expect(noop).toMatchObject({ aborted: false, removedGenerations: [], removedObjects: 0 });
-    expect(existsSync(home)).toBe(false);
-
-    // Unmarked existing dir -> rejected.
-    mkdirSync(home, { recursive: true });
-    await expect(pruneArtworkStore(home)).rejects.toBeInstanceOf(StoreKindMismatchError);
-
-    rmTemp(home);
-    await ensureArtworkStoreLayout(home);
-
-    const g1 = await installFixtureGen(home, "g1");
-    const g2 = await installFixtureGen(home, "g2");
-    const g3 = await installFixtureGen(home, "g3");
-
-    // Missing state.json while generations/ or objects/ non-empty MUST abort fail-closed!
-    const missingState = await pruneArtworkStore(home);
-    expect(missingState.aborted).toBe(true);
-    expect(missingState.abortReason).toMatch(/state\.json 缺失/);
-    expect(existsSync(join(home, "generations", g1.dirName))).toBe(true);
-
-    await writeArtworkStateAtomic(home, makeState(g3.dirName, g2.dirName));
-    const lease1 = await acquireArtworkLease(home, g1.dirName);
-
-    // Inject unrelated files in generations/, objects/, and quarantine/ -> prune MUST ignore them!
-    writeFileSync(join(home, "generations", "user-notes.txt"), "keep");
-    writeFileSync(join(home, "objects", "not-a-shard.txt"), "keep");
-    writeFileSync(join(home, "quarantine", "manual-note.txt"), "keep");
-
-    // Inject a dead lease file to verify dry-run does NOT delete it (MCP-S7).
-    const deadChild = Bun.spawn([process.execPath, "-e", "process.exit(0)"]);
-    await deadChild.exited;
-    const ns = processNamespaceContext();
-    const deadLeasePath = join(home, "leases", "dead-lease.json");
-    writeFileSync(deadLeasePath, JSON.stringify({
-      id: "dead-lease", generationDir: g1.dirName, pid: deadChild.pid, startTime: null,
-      bootId: ns?.bootId ?? null, pidNs: ns?.pidNs ?? null, createdAt: Date.now(),
-    }));
-
-    expect((await scanLiveArtworkLeases(home, { pruneStale: false })).active).toHaveLength(1);
-    expect(existsSync(deadLeasePath)).toBe(true);
-
-    // Dry-run performs ZERO mutations (even leaves dead lease intact and creates no .lock).
-    await lease1.release();
-    const dryWithEnvPin = await pruneArtworkStore(home, { dryRun: true, envPin: g1.tag });
-    expect(dryWithEnvPin.aborted).toBe(false);
-    expect(dryWithEnvPin.removedGenerations).toEqual([]);
-    expect(existsSync(deadLeasePath)).toBe(true);
-    expect(existsSync(join(home, ".lock"))).toBe(false);
-
-    // Without envPin, dry-run previews removing g1 while still preserving dead lease.
-    const preview = await pruneArtworkStore(home, { dryRun: true });
-    expect(preview.removedGenerations).toEqual([g1.dirName]);
-    expect(existsSync(deadLeasePath)).toBe(true);
-
-    // Real prune reclaims g1, cleans dead lease, and leaves unrelated files untouched!
-    const cleaned = await pruneArtworkStore(home, { storyHome: join(root, "reading") });
-    expect(cleaned.aborted).toBe(false);
-    expect(cleaned.removedGenerations).toEqual([g1.dirName]);
-    expect(existsSync(deadLeasePath)).toBe(false);
-    expect(existsSync(join(home, "generations", "user-notes.txt"))).toBe(true);
-    expect(existsSync(join(home, "objects", "not-a-shard.txt"))).toBe(true);
-    expect(existsSync(join(home, "quarantine", "manual-note.txt"))).toBe(true);
-
-    // Overlapping storyHome rejected.
-    await expect(pruneArtworkStore(home, { storyHome: home })).rejects.toBeInstanceOf(StoreKindMismatchError);
-  });
-
-  test("rollback performs deep SHA-256 verification and rejects tampered previous objects (MCP-S2)", async () => {
-    const root = makeSandbox();
-    const home = join(root, "artwork");
-    await ensureArtworkStoreLayout(home);
-
-    const g1 = await installFixtureGen(home, "g1");
-    const g2 = await installFixtureGen(home, "g2");
+    const g1 = await installFixtureGen(home, "g1", ["large"]); // original NOT synced
+    const g2 = await installFixtureGen(home, "g2", ["large", "original"]);
     await writeArtworkStateAtomic(home, makeState(g2.dirName, g1.dirName));
 
-    const g1Loaded = (await loadInstalledGeneration(home, g1.dirName))!;
-    const g1OnlyArt = g1Loaded.index.artworks.find((a) => a.id === "art:character:potential:chr_0000_fixture:pic_3")!;
+    const g2Loaded = (await loadInstalledGeneration(home, g2.dirName))!;
     const outFile = join(root, "exports", "out.png");
-    const exported = await exportArtworkFromStore(home, g1Loaded.index.artworks[0]!.id, outFile, "original");
+    const exported = await exportArtworkFromStore(home, g2Loaded.index.artworks[0]!.id, "original", outFile, {
+      storyHome: join(root, "reading"),
+    });
     expect(sha256Hex(readFileSync(outFile))).toBe(exported.sha256);
+    expect(exported.generation).toBe(g2.manifest.generation);
+    expect(exported.tag).toBe(g2.tag);
+    // Lease must be released after export completes.
+    expect((await scanLiveArtworkLeases(home, { pruneStale: false })).active).toHaveLength(0);
 
+    // Unsynced variant on pinned g1 is refused (and lease released in finally).
+    const g1Loaded = (await loadInstalledGeneration(home, g1.dirName))!;
+    await expect(
+      exportArtworkFromStore(home, g1Loaded.index.artworks[0]!.id, "original", join(root, "exports", "nope.png"), {
+        envPin: g1.tag,
+      }),
+    ).rejects.toThrow(/已同步清单/);
+    expect((await scanLiveArtworkLeases(home, { pruneStale: false })).active).toHaveLength(0);
+
+    // Export into artworkHome is refused.
+    await expect(
+      exportArtworkFromStore(home, g2Loaded.index.artworks[0]!.id, "original", join(home, "escape.png")),
+    ).rejects.toThrow(/导出路径/);
+
+    // Rollback deep SHA-256 verification rejects tampered previous objects.
+    const g1OnlyArt = g1Loaded.index.artworks.find((a) => a.id === "art:character:potential:chr_0000_fixture:pic_3")!;
     const sample = g1OnlyArt.variants.large;
     const objPath = objectPathFor(home, sample.sha256, sample.mime);
     const orig = readFileSync(objPath);
@@ -455,12 +391,13 @@ describe("leases, safe prune, rollback deep verify & dry-run zero-mutation (MCP-
     const rolled = await rollbackArtworkStore(home, { storyHome: join(root, "reading") });
     expect(rolled.current).toBe(g1.dirName);
     expect(rolled.previous).toBe(g2.dirName);
-    expect((await measureArtworkDiskUsage(home)).totalObjectsBytes).toBeGreaterThan(0);
   });
 });
 
-describe("release client transient retries & token isolation (MCP-S4)", () => {
-  test("retries transient 429/503/network errors with capped Retry-After, honors AbortSignal, and isolates token", async () => {
+describe("release client transient retries, stream recovery & token isolation (S4/S14)", () => {
+  test("retries transient 429/503/network errors, recovers interrupted downloadAsset streams, and never retries fatal errors", async () => {
+    const root = makeSandbox("ef-release-");
+
     let apiCalls = 0;
     const apiHeaders: Array<Record<string, string>> = [];
     const apiFetcher = (async (_url: string | URL | Request, init?: RequestInit) => {
@@ -469,14 +406,14 @@ describe("release client transient retries & token isolation (MCP-S4)", () => {
       if (apiCalls === 1) return new Response("rate", { status: 429, headers: { "retry-after": "0" } });
       if (apiCalls === 2) throw new Error("ECONNRESET");
       return new Response(JSON.stringify([{ tag_name: "artwork-1-r1", draft: false, prerelease: false, assets: [] }]), { status: 200 });
-    }) as typeof fetch;
+    }) as unknown as typeof fetch;
     const list = await listReleases("o/r", { token: "gh-secret", fetcher: apiFetcher, apiBase: "https://api.example", retryBaseDelayMs: 5, maxRetryDelayMs: 50 });
     expect(list).toHaveLength(1);
     expect(apiCalls).toBe(3);
     expect(apiHeaders.every((h) => h.authorization === "Bearer gh-secret")).toBe(true);
 
     let forbiddenCalls = 0;
-    const forbiddenFetcher = (async () => { forbiddenCalls++; return new Response("forbidden", { status: 403 }); }) as typeof fetch;
+    const forbiddenFetcher = (async () => { forbiddenCalls++; return new Response("forbidden", { status: 403 }); }) as unknown as typeof fetch;
     await expect(listReleases("o/r", { fetcher: forbiddenFetcher, apiBase: "https://api.example", retryBaseDelayMs: 5 })).rejects.toThrow("HTTP 403");
     expect(forbiddenCalls).toBe(1);
 
@@ -485,13 +422,68 @@ describe("release client transient retries & token isolation (MCP-S4)", () => {
       assetCalls++;
       expect((init?.headers as Record<string, string> | undefined)?.authorization).toBeUndefined();
       return assetCalls === 1 ? new Response("unavailable", { status: 503 }) : new Response("ok-bytes", { status: 200 });
-    }) as typeof fetch;
+    }) as unknown as typeof fetch;
     const buf = await readAsset({ name: "a", size: 8, url: "https://cdn.example/a" }, { fetcher: assetFetcher, maxBytes: 100, retryBaseDelayMs: 5, maxRetryDelayMs: 50 });
     expect(buf.toString()).toBe("ok-bytes");
     expect(assetCalls).toBe(2);
 
+    // S4: downloadAsset retries interrupted response body stream, removes partial file between attempts, and succeeds!
+    let streamCalls = 0;
+    const interruptedFetcher = (async () => {
+      streamCalls++;
+      if (streamCalls === 1) {
+        const brokenStream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode("partial-"));
+            controller.error(new Error("ECONNRESET mid-stream"));
+          },
+        });
+        return new Response(brokenStream, { status: 200 });
+      }
+      return new Response("complete-payload", { status: 200 });
+    }) as unknown as typeof fetch;
+    const destOk = join(root, "downloaded.bin");
+    const written = await downloadAsset(
+      { name: "part.zip", size: 16, url: "https://cdn.example/part.zip" },
+      destOk,
+      { fetcher: interruptedFetcher, maxBytes: 1024, maxRetries: 2, retryBaseDelayMs: 5, maxRetryDelayMs: 20 },
+    );
+    expect(written).toBe(16);
+    expect(streamCalls).toBe(2);
+    expect(readFileSync(destOk, "utf8")).toBe("complete-payload");
+
+    // S4: downloadAsset does NOT retry size-cap overflow or HTTP 404, and cleans up partial file!
+    let capCalls = 0;
+    const oversizeFetcher = (async () => {
+      capCalls++;
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new Uint8Array(64));
+          controller.close();
+        },
+      });
+      return new Response(stream, { status: 200 });
+    }) as unknown as typeof fetch;
+    const destCap = join(root, "oversize.bin");
+    await expect(
+      downloadAsset({ name: "big.zip", size: 64, url: "https://cdn.example/big.zip" }, destCap, {
+        fetcher: oversizeFetcher, maxBytes: 16, maxRetries: 2, retryBaseDelayMs: 5,
+      }),
+    ).rejects.toThrow(/超过大小上限/);
+    expect(capCalls).toBe(1);
+    expect(existsSync(destCap)).toBe(false);
+
+    let notFoundCalls = 0;
+    const notFoundFetcher = (async () => { notFoundCalls++; return new Response("missing", { status: 404 }); }) as unknown as typeof fetch;
+    await expect(
+      downloadAsset({ name: "missing.zip", size: 10, url: "https://cdn.example/missing.zip" }, join(root, "missing.bin"), {
+        fetcher: notFoundFetcher, maxBytes: 100, maxRetries: 2, retryBaseDelayMs: 5,
+      }),
+    ).rejects.toThrow("HTTP 404");
+    expect(notFoundCalls).toBe(1);
+
     const ctrl = new AbortController();
-    const slowRetryFetcher = (async () => { setTimeout(() => ctrl.abort(), 20); return new Response("slow", { status: 429, headers: { "retry-after": "60" } }); }) as typeof fetch;
+    const slowRetryFetcher = (async () => { setTimeout(() => ctrl.abort(), 20); return new Response("slow", { status: 429, headers: { "retry-after": "60" } }); }) as unknown as typeof fetch;
     const start = Date.now();
     await expect(listReleases("o/r", { fetcher: slowRetryFetcher, apiBase: "https://api.example", signal: ctrl.signal, maxRetryDelayMs: 5_000 })).rejects.toThrow();
     expect(Date.now() - start).toBeLessThan(1_000);

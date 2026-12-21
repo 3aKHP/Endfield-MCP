@@ -68,6 +68,7 @@ export interface SubscriptionPlan {
 
 export interface CasAcquisitionPlan {
   requiredObjects: Map<string, SyncedObjectDescriptor>;
+  objectsToStage: Map<string, SyncedObjectDescriptor>;
   missingByPart: Map<string, Map<string, MissingMember>>;
   reusedKeys: Set<string>;
   scopeStats: Map<string, ScopeStats>;
@@ -242,21 +243,22 @@ async function isValidCasObject(
 }
 
 /**
- * Inspect local CAS for every object required by `scopes` and bucket missing
- * members by `(group, variant, partSha256)` via `partBucketKey`.
+ * Purely collect every unique CAS object descriptor and per-scope summary
+ * required by `scopes` without touching disk, so callers can persist durable
+ * `tx-intent.json` BEFORE inspecting reusable CAS objects or disk space.
  */
-export async function planCasAcquisition(
-  home: string,
+export function collectRequiredScopeObjects(
   index: ArtworkIndex,
   scopes: readonly ScopeRef[],
-): Promise<CasAcquisitionPlan> {
+): {
+  requiredObjects: Map<string, SyncedObjectDescriptor>;
+  scopeStats: Map<string, ScopeStats>;
+} {
   const scopeSet = new Set(scopes.map((s) => `${s.group}:${s.variant}`));
-  const scopeStats = new Map<string, ScopeStats>([...scopeSet].map((k) => [k, { shas: new Set(), totalBytes: 0 }]));
-  const casValidCache = new Map<string, boolean>();
+  const scopeStats = new Map<string, ScopeStats>(
+    [...scopeSet].map((k) => [k, { shas: new Set(), totalBytes: 0 }]),
+  );
   const requiredObjects = new Map<string, SyncedObjectDescriptor>();
-  const reusedKeys = new Set<string>();
-  const missingByPart = new Map<string, Map<string, MissingMember>>();
-
   for (const art of index.artworks) {
     for (const variantName of ARTWORK_VARIANTS) {
       const scopeKey = `${art.group}:${variantName}`;
@@ -271,6 +273,33 @@ export async function planCasAcquisition(
       if (!requiredObjects.has(casKey)) {
         requiredObjects.set(casKey, { sha256: v.sha256, mime: v.mime, bytes: v.bytes });
       }
+    }
+  }
+  return { requiredObjects, scopeStats };
+}
+
+/**
+ * Inspect local CAS for every object required by `scopes` and bucket missing
+ * or corrupted members by `(group, variant, partSha256)` via `partBucketKey`.
+ */
+export async function planCasAcquisition(
+  home: string,
+  index: ArtworkIndex,
+  scopes: readonly ScopeRef[],
+): Promise<CasAcquisitionPlan> {
+  const scopeSet = new Set(scopes.map((s) => `${s.group}:${s.variant}`));
+  const { requiredObjects, scopeStats } = collectRequiredScopeObjects(index, scopes);
+  const casValidCache = new Map<string, boolean>();
+  const objectsToStage = new Map<string, SyncedObjectDescriptor>();
+  const reusedKeys = new Set<string>();
+  const missingByPart = new Map<string, Map<string, MissingMember>>();
+
+  for (const art of index.artworks) {
+    for (const variantName of ARTWORK_VARIANTS) {
+      const scopeKey = `${art.group}:${variantName}`;
+      if (!scopeSet.has(scopeKey)) continue;
+      const v = art.variants[variantName];
+      const casKey = objectRelativeKey(v.sha256, v.mime);
       let valid = casValidCache.get(casKey);
       if (valid === undefined) {
         valid = await isValidCasObject(home, v.sha256, v.mime, v.bytes);
@@ -279,6 +308,9 @@ export async function planCasAcquisition(
       if (valid) {
         reusedKeys.add(casKey);
       } else {
+        if (!objectsToStage.has(casKey)) {
+          objectsToStage.set(casKey, { sha256: v.sha256, mime: v.mime, bytes: v.bytes });
+        }
         const bucketKey = partBucketKey(art.group, variantName, v.partSha256);
         const partMap = missingByPart.get(bucketKey) ?? new Map<string, MissingMember>();
         missingByPart.set(bucketKey, partMap);
@@ -288,7 +320,7 @@ export async function planCasAcquisition(
       }
     }
   }
-  return { requiredObjects, missingByPart, reusedKeys, scopeStats };
+  return { requiredObjects, objectsToStage, missingByPart, reusedKeys, scopeStats };
 }
 
 /**

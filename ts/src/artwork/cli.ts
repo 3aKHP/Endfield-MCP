@@ -4,11 +4,12 @@
  * `prune`, `help`). Enforces strict store-path isolation, per-subcommand flag
  * validation, safe export destinations, and rich JSON `status` reporting.
  */
-import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
 import { lstat, realpath } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { loadArtworkConfig, loadStoryConfig, type StoryConfig } from "../config.js";
+import { ReadingAccess } from "../reading/access.js";
+import { SnapshotReader } from "../reading/reader.js";
 import { GenerationStore } from "../reading/store.js";
 import { assertDistinctStorePaths, assertStoreKind } from "../store/storeKind.js";
 import {
@@ -19,6 +20,7 @@ import {
 } from "./cliArgs.js";
 import {
   evaluatePairingStatus,
+  readProvenanceFromReading,
   type PairingStatus,
   type ReadingProvenanceInfo,
 } from "./pairing.js";
@@ -28,6 +30,7 @@ import {
   loadInstalledGeneration,
   measureArtworkDiskUsage,
   readArtworkState,
+  resolveEffectiveGenerationDirName,
   rollbackArtworkStore,
   verifyArtworkStore,
 } from "./store.js";
@@ -78,10 +81,15 @@ function isOutside(rel: string): boolean {
   return rel === ".." || rel.startsWith(`..${sep}`) || rel.startsWith("../") || isAbsolute(rel);
 }
 
-/** Reject `--out` targets resolving inside `artworkHome` or `storyHome` (or pointing at an existing dir/symlink). */
+/**
+ * Reject `--out` targets resolving inside `artworkHome` / `storyHome`,
+ * pointing at an existing dir/symlink, or colliding with `EF_STORY_DB` and
+ * its SQLite sidecars (`-wal`, `-shm`, `-journal`).
+ */
 async function assertSafeExportPath(
   outPath: string,
   protectedRoots: ReadonlyArray<{ path: string; label: string }>,
+  protectedFiles: ReadonlyArray<{ path: string; label: string }> = [],
 ): Promise<void> {
   const resolvedOut = resolve(outPath);
   const existing = await lstat(resolvedOut).catch((err: NodeJS.ErrnoException) => {
@@ -106,31 +114,26 @@ async function assertSafeExportPath(
       throw new Error(`导出路径不能位于${root.label}目录内部，已拒绝写入：${outPath}`);
     }
   }
+  for (const file of protectedFiles) {
+    let realFile = await resolveCanonicalPath(file.path);
+    if (process.platform === "win32") realFile = realFile.toLowerCase();
+    if (realOut === realFile) {
+      throw new Error(`导出路径不能覆盖${file.label}，已拒绝写入：${outPath}`);
+    }
+  }
 }
 
 async function readStoryProvenance(storyCfg: StoryConfig): Promise<ReadingProvenanceInfo | null> {
   if (storyCfg.explicitDatabase) {
-    let db: Database | null = null;
+    let reader: SnapshotReader | null = null;
     try {
-      db = new Database(storyCfg.explicitDatabase, { readonly: true });
-      const snapRow = db.query<{ id: string }, []>("select id from snapshot limit 1").get();
-      if (!snapRow?.id) return null;
-      const provRow = db.query<{ indexes: string }, []>("select indexes from provenance limit 1").get();
-      let indexes: Record<string, string> | null = null;
-      if (provRow?.indexes) {
-        const parsed: unknown = JSON.parse(provRow.indexes);
-        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-          indexes = {};
-          for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
-            if (typeof v === "string") indexes[k] = v;
-          }
-        }
-      }
-      return { snapshot: snapRow.id, indexes };
+      reader = SnapshotReader.open(storyCfg.explicitDatabase);
+      const prov = readProvenanceFromReading(ReadingAccess.ready(reader, null, 0));
+      return prov.snapshot ? prov : null;
     } catch {
       return null;
     } finally {
-      db?.close();
+      reader?.close();
     }
   }
   if (!existsSync(storyCfg.home)) return null;
@@ -157,9 +160,12 @@ async function cmdStatus(io: ArtworkCliIo, env?: Record<string, string | undefin
     await assertStoreKind(cfg.home, "artwork", { create: false });
   }
   const state = exists ? await readArtworkState(cfg.home) : null;
-  const currentGen = state?.current ? await loadInstalledGeneration(cfg.home, state.current) : null;
+  const effectiveDir = exists
+    ? await resolveEffectiveGenerationDirName(cfg.home, state, cfg.pin)
+    : null;
+  const currentGen = effectiveDir ? await loadInstalledGeneration(cfg.home, effectiveDir) : null;
   const usage = exists
-    ? await measureArtworkDiskUsage(cfg.home)
+    ? await measureArtworkDiskUsage(cfg.home, { envPin: cfg.pin })
     : {
         protectedSyncBytes: 0,
         rollbackAndLeaseBytes: 0,
@@ -319,33 +325,29 @@ async function cmdExport(
   const cfg = loadArtworkConfig(env);
   const storyCfg = loadStoryConfig(env);
   await assertDistinctStorePaths(storyCfg.home, cfg.home);
-  await assertSafeExportPath(opts.out!, [
-    { path: cfg.home, label: "图片资产存储" },
-    { path: storyCfg.home, label: "文本快照存储" },
-  ]);
+  const protectedFiles = storyCfg.explicitDatabase
+    ? [
+        { path: storyCfg.explicitDatabase, label: "文本快照数据库（EF_STORY_DB）" },
+        { path: `${storyCfg.explicitDatabase}-wal`, label: "文本快照数据库 WAL 附属文件" },
+        { path: `${storyCfg.explicitDatabase}-shm`, label: "文本快照数据库 SHM 附属文件" },
+        { path: `${storyCfg.explicitDatabase}-journal`, label: "文本快照数据库日志附属文件" },
+      ]
+    : [];
+  await assertSafeExportPath(
+    opts.out!,
+    [
+      { path: cfg.home, label: "图片资产存储" },
+      { path: storyCfg.home, label: "文本快照存储" },
+    ],
+    protectedFiles,
+  );
 
-  await assertStoreKind(cfg.home, "artwork", { create: false, requireExisting: true });
-  const state = await readArtworkState(cfg.home);
-  if (!state?.current) {
-    throw new Error("当前没有已激活的图片资产代际，无法导出");
-  }
-  const gen = await loadInstalledGeneration(cfg.home, state.current);
-  if (!gen) {
-    throw new Error(`当前图片资产代际 ${state.current} 不完整或校验失败，无法导出`);
-  }
-  const art = gen.index.artworks.find((a) => a.id === artworkId);
-  if (!art) {
-    throw new Error(`当前代际中未找到作品「${artworkId}」`);
-  }
   const variant = opts.variant ?? "original";
-  const syncedScopeKeys = new Set(gen.synced.entries.map((e) => `${e.group}:${e.variant}`));
-  if (!syncedScopeKeys.has(`${art.group}:${variant}`)) {
-    throw new Error(
-      `作品「${artworkId}」所属范围（${art.group}:${variant}）不在当前代际已同步清单中，无法导出`,
-    );
-  }
-
-  const result = await exportArtworkFromStore(cfg.home, artworkId, opts.out!, variant);
+  const result = await exportArtworkFromStore(cfg.home, artworkId, variant, opts.out!, {
+    envPin: cfg.pin,
+    storyHome: storyCfg.home,
+    storyDb: storyCfg.explicitDatabase ?? undefined,
+  });
   io.stdout(
     [
       `导出完成：${result.artworkId}（${result.variant}）`,
@@ -364,7 +366,7 @@ async function cmdVerify(
   const cfg = loadArtworkConfig(env);
   const storyCfg = loadStoryConfig(env);
   await assertDistinctStorePaths(storyCfg.home, cfg.home);
-  const result = await verifyArtworkStore(cfg.home, { deep: opts.deep });
+  const result = await verifyArtworkStore(cfg.home, { deep: opts.deep, envPin: cfg.pin });
   io.stdout(
     [
       `校验通过：${result.tag}（${result.dirName}）`,

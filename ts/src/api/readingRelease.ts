@@ -310,6 +310,7 @@ async function readBounded(
   response: Response,
   maxBytes: number,
   sink: (chunk: Uint8Array) => void | Promise<void>,
+  onSizeCap?: () => void,
 ): Promise<number> {
   if (!response.body) throw Error("下载响应没有内容");
   const reader = response.body.getReader();
@@ -319,7 +320,10 @@ async function readBounded(
       const { done, value } = await reader.read();
       if (done) break;
       size += value.byteLength;
-      if (size > maxBytes) throw Error("下载内容超过大小上限");
+      if (size > maxBytes) {
+        onSizeCap?.();
+        throw Error("下载内容超过大小上限");
+      }
       await sink(value);
     }
   } catch (err) {
@@ -345,47 +349,103 @@ async function readJsonResponse(
   }
 }
 
-/** Read a small asset (a manifest or statistics file) fully into memory. */
+/** Read a small asset (a manifest or statistics file) fully into memory with bounded stream retries. */
 export async function readAsset(
   asset: ReleaseAsset,
   options: DownloadOptions,
 ): Promise<Buffer> {
-  const response = await openAsset(asset.url, options);
-  const parts: Uint8Array[] = [];
-  try {
-    await readBounded(
-      response,
-      options.maxBytes,
-      (chunk) => void parts.push(chunk),
-    );
-  } finally {
-    await response.body?.cancel().catch(() => undefined);
+  const maxRetries = Math.max(0, Math.floor(options.maxRetries ?? DEFAULT_MAX_RETRIES));
+  for (let attempt = 0; ; attempt++) {
+    if (options.signal?.aborted) throw abortReason(options.signal);
+    const response = await openAsset(asset.url, {
+      ...options,
+      maxRetries: Math.max(0, maxRetries - attempt),
+    });
+    const parts: Uint8Array[] = [];
+    let sizeCapHit = false;
+    try {
+      await readBounded(
+        response,
+        options.maxBytes,
+        (chunk) => void parts.push(chunk),
+        () => {
+          sizeCapHit = true;
+        },
+      );
+      return Buffer.concat(parts);
+    } catch (err) {
+      await response.body?.cancel().catch(() => undefined);
+      const isFatal =
+        sizeCapHit || !response.body || options.signal?.aborted === true;
+      if (isFatal || attempt >= maxRetries) throw err;
+      const delay = computeRetryDelayMs(attempt, null, options);
+      await sleepWithSignal(delay, options.signal);
+    }
   }
-  return Buffer.concat(parts);
 }
 
-/** Stream an asset to a new file under the size cap; a failed download leaves no file. */
+/**
+ * Stream an asset to a new file under the size cap with bounded retries on
+ * transient body-stream read errors. Cleans up any partial file between
+ * attempts, honors caller `AbortSignal`, and never retries fatal errors
+ * (size-cap overflow, HTTP 404/401, or local filesystem errors).
+ */
 export async function downloadAsset(
   asset: ReleaseAsset,
   destination: string,
   options: DownloadOptions,
 ): Promise<number> {
-  const response = await openAsset(asset.url, options);
-  const handle = await open(destination, "wx");
-  try {
-    const size = await readBounded(
-      response,
-      options.maxBytes,
-      async (chunk) => {
-        await handle.write(chunk);
-      },
-    );
-    await handle.close();
-    return size;
-  } catch (err) {
-    await handle.close().catch(() => undefined);
-    await withFsRetry(() => rm(destination, { force: true })).catch(() => undefined);
-    await response.body?.cancel().catch(() => undefined);
-    throw err;
+  const maxRetries = Math.max(0, Math.floor(options.maxRetries ?? DEFAULT_MAX_RETRIES));
+  for (let attempt = 0; ; attempt++) {
+    if (options.signal?.aborted) throw abortReason(options.signal);
+    const response = await openAsset(asset.url, {
+      ...options,
+      maxRetries: Math.max(0, maxRetries - attempt),
+    });
+    let handle: Awaited<ReturnType<typeof open>> | null = null;
+    let sinkError: unknown = null;
+    let sizeCapHit = false;
+    try {
+      handle = await open(destination, "wx");
+      const size = await readBounded(
+        response,
+        options.maxBytes,
+        async (chunk) => {
+          try {
+            await handle!.write(chunk);
+          } catch (err) {
+            sinkError = err;
+            throw err;
+          }
+        },
+        () => {
+          sizeCapHit = true;
+        },
+      );
+      await handle.close();
+      handle = null;
+      return size;
+    } catch (err) {
+      const hadHandle = handle !== null;
+      if (handle) {
+        await handle.close().catch(() => undefined);
+        handle = null;
+      }
+      if (hadHandle) {
+        await withFsRetry(() => rm(destination, { force: true })).catch(() => undefined);
+      }
+      await response.body?.cancel().catch(() => undefined);
+      const isLocalOrFatal =
+        !hadHandle ||
+        sinkError !== null ||
+        sizeCapHit ||
+        !response.body ||
+        options.signal?.aborted === true;
+      if (isLocalOrFatal || attempt >= maxRetries) {
+        throw err;
+      }
+      const delay = computeRetryDelayMs(attempt, null, options);
+      await sleepWithSignal(delay, options.signal);
+    }
   }
 }

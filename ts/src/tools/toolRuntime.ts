@@ -35,22 +35,33 @@ const MIB = 1024 * 1024;
 const PRIVATE_KEYS = new Set(["query", "target", "name", "title", "speaker"]);
 const FS_ERRNO_RE =
   /^(?:EACCES|EBUSY|EEXIST|EIO|EISDIR|ELOOP|EMFILE|ENAMETOOLONG|ENFILE|ENOENT|ENOSPC|ENOTDIR|ENOTEMPTY|EPERM|EROFS|EXDEV)$/;
-const QUOTED_HOST_PATH_RE =
-  /(['"`])(?:[A-Za-z]:\\[^'"`\r\n]+|\\\\[^\\/\r\n]+\\[^'"`\r\n]+|\/[A-Za-z0-9._-]+(?:\/[^'"`\r\n]+)+)\1/g;
-const WINDOWS_PATH_RE = /\b[A-Za-z]:\\[^\s"'`<>，。；：！？）》】]+/g;
-const UNC_PATH_RE =
-  /\\\\[^\s\\"'`<>，。；：！？）》】]+\\[^\s"'`<>，。；：！？）》】]+/g;
-const UNIX_PATH_RE =
-  /(?<![A-Za-z0-9_:/.])\/[A-Za-z0-9._-]+(?:\/[^\s"'`<>，。；：！？）》】]+)+/g;
+const HTTP_URL_RE = /https?:\/\/[^\s'"`<>，。；：！？）》】]+/gi;
+const HOST_PATH_RES: readonly RegExp[] = [
+  /[A-Za-z]:[\\/]/,
+  /\\\\[^\s]+/,
+  /(?:^|[\s:'"`(=,;，。；：！？（【\[])\/[^\s'"`<>]+/,
+];
+const HTTP_SAFE_STORAGE_ERROR =
+  "服务端本地存储访问失败，请检查服务端日志或联系管理员。";
+const HTTP_SAFE_UNAVAILABLE_ERROR =
+  "本地游戏资料暂不可用，请检查服务端日志或联系管理员。";
 
-/** Strip Unix, Windows, and UNC filesystem paths before surfacing errors over HTTP. */
-export function sanitizeHttpErrorMessage(msg: string): string {
-  return msg
-    .replace(QUOTED_HOST_PATH_RE, "<本地存储>")
-    .replace(UNC_PATH_RE, "<本地存储>")
-    .replace(WINDOWS_PATH_RE, "<本地存储>")
-    .replace(UNIX_PATH_RE, "<本地存储>")
-    .trim();
+/** Whether `msg` contains any Unix, Windows, UNC, or file-URI host path token (ignoring http/https URLs). */
+export function containsHostPath(msg: string): boolean {
+  const withoutUrls = msg.replace(HTTP_URL_RE, " ");
+  return HOST_PATH_RES.some((re) => re.test(withoutUrls));
+}
+
+/**
+ * Redact any message containing raw host filesystem paths before surfacing it
+ * over HTTP, returning a fixed safe Chinese message so neither quoted nor
+ * unquoted/spaced/non-ASCII path fragments can ever leak.
+ */
+export function sanitizeHttpErrorMessage(
+  msg: string,
+  fallback: string = HTTP_SAFE_STORAGE_ERROR,
+): string {
+  return containsHostPath(msg) ? fallback : msg.trim();
 }
 
 function isFsOrErrnoError(err: unknown): err is NodeJS.ErrnoException {
@@ -177,21 +188,30 @@ function describe(err: unknown, toolName: string): string {
   const isHttp = resolveTransport() === "http";
   if (err instanceof UnavailableError) {
     const msg = err.retry ? `${err.message}。请先运行：${err.retry}` : err.message;
-    return isHttp ? sanitizeHttpErrorMessage(msg) : msg;
+    if (isHttp && containsHostPath(msg)) {
+      toolLog("WARN", `tool=${toolName} unavailable (path redacted): ${msg}`);
+      return HTTP_SAFE_UNAVAILABLE_ERROR;
+    }
+    return msg;
   }
   if (err instanceof CursorError) {
-    return `${err.message}。请从首页重新开始，并把 next 原样作为 cursor 续读。`;
+    const msg = `${err.message}。请从首页重新开始，并把 next 原样作为 cursor 续读。`;
+    return isHttp ? sanitizeHttpErrorMessage(msg) : msg;
   }
   if (err instanceof Error) {
     if (err.name === "ZodError") return `参数无效：${err.message}`;
-    if (isHttp && isFsOrErrnoError(err)) {
+    if (isHttp && (isFsOrErrnoError(err) || containsHostPath(err.message))) {
       toolLog("ERROR", `tool=${toolName} storage error: ${err.message}`);
-      return "服务端存储访问失败，请检查服务端日志或联系管理员。";
+      return HTTP_SAFE_STORAGE_ERROR;
     }
-    return isHttp ? sanitizeHttpErrorMessage(err.message) : err.message;
+    return err.message;
   }
   const msg = `处理请求时出错：${String(err)}`;
-  return isHttp ? sanitizeHttpErrorMessage(msg) : msg;
+  if (isHttp && containsHostPath(msg)) {
+    toolLog("ERROR", `tool=${toolName} unexpected error: ${msg}`);
+    return HTTP_SAFE_STORAGE_ERROR;
+  }
+  return msg;
 }
 
 export { CursorError };
