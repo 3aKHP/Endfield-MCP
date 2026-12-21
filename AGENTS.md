@@ -4,13 +4,13 @@
 
 Endfield-MCP 是面向《明日方舟：终末地》同人创作的 MCP Server，**单一 TypeScript / Bun 实现**（位于 `ts/` 目录），一套代码同时覆盖 stdio（默认）与 Streamable HTTP stateless（`Bun.serve`）。
 
-| 维度 | 现状（`0.6.0-dev.0`；公开稳定版 `v0.5.2`） |
+| 维度 | 现状（`v0.6.0`） |
 | --- | --- |
 | 语言 / 运行时 | TypeScript on Bun `>= 1.2`（CI 矩阵锁定 `1.3`） |
 | 传输层 | stdio（默认）+ Streamable HTTP stateless（`EF_TRANSPORT=http`） |
 | Wiki 源 | `endfield.wiki.gg`（MediaWiki 经典 `api.php`；注意 WAF 质询风险，见第 5 节） |
 | 游戏文本源 | 本地文本快照（`efdp-reading/v1` 三件套，安装自 `3aKHP/endfield-data-pipeline` 的 GitHub Releases；消费侧流程见 [`docs/admin/text-snapshot-workflow.md`](docs/admin/text-snapshot-workflow.md)） |
-| 工具数 | 9 个（6 快照 + 1 图片 + 2 Wiki，`ef_*` 前缀：`ef_search`、`ef_catalog`、`ef_story`、`ef_timeline`、`ef_character`、`ef_document`、`ef_artwork`、`ef_wiki_search`、`ef_wiki_page`；公开稳定版 `v0.5.2` 为 8 个） |
+| 工具数 | 9 个（6 快照 + 1 图片 + 2 Wiki，`ef_*` 前缀：`ef_search`、`ef_catalog`、`ef_story`、`ef_timeline`、`ef_character`、`ef_document`、`ef_artwork`、`ef_wiki_search`、`ef_wiki_page`） |
 | 分支模型 | `main`（稳定发布）+ `dev`（开发集成），禁止直推 |
 
 ## 2. 启动必读
