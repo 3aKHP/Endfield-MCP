@@ -183,7 +183,7 @@ try {
     }),
   );
   const list = await client.listTools();
-  assert.equal(list.tools.length, 8, "tools/list is not the eight tools");
+  assert.equal(list.tools.length, 9, "tools/list is not the nine tools");
 
   // --- ef_search -----------------------------------------------------------
 

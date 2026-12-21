@@ -13,8 +13,14 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, readdir, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import {
+  StoreKindMismatchError,
+  assertStoreKind,
+} from "../artwork/storeKind.js";
 import { withFsRetry } from "./fsRetry.js";
 import { readGeneration, type GenerationInfo } from "./generation.js";
+
+const READONLY_ERRNOS = new Set(["EROFS", "EACCES", "EPERM"]);
 
 export interface StorePaths {
   home: string;
@@ -42,6 +48,16 @@ export function generationPath(paths: StorePaths, snapshot: string): string {
  * read-only volume): a write that needs a missing directory fails later.
  */
 export async function ensureLayout(paths: StorePaths): Promise<void> {
+  try {
+    await assertStoreKind(paths.home, "story", {
+      create: true,
+      allowLegacyStory: true,
+    });
+  } catch (err) {
+    if (err instanceof StoreKindMismatchError) throw err;
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (!code || !READONLY_ERRNOS.has(code)) throw err;
+  }
   for (const dir of [paths.home, paths.generations, paths.staging]) {
     await mkdir(dir, { recursive: true }).catch(() => undefined);
   }

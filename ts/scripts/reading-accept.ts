@@ -50,6 +50,7 @@ import { synthetic } from "../tests/reading/synthetic.js";
 
 const pkgDir = join(import.meta.dir, "..");
 const TOOL_NAMES = [
+  "ef_artwork",
   "ef_catalog",
   "ef_character",
   "ef_document",

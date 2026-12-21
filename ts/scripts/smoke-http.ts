@@ -126,6 +126,7 @@ async function failing(
 }
 
 const TOOLS = [
+  "ef_artwork",
   "ef_catalog",
   "ef_character",
   "ef_document",

@@ -45,6 +45,20 @@ const EXPECTED_PARAMS: Record<string, [string[], string[]]> = {
   ],
   ef_timeline: [["kind", "target", "section", "offset"], ["kind", "target"]],
   ef_character: [["name", "section", "lang", "offset"], ["name", "section"]],
+  ef_artwork: [
+    [
+      "action",
+      "group",
+      "kind",
+      "query",
+      "limit",
+      "offset",
+      "artwork_id",
+      "variant",
+      "expected_generation",
+    ],
+    ["action"],
+  ],
   ef_wiki_search: [["query", "mode", "limit", "filter_technical"], ["query"]],
   ef_wiki_page: [
     ["title", "action", "section", "direction", "limit"],
@@ -140,7 +154,7 @@ afterAll(() => {
 });
 
 describe("tool surface", () => {
-  test("tools/list is exactly the eight tools with a fixed parameter snapshot", async () => {
+  test("tools/list is exactly the nine tools with a fixed parameter snapshot", async () => {
     const client = new Client({ name: "test-client", version: "0" });
     const server = new McpServer({ name: "test-server", version: "0" });
     registerTools(server, access);
@@ -162,6 +176,9 @@ describe("tool surface", () => {
         expect([...(tool.inputSchema.required ?? [])].sort()).toEqual(
           [...required].sort(),
         );
+        if (tool.name === "ef_artwork") {
+          expect((tool as Record<string, unknown>).outputSchema).toBeUndefined();
+        }
       }
     } finally {
       await client.close();

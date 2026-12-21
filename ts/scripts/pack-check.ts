@@ -46,6 +46,7 @@ const pkgDir = join(import.meta.dir, "..");
 const fixtureDir = join(pkgDir, "tests", "fixtures", "reading");
 
 const TOOLS = [
+  "ef_artwork",
   "ef_catalog",
   "ef_character",
   "ef_document",
@@ -333,7 +334,7 @@ try {
     assert.deepEqual(
       (list.tools as Array<{ name: string }>).map((tool) => tool.name).sort(),
       TOOLS,
-      "tools/list is not exactly the eight tools",
+      "tools/list is not exactly the nine tools",
     );
     const catalog = await request("tools/call", {
       name: "ef_catalog",

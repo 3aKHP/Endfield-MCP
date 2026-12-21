@@ -88,6 +88,17 @@ export function defaultStoryHome(
 
 export const DEFAULT_STORY_HOME = defaultStoryHome();
 
+/** Default directory of the optional artwork store, sitting beside `reading/`. */
+export function defaultArtworkHome(
+  env: Record<string, string | undefined> = process.env,
+): string {
+  if (env["EF_MCP_ROOT"] === "/app")
+    return join(resolveDefaultBasePath(env), "artwork");
+  return join(resolveDefaultBasePath(env), "endfield-mcp", "artwork");
+}
+
+export const DEFAULT_ARTWORK_HOME = defaultArtworkHome();
+
 // ---------------------------------------------------------------------------
 // Transport selection
 // ---------------------------------------------------------------------------
@@ -190,6 +201,133 @@ export function loadStoryConfig(
 }
 
 // ---------------------------------------------------------------------------
+// Optional artwork store configuration
+// ---------------------------------------------------------------------------
+
+export type ArtworkMode = "off" | "sync" | "ondemand";
+
+export const DEFAULT_ARTWORK_GROUPS: readonly string[] = [
+  "character",
+  "sns",
+  "reading",
+];
+export const DEFAULT_ARTWORK_CACHE_MB = 512;
+/** 3.5 MiB raw cap -> ~4.89 MB Base64, safely below 5 MB cloud gateway ceilings. */
+export const DEFAULT_ARTWORK_MAX_INLINE_BYTES = 3_670_016;
+export const ARTWORK_LARGE_WARN_BYTES = 716_800;
+
+export interface ArtworkConfig {
+  /** `EF_ARTWORK_MODE`: off (default) | sync | ondemand (Stage B gated). */
+  mode: ArtworkMode;
+  /** `EF_ARTWORK_HOME`: independent artwork store root. */
+  home: string;
+  /** `EF_ARTWORK_GROUPS`: default subscribed artwork groups for first sync. */
+  groups: string[];
+  /** `EF_ARTWORK_ORIGINAL`: allow syncing and serving lossless PNG originals. */
+  includeOriginal: boolean;
+  /** `EF_ARTWORK_CACHE_MB`: evictable cache cap in MiB (does not cap explicit sync). */
+  cacheMb: number;
+  /** `EF_ARTWORK_MAX_INLINE_BYTES`: hard raw-byte limit for MCP ImageContent. */
+  maxInlineBytes: number;
+  /** `EF_ARTWORK_PIN`: process-level release tag pin (takes precedence over state.json). */
+  pin: string | null;
+  /** `GITHUB_TOKEN`: optional API rate-limit token for metadata discovery only. */
+  githubToken: string | null;
+}
+
+const CANONICAL_ARTWORK_PIN_RE = /^artwork-([A-Za-z0-9._-]+)-r([1-9]\d*)$/;
+const ARTWORK_GROUP_TOKEN_RE = /^[a-z][a-z0-9_]{0,31}$/;
+
+function validArtworkPin(pin: string): boolean {
+  const m = CANONICAL_ARTWORK_PIN_RE.exec(pin);
+  if (!m?.[1] || !m[2]) return false;
+  const revision = Number(m[2]);
+  if (!Number.isSafeInteger(revision) || revision < 1) return false;
+  const ranks = m[1].match(/\d+/g);
+  return Boolean(ranks && ranks.every((d) => Number.isSafeInteger(Number(d))));
+}
+
+function parseArtworkMode(raw: string | undefined): ArtworkMode {
+  const value = (raw ?? "off").trim().toLowerCase();
+  if (value === "" || value === "off") return "off";
+  if (value === "sync" || value === "ondemand") return value;
+  throw Error(`EF_ARTWORK_MODE 必须是 off、sync 或 ondemand，收到：${raw}`);
+}
+
+function parseArtworkGroups(raw: string | undefined): string[] {
+  if (raw === undefined || raw.trim() === "") {
+    return [...DEFAULT_ARTWORK_GROUPS];
+  }
+  const items = raw
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (items.length === 0) {
+    throw Error("EF_ARTWORK_GROUPS 不能为空");
+  }
+  const deduped: string[] = [];
+  for (const item of items) {
+    if (!ARTWORK_GROUP_TOKEN_RE.test(item)) {
+      throw Error(`EF_ARTWORK_GROUPS 包含非法分组名：${item}`);
+    }
+    if (!deduped.includes(item)) deduped.push(item);
+  }
+  return deduped;
+}
+
+function parsePositiveIntEnv(
+  raw: string | undefined,
+  label: string,
+  fallback: number,
+  min: number,
+  max: number,
+): number {
+  if (raw === undefined || raw.trim() === "") return fallback;
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    throw Error(`${label} 必须是整数，收到：${raw}`);
+  }
+  const value = Number(trimmed);
+  if (!Number.isSafeInteger(value) || value < min || value > max) {
+    throw Error(`${label} 必须在 ${min}–${max} 之间，收到：${raw}`);
+  }
+  return value;
+}
+
+export function loadArtworkConfig(
+  env: Record<string, string | undefined> = process.env,
+): ArtworkConfig {
+  const pin = env["EF_ARTWORK_PIN"]?.trim();
+  if (pin && !validArtworkPin(pin)) {
+    throw Error(
+      "EF_ARTWORK_PIN 必须是合法的 artwork-<资源版本>-r<修订> 标签",
+    );
+  }
+  return {
+    mode: parseArtworkMode(env["EF_ARTWORK_MODE"]),
+    home: resolve(env["EF_ARTWORK_HOME"]?.trim() || defaultArtworkHome(env)),
+    groups: parseArtworkGroups(env["EF_ARTWORK_GROUPS"]),
+    includeOriginal: env["EF_ARTWORK_ORIGINAL"]?.trim() === "1",
+    cacheMb: parsePositiveIntEnv(
+      env["EF_ARTWORK_CACHE_MB"],
+      "EF_ARTWORK_CACHE_MB",
+      DEFAULT_ARTWORK_CACHE_MB,
+      1,
+      1024 * 1024,
+    ),
+    maxInlineBytes: parsePositiveIntEnv(
+      env["EF_ARTWORK_MAX_INLINE_BYTES"],
+      "EF_ARTWORK_MAX_INLINE_BYTES",
+      DEFAULT_ARTWORK_MAX_INLINE_BYTES,
+      1024,
+      64 * 1024 * 1024,
+    ),
+    pin: pin || null,
+    githubToken: env["GITHUB_TOKEN"]?.trim() || null,
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Config object
 // ---------------------------------------------------------------------------
 
@@ -208,6 +346,8 @@ export interface Config {
   httpHost: string;
   /** Text snapshot store settings. */
   story: StoryConfig;
+  /** Optional artwork asset store settings. */
+  artwork: ArtworkConfig;
 }
 
 function parseHttpPortOptional(raw: string | undefined): number {
@@ -231,6 +371,7 @@ export function loadConfig(): Config {
         : parseHttpPortOptional(process.env["PORT"]),
     httpHost: process.env["HOST"] ?? "0.0.0.0",
     story: loadStoryConfig(),
+    artwork: loadArtworkConfig(),
   };
 }
 

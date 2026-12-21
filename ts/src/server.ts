@@ -17,6 +17,8 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import pkg from "../package.json" with { type: "json" };
 import { bindWikiConfig } from "./api/endfieldWiki.js";
+import { ArtworkAccess } from "./artwork/access.js";
+import { runArtworkCommand } from "./artwork/cli.js";
 import { loadConfig, retiredSettingsInUse } from "./config.js";
 import { bindCharacterStore } from "./data/characters.js";
 import { SnapshotStore } from "./data/snapshotStore.js";
@@ -100,9 +102,13 @@ const healthOf = (access: ReadingAccess): HealthReport => {
 // ---------------------------------------------------------------------------
 
 async function main(): Promise<void> {
-  // `endfield-mcp story …` manages the text snapshot store; it never serves.
+  // `endfield-mcp story …` and `endfield-mcp artwork …` manage local stores; they never serve.
   if (process.argv[2] === "story") {
     process.exitCode = await runStoryCommand(process.argv.slice(3));
+    return;
+  }
+  if (process.argv[2] === "artwork") {
+    process.exitCode = await runArtworkCommand(process.argv.slice(3));
     return;
   }
   const cfg = loadConfig();
@@ -122,6 +128,12 @@ async function main(): Promise<void> {
     firstInstallWaitMs: FIRST_INSTALL_WAIT_MS,
   });
   const access = openAccess(runtime);
+  const artwork = await ArtworkAccess.open({
+    config: cfg.artwork,
+    storyHome: cfg.story.home,
+    reading: access,
+    transport: cfg.transport,
+  });
   if (access.status.state === "ready") {
     const status = access.status;
     log(
@@ -131,7 +143,7 @@ async function main(): Promise<void> {
   }
   log(
     "INFO",
-    `Endfield-MCP ${SERVER_VERSION} starting (transport=${cfg.transport}, wiki=${cfg.wikiEndpoint}, local data=${access.available ? "ready" : "unavailable"})`,
+    `Endfield-MCP ${SERVER_VERSION} starting (transport=${cfg.transport}, wiki=${cfg.wikiEndpoint}, local data=${access.available ? "ready" : "unavailable"}, artwork=${artwork.status.state})`,
   );
 
   const factory = () => {
@@ -139,7 +151,7 @@ async function main(): Promise<void> {
       name: SERVER_NAME,
       version: SERVER_VERSION,
     });
-    registerTools(server, access);
+    registerTools(server, access, artwork);
     return server;
   };
 
@@ -155,6 +167,7 @@ async function main(): Promise<void> {
         // best effort on signal
       }
       access.close();
+      await artwork.close().catch(() => undefined);
       await runtime.release?.().catch(() => undefined);
       log("INFO", `收到 ${signal}，已释放文本快照租约并退出`);
       process.exit(0);

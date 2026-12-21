@@ -6,6 +6,15 @@ versioning follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- **Artwork Stage A (`efdp-artwork/v1`) contract, local store, CLI, and `ef_artwork` tool.** Adds read-only contract/manifest/index/strict non-ZIP64 `STORE` ZIP verification, content-addressed local store (`EF_ARTWORK_HOME`) with `.store-kind` isolation from `story` stores, conservative single-writer locking, cross-process generation read leases, safe quarantine-and-recheck GC (`prune`), release discovery & resumable group/tier sync (`sync`), `endfield-mcp artwork <status|sync|import|rollback|verify|prune|export>` CLI subcommands, the ninth MCP tool `ef_artwork` (`get` / `list` / `status`, default WebP `preview`/`large` and optional PNG `original` with inline size bounds and no `outputSchema`/`structuredContent`), ADR-0006 (`Proposed`), `docs/admin/artwork-workflow.md`, and mirrored 3-generation synthetic fixtures (`g1` / `g2` / `g3`).
+- **Read-only artwork ID projections on text tools.** When `EF_ARTWORK_MODE=local` with an active artwork generation, `ef_character` (`basic`) appends lightweight artwork ID hints and `ef_story` (`scene` / `chat`) annotates image placeholders with matched artwork IDs and pairing status without embedding binary image payloads.
+
+### Changed
+
+- **9-tool surface, `story` store isolation, and gate baselines.** Registers `ef_artwork` unconditionally (default `EF_ARTWORK_MODE=off`, returning guidance until enabled; Stage B `ondemand` remains gated off), adds `EF_ARTWORK_*` configuration variables, writes/checks `.store-kind` (`story`) with backward compatibility for legacy stores while rejecting overlapping or nested `EF_STORY_HOME` / `EF_ARTWORK_HOME` paths, and updates `accept:reading`, `smoke-fixture.ts`, `pack-check.ts`, `smoke-stdio.ts`, `smoke-http.ts`, and reading baselines (`baseline.json`, `baseline-fixture.json`) from 8 to 9 tools.
+
 ### Fixed
 
 - **Runtime query guards & tool openers.** Checks snapshot availability before reading character metadata in `ef_character` (returns graceful `UnavailableError`), adds required `section: "basic"` to `ef_catalog(scope="character")` openers, preserves `lang` on `ef_document(kind="text")` continuations, rejects blank `parent`/`query` arguments and non-zero offsets on empty scenes, deduplicates invitation actor discovery hits, prioritizes verified invitation scopes, and fixes the stale `search_mode` hint in `endfieldWiki`.

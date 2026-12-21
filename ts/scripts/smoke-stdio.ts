@@ -74,6 +74,7 @@ try {
   );
   const list = await client.listTools();
   assert.deepEqual(list.tools.map((t) => t.name).sort(), [
+    "ef_artwork",
     "ef_catalog",
     "ef_character",
     "ef_document",

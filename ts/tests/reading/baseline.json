@@ -18,6 +18,7 @@
     }
   },
   "tools": [
+    "ef_artwork",
     "ef_catalog",
     "ef_character",
     "ef_document",

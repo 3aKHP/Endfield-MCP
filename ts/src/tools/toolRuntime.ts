@@ -13,10 +13,14 @@ import { createLogger } from "../utils/log.js";
 import { UnavailableError } from "../reading/access.js";
 import { CursorError } from "../reading/story.js";
 
+export type ToolContentBlock =
+  | { type: "text"; text: string }
+  | { type: "image"; data: string; mimeType: "image/webp" | "image/png" };
+
 /** What a handler returns. The index signature is the SDK's own result shape. */
 export interface ToolResult {
   [key: string]: unknown;
-  content: Array<{ type: "text"; text: string }>;
+  content: ToolContentBlock[];
   structuredContent?: Record<string, unknown>;
   isError?: boolean;
 }
@@ -67,6 +71,33 @@ export function replyWith(data: object, text: string): ToolResult {
     ...(structuredEnabled()
       ? { structuredContent: data as Record<string, unknown> }
       : {}),
+  };
+}
+
+/**
+ * A plain text result that intentionally bypasses `EF_STRUCTURED=1` so tools
+ * such as `ef_artwork` never emit conflicting `structuredContent`.
+ */
+export function replyTextOnly(text: string, isError = false): ToolResult {
+  return isError
+    ? { isError: true, content: [{ type: "text", text }] }
+    : { content: [{ type: "text", text }] };
+}
+
+/**
+ * A multimodal `[TextContent, ImageContent]` result that strictly omits
+ * `structuredContent` even when `EF_STRUCTURED=1` is enabled (prevents
+ * Codex `PreferStructured` from dropping `ImageContent`).
+ */
+export function replyWithImage(
+  text: string,
+  image: { data: string; mimeType: "image/webp" | "image/png" },
+): ToolResult {
+  return {
+    content: [
+      { type: "text", text },
+      { type: "image", data: image.data, mimeType: image.mimeType },
+    ],
   };
 }
 
