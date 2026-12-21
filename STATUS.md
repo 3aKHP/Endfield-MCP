@@ -6,7 +6,7 @@ _Last updated: 2026-12-22_
 
 | 实现 | 版本 | 状态 |
 |------|------|------|
-| TypeScript（Bun） | `0.6.0` | 已发布（2026-12-22）——新增 `efdp-artwork/v1` 图片资产阶段 A、第 9 工具 `ef_artwork`、文本只读投影联动、首发 `r1` 锚点及 `reading` 存储与租约加固；沿用 `reading-r1` 文本快照并保持默认 `EF_ARTWORK_MODE=off` |
+| TypeScript（Bun） | `0.6.0` | `v0.6.0` 发版目标（2026-12-22）——新增 `efdp-artwork/v1` 图片资产阶段 A、第 9 工具 `ef_artwork`、文本只读投影联动、首发 `r1` 锚点及 `reading` 存储与租约加固；沿用 `reading-r1` 文本快照并保持默认 `EF_ARTWORK_MODE=off` |
 
 - 当前工具：9 个（6 快照 + 1 图片 + 2 Wiki）
 - 单实现：仅 TypeScript / Bun（不搞双实现——TS 一套覆盖 stdio + HTTP）
@@ -133,7 +133,7 @@ Endfield-MCP/
 | 发版候选对已发布包（版本 0.5.0，锚点已填） | ✅ 门禁 `accept:reading -- <已发布三件套>` exit 0（23 s：安装 7.0 s + 检查 13.5 s，2167 次调用，与已提交基线比对 `failures=[] notes=[]`）；锚定首装（空目录、真实网络、无凭据、无锁代）63 秒就绪，装上的库摘要与发布清单一致；空目录启动的服务如实报告“后台首装进行中”、装完后就绪；装有夹具的运行中服务首查后装上真实新代际，本次运行仍读旧代际，重启后生效 |
 | live Wiki 探测（`smoke-live.ts`） | ✅ 描述性 bot UA 实测 `ef_wiki_search` 3679 hits、`ef_wiki_page` 五种 action 全过（2026-12-18 实测）；浏览器风格 UA 同环境收到 403 JS 质询（旧默认已弃用） |
 | live 发布发现（`smoke-sync.ts`） | ✅ 首个 `reading-` 发布上线后实测：发现 `reading-initial_12641590-7_main_12641590-7-r1`，经正式发布客户端下载校验并装入临时 store（exit 0，安装 107 s），随后对已装入的代际完成 stdio 冒烟 |
-| 生产部署 | ✅ `endfield-mcp@0.5.2` 已通过 CD 流水线（npm OIDC Trusted Publishing + GitHub Release）正式发布并配合 `r1` 快照在线运行 |
+| 生产部署 | ✅ 上一稳定版 `endfield-mcp@0.5.2` 已通过 CD 流水线（npm OIDC Trusted Publishing + GitHub Release）在线运行；`0.6.0` 随 `v0.6.0` tag 触发 CD 发包后按需升级并启用 `EF_ARTWORK_MODE=sync` |
 | 图片资产首发 `r1` 实测（`v0.6.0`，2026-12-21） | ✅ 正式发布 `artwork-initial_12641590-7_main_12641590-7-r1`（331 件作品 / 355 条绑定 / 10 分片共 677 MiB，`large` WebP P50 89.9 KB / P99 316.9 KB / Max 422.2 KB，0 解码失败）；真实 `endfield-mcp artwork sync` 从 GitHub Releases 同步 6 个 `preview+large` 分片（37.65 MiB，662 对象）+ 同代增补 `--original` 复用 662 CAS 对象 + `artwork verify --deep` 993/993 对象全过，与 `reading-r1` 配对状态为 `verified` |
 | 多客户端 `tools/call` 与视觉识图实测（`v0.6.0`，`EF_STRUCTURED=1`） | ✅ **已实测**：Codex（`gpt-6.3-astra`，7/7 成功，5/5 收到 `image/webp`，`PreferStructured` 零丢失，主体识图准确）、Claude Code（7/7 成功，5/5 收到 `image/webp`，主体识图准确）、Gemini 直接目视核验（5/5 清晰无暗边）及 Streamable HTTP 传输链路（`/health` 200、`tools/list` 9 工具 12,928 B、超 3.5 MiB 原图软拒且不泄露本地路径）。**上线后延后项**：RikkaHub 与 Antigravity UI 实机展示验证经维护者裁定留待 `0.6.0` 部署后线上实测（默认 `EF_ARTWORK_MODE=off`，可零成本回退）。注：不按 Alpha 合成的视觉后端（OpenAI）会在透明立绘/阅读插图外围显露 `alpha=0` 区域残留 RGB 色块，但不影响主体识图，后续可通过编码器版本升级清理 `alpha=0` 像素 RGB 优化 |
 
