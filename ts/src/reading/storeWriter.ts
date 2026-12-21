@@ -452,7 +452,9 @@ async function preflightGenerationSymlinks(paths: StorePaths): Promise<void> {
   });
   for (const name of names) {
     if (name.startsWith(".")) continue;
-    await assertNotSymlink(generationPath(paths, name), `generations/${name}`);
+    const genDir = generationPath(paths, name);
+    await assertNotSymlink(genDir, `generations/${name}`);
+    await assertNotSymlink(join(genDir, "meta.json"), `generations/${name}/meta.json`);
   }
 }
 
