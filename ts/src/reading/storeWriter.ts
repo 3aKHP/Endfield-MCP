@@ -22,7 +22,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { join } from "node:path";
-import { assertNotSymlink } from "../store/storeKind.js";
+import { assertNotSymlink, lstatNotSymlink } from "../store/storeKind.js";
 import { createLogger } from "../utils/log.js";
 import { READING_FILES, type ReadingManifest } from "./contract.js";
 import { FS_RETRY_LARGE_MS, withFsRetry } from "./fsRetry.js";
@@ -453,8 +453,10 @@ async function preflightGenerationSymlinks(paths: StorePaths): Promise<void> {
   for (const name of names) {
     if (name.startsWith(".")) continue;
     const genDir = generationPath(paths, name);
-    await assertNotSymlink(genDir, `generations/${name}`);
-    await assertNotSymlink(join(genDir, "meta.json"), `generations/${name}/meta.json`);
+    const info = await lstatNotSymlink(genDir, `generations/${name}`);
+    if (info?.isDirectory()) {
+      await assertNotSymlink(join(genDir, "meta.json"), `generations/${name}/meta.json`);
+    }
   }
 }
 

@@ -1,6 +1,6 @@
 # EndField-MCP Artwork 消费端与工具契约设计
 
-- **目标版本**：`EndField-MCP 0.6.0`（候选）
+- **目标版本**：`EndField-MCP 0.6.0`（阶段 A；首发锚点 `artwork-initial_12641590-7_main_12641590-7-r1`，清单 SHA-256 `5e06fb12deacef44…9e773f39339953`）
 - **关联文档**：[ADR-0004](../dev/adr/ADR-0004-tool-surface.md)、[ADR-0005](../dev/adr/ADR-0005-text-snapshots-and-artwork.md)、[ADR-0006](../dev/adr/ADR-0006-artwork-delivery-and-tool-surface.md)、[文本快照工作流](text-snapshot-workflow.md)、[`efdp-artwork/v1` 契约](https://github.com/3aKHP/endfield-data-pipeline/blob/main/docs/artwork-contract.md)
 
 ---
@@ -221,5 +221,5 @@
 
 - `ts/scripts/reading-accept.ts`、`ts/scripts/smoke-fixture.ts`、`ts/scripts/pack-check.ts`、`ts/scripts/smoke-http.ts`、`ts/scripts/smoke-stdio.ts`、`ts/tests/reading/tools.test.ts`：从固定 8 工具升级至 9 工具基线，同时保持既有 8 工具输入输出零回归；
 - 独立验证 `EF_ARTWORK_MODE=off`、`sync`（未安装 / 同版 / 跨版 / 冲突）、`EF_STRUCTURED=0/1`、单库 `EF_STORY_DB` 模式与 Stateless HTTP 无快照 503 链路；
-- 实机在 Codex、Claude Code、Antigravity、RikkaHub 四端完成真实样本（含暗色/浅色透明立绘、SNS、阅读物）`tools/call` 冒烟，独立记录客户端 UI 展示与模型视觉识图两项结果；
+- 实机验证真实样本（含暗色/浅色透明立绘、SNS、阅读物）的 `tools/call` 传输与模型视觉识图，独立记录客户端 UI 展示与模型视觉识图两项结果（`0.6.0` 发版前已完成 Codex、Claude Code、Gemini 目视与 Streamable HTTP 实测；RikkaHub 与 Antigravity UI 渲染经维护者裁定于 `0.6.0` 部署后补录，见 [`STATUS.md`](../../STATUS.md)）；
 - 阶段 B 按需 `206` 冷读在真实分发链路、重定向与并发缓存压力验收通过前保持关闭。
