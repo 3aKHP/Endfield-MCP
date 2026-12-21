@@ -19,6 +19,11 @@ import {
 } from "../api/readingRelease.js";
 import { withFsRetry } from "../store/fsRetry.js";
 import { assertNotSymlink } from "../store/storeKind.js";
+import {
+  FIRST_ARTWORK_RELEASE,
+  assertAnchoredArtworkManifest,
+  type FirstArtworkReleaseAnchor,
+} from "./anchor.js";
 import { partBucketKey } from "./constants.js";
 import {
   ARTWORK_COVERAGE_MAX_BYTES, ARTWORK_FILES, ARTWORK_INDEX_GZIP_MAX_BYTES,
@@ -66,6 +71,8 @@ export interface SyncArtworkOptions extends ImportArtworkOptions {
   timeoutMinutes?: number;
   releaseClient?: ReleaseClientOptions;
   partUrlBase?: string;
+  /** Optional override for first-release anchor verification (defaults to `FIRST_ARTWORK_RELEASE`). */
+  anchor?: FirstArtworkReleaseAnchor;
 }
 
 export interface SyncArtworkOutcome {
@@ -366,6 +373,7 @@ export async function syncArtwork(home: string, options: SyncArtworkOptions = {}
   return withTxDir(home, async (txDir) => {
     const dlOpts = { fetcher: clientOpts.fetcher, signal, ...retryOpts };
     const mRes = await downloadToBytes(manifestAsset.url, join(txDir, ARTWORK_FILES.manifest), ARTWORK_MANIFEST_MAX_BYTES, dlOpts);
+    assertAnchoredArtworkManifest(repo, target.tag, mRes.bytes, options.anchor ?? FIRST_ARTWORK_RELEASE);
     const cRes = await downloadToBytes(coverageAsset.url, join(txDir, ARTWORK_FILES.coverage), ARTWORK_COVERAGE_MAX_BYTES, dlOpts);
     const iRes = await downloadToBytes(indexGzAsset.url, join(txDir, ARTWORK_FILES.indexGzip), ARTWORK_INDEX_GZIP_MAX_BYTES, dlOpts);
     const pkg = validateAndDecodePackage(mRes.bytes, cRes.bytes, iRes.bytes, target.tag);

@@ -10,6 +10,7 @@ import { ReadingAccess } from "../reading/access.js";
 import { SnapshotReader } from "../reading/reader.js";
 import { GenerationStore } from "../reading/store.js";
 import { assertDistinctStorePaths, assertStoreKind } from "../store/storeKind.js";
+import { FIRST_ARTWORK_RELEASE, artworkAnchorReady } from "./anchor.js";
 import {
   ARTWORK_CLI_USAGE,
   CliUsageError,
@@ -122,6 +123,10 @@ async function cmdStatus(io: ArtworkCliIo, env?: Record<string, string | undefin
     mode: cfg.mode,
     home: cfg.home,
     storyHome: storyCfg.home,
+    anchor: {
+      tag: FIRST_ARTWORK_RELEASE.tag,
+      ready: artworkAnchorReady(),
+    },
     current: currentGen
       ? {
           dirName: currentGen.dirName,

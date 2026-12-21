@@ -1,6 +1,6 @@
 # EndField-MCP Artwork 消费端与工具契约设计
 
-- **目标版本**：`EndField-MCP 0.6.0`（候选）
+- **目标版本**：`EndField-MCP 0.6.0`（阶段 A；首发锚点 `artwork-initial_12641590-7_main_12641590-7-r1`，清单 SHA-256 `5e06fb12deacef44…9e773f39339953`）
 - **关联文档**：[ADR-0004](../dev/adr/ADR-0004-tool-surface.md)、[ADR-0005](../dev/adr/ADR-0005-text-snapshots-and-artwork.md)、[ADR-0006](../dev/adr/ADR-0006-artwork-delivery-and-tool-surface.md)、[文本快照工作流](text-snapshot-workflow.md)、[`efdp-artwork/v1` 契约](https://github.com/3aKHP/endfield-data-pipeline/blob/main/docs/artwork-contract.md)
 
 ---

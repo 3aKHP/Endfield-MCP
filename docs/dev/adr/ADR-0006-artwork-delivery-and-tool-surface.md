@@ -1,6 +1,6 @@
 # ADR-0006：Artwork 资产交付模型、编码格式与 MCP 工具面
 
-- 状态：Proposed
+- 状态：Accepted
 - 决策日期：2026-12-20
 - 关联：[ADR-0004](ADR-0004-tool-surface.md)、[ADR-0005](ADR-0005-text-snapshots-and-artwork.md)
 
