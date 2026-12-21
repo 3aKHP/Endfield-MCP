@@ -186,6 +186,10 @@ describe("ef_artwork MCP tool, pin/scope/size hardening, and text projections", 
         JSON.parse(readFileSync(join(g1PairedDir, ARTWORK_FILES.manifest), "utf8")),
       );
       g1Manifest.readingPairing.readingSnapshot = reader.snapshot;
+      for (const g of g1Manifest.readingPairing.matchedIndexGroups) {
+        const d = opened.manifest.inputs.indexes[g];
+        if (d) { g1Manifest.inputs.indexes[g] = d; g1Manifest.readingPairing.indexDigests[g] = d; }
+      }
       writeFileSync(join(g1PairedDir, ARTWORK_FILES.manifest), `${JSON.stringify(g1Manifest, null, 2)}\n`);
       await importArtwork(artHome, g1PairedDir, { includeOriginal: true });
 
@@ -449,7 +453,7 @@ describe("ef_artwork MCP tool, pin/scope/size hardening, and text projections", 
       ),
     ).toBe("body");
 
-    const charBase = { snapshot: "s", kind: "basic" as const, id: "chr_big", lang: "CN", offset: 0, total: 1, next: null, rows: [] };
+    const charBase = { snapshot: "s", kind: "basic" as const, id: "chr_big", lang: "CN" as const, offset: 0, total: 1, next: null, rows: [] };
     const charOut = projectCharacterBasic(charBase, stub);
     const charArt = charOut.artwork as { ids: string[]; truncated?: boolean; hint?: string };
     expect(charArt.truncated).toBe(true);

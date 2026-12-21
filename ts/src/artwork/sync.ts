@@ -10,8 +10,15 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import type { ReleaseClientOptions, RetryOptions } from "../api/readingRelease.js";
+import {
+  DEFAULT_MAX_RETRIES,
+  DEFAULT_MAX_RETRY_DELAY_MS,
+  DEFAULT_RETRY_BASE_MS,
+  type ReleaseClientOptions,
+  type RetryOptions,
+} from "../api/readingRelease.js";
 import { withFsRetry } from "../store/fsRetry.js";
+import { assertNotSymlink } from "../store/storeKind.js";
 import { partBucketKey } from "./constants.js";
 import {
   ARTWORK_COVERAGE_MAX_BYTES, ARTWORK_FILES, ARTWORK_INDEX_GZIP_MAX_BYTES,
@@ -40,9 +47,6 @@ import {
 
 export const DEFAULT_SYNC_TIMEOUT_MINUTES = 15;
 const MAX_SYNC_TIMEOUT_MINUTES = 24 * 60;
-const DEFAULT_MAX_RETRIES = 2;
-const DEFAULT_RETRY_BASE_MS = 200;
-const DEFAULT_MAX_RETRY_DELAY_MS = 5_000;
 
 export interface ImportArtworkOptions {
   storyHome?: string;
@@ -130,9 +134,8 @@ async function publishGenerationLocked(
     const finalGroups = meta.replaceGroups
       ? [...sub.groups]
       : [...new Set([...liveGroups, ...sub.groups])];
-    const finalIncludeOriginal = meta.replaceGroups
-      ? sub.includeOriginal
-      : Boolean(live?.subscriptions.includeOriginal) || sub.includeOriginal;
+    const finalIncludeOriginal =
+      Boolean(live?.subscriptions.includeOriginal) || sub.includeOriginal;
 
     const now = Date.now();
     const entryMap = new Map<string, ArtworkSyncedEntry>();
@@ -177,8 +180,19 @@ async function publishGenerationLocked(
       entries: requiredScopeKeys.map((k) => entryMap.get(k)!),
     };
 
+    // B3/B4: Deep-verify every required CAS object BEFORE exposing the
+    // candidate generation under `generations/` so failed verification only
+    // cleans up private `txDir` staging and never touches a visible/leased dir.
+    await verifyRequiredCasObjects(
+      home,
+      { index: pkg.index, synced: syncedFile },
+      { deep: true },
+    );
+
+    const genRoot = join(home, "generations");
+    await assertNotSymlink(genRoot, "generations");
     const dirName = createImmutableGenerationDirName(pkg.tag, pkg.manifest.generation);
-    const genDir = join(home, "generations", dirName);
+    const genDir = join(genRoot, dirName);
     const stageGenDir = join(txDir, `gen-${randomUUID()}`);
     await mkdir(stageGenDir, { recursive: true });
     const genFiles: Array<[string, Uint8Array | string]> = [
@@ -189,15 +203,6 @@ async function publishGenerationLocked(
     ];
     for (const [name, content] of genFiles) await writeFile(join(stageGenDir, name), content);
     await withFsRetry(() => rename(stageGenDir, genDir));
-
-    try {
-      const installedGen = await loadInstalledGeneration(home, dirName);
-      if (!installedGen) throw new Error(`新安装的图片代际 ${dirName} 校验失败，已中止切换`);
-      await verifyRequiredCasObjects(home, installedGen, { deep: true });
-    } catch (err) {
-      await withFsRetry(() => rm(genDir, { recursive: true, force: true })).catch(() => undefined);
-      throw err;
-    }
 
     const isSameGeneration =
       liveCurrentGen !== null &&

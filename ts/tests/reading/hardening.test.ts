@@ -19,7 +19,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { bindWikiConfig, searchWiki } from "../../src/api/endfieldWiki.js";
-import { loadConfig, loadStoryConfig } from "../../src/config.js";
+import { loadArtworkConfig, loadConfig, loadStoryConfig } from "../../src/config.js";
 import { bindCharacterStore } from "../../src/data/characters.js";
 import { SnapshotStore } from "../../src/data/snapshotStore.js";
 import { bindTextStore } from "../../src/data/texts.js";
@@ -543,6 +543,7 @@ describe("contract, tag, config, archive & updater guards", () => {
       httpPort: 3000,
       httpHost: "127.0.0.1",
       story: loadStoryConfig({}),
+      artwork: loadArtworkConfig({}),
     });
     globalThis.fetch = (async () =>
       new Response(JSON.stringify({ error: { code: "search-title-disabled" } }), {

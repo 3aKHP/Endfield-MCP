@@ -347,8 +347,10 @@ export async function loadInstalledGeneration(
 export async function resolvePinnedGenerationDirNames(
   home: string,
   pin: string | null,
+  options: { strict?: boolean } = {},
 ): Promise<string[]> {
   if (!pin) return [];
+  const strict = Boolean(options.strict);
   const genRoot = join(home, "generations");
   await assertNotSymlink(genRoot, "generations");
   let names: string[];
@@ -374,7 +376,14 @@ export async function resolvePinnedGenerationDirNames(
       manifestPath,
       `generations/${dirName}/${ARTWORK_FILES.manifest}`,
     );
-    if (!mInfo?.isFile()) continue;
+    if (!mInfo?.isFile()) {
+      if (strict) {
+        throw new Error(
+          `代际目录 ${dirName} 缺少有效的 ${ARTWORK_FILES.manifest}，无法确认其是否匹配固定代际 ${pin}`,
+        );
+      }
+      continue;
+    }
     try {
       const m = parseArtworkManifest(JSON.parse(await readFile(manifestPath, "utf8")));
       if (artworkTag(m.versions.res, m.revision) === pin) {
@@ -382,7 +391,12 @@ export async function resolvePinnedGenerationDirNames(
       } else if (hexPin && m.generation.startsWith(hexPin)) {
         matched.push(dirName);
       }
-    } catch {
+    } catch (err) {
+      if (strict) {
+        throw new Error(
+          `读取或解析代际目录 ${dirName} 的 ${ARTWORK_FILES.manifest} 失败（${err instanceof Error ? err.message : String(err)}），无法确认其是否匹配固定代际 ${pin}`,
+        );
+      }
       // Non-manifest or corrupt generation dir does not match metadata pin.
     }
   }

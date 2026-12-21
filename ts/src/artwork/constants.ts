@@ -10,8 +10,6 @@ export const ARTWORK_SCHEMA = "efdp-artwork/v1";
 export const ARTWORK_RULES = 1;
 export const SUPPORTED_ARTWORK_RULES: readonly number[] = [1];
 export const ARTWORK_REGION = "CN";
-export const ARTWORK_READING_SCHEMA = "efdp-reading/v1";
-export const ARTWORK_SUPPORTED_READING_RULES: readonly number[] = [2];
 
 export const CAS_OBJECT_KEY_RE = /^([a-f0-9]{64})\.(webp|png)$/;
 export const VALID_CAS_SHARD_RE = /^[a-f0-9]{2}$/;

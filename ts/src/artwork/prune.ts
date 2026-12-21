@@ -101,7 +101,12 @@ async function pathSizeBytes(target: string): Promise<number> {
 }
 
 async function dirEntryCount(dir: string): Promise<number> {
-  return (await readdir(dir).catch(() => [] as string[])).length;
+  try {
+    return (await readdir(dir)).length;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return 0;
+    throw err;
+  }
 }
 
 async function restoreQuarantined(
@@ -201,11 +206,24 @@ async function runPruneBody(
 
   const strictProtectedDirs = new Set<string>();
   if (state?.current) strictProtectedDirs.add(state.current);
-  for (const pinned of await resolvePinnedGenerationDirNames(home, state?.pin ?? null)) {
-    strictProtectedDirs.add(pinned);
-  }
-  for (const pinned of await resolvePinnedGenerationDirNames(home, envPin)) {
-    strictProtectedDirs.add(pinned);
+  try {
+    for (const pinned of await resolvePinnedGenerationDirNames(home, state?.pin ?? null, {
+      strict: true,
+    })) {
+      strictProtectedDirs.add(pinned);
+    }
+    for (const pinned of await resolvePinnedGenerationDirNames(home, envPin, {
+      strict: true,
+    })) {
+      strictProtectedDirs.add(pinned);
+    }
+  } catch (err) {
+    if (err instanceof StoreKindMismatchError) throw err;
+    return abortResult(
+      dryRun,
+      `解析固定代际保护集合失败，已安全中止清理：${err instanceof Error ? err.message : String(err)}`,
+      quarantineCount,
+    );
   }
   for (const lease of leaseScan.active) {
     strictProtectedDirs.add(lease.generationDir);

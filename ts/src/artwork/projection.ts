@@ -4,6 +4,7 @@
  * `ef_artwork` without ever mutating cached `StoryRow`s, page budgets, or
  * reading cursors (`docs/admin/artwork-workflow.md` §3.2–§3.3).
  */
+import { getLoreContentId } from "../data/worldviewDocuments.js";
 import type { CharacterResult } from "../reading/queries/character.js";
 import type { DocumentResult } from "../reading/queries/document.js";
 import type { SceneData, StoryData } from "../reading/queries/story.js";
@@ -305,7 +306,10 @@ function collectDocumentHits(
   if (result.kind === "lore") {
     const body = typeof result.body === "string" ? result.body : "";
     const textKey = nonEmptyString(result.textKey);
-    const richId = nonEmptyString(result.richContentId) ?? nonEmptyString(result.contentId);
+    const richId =
+      nonEmptyString(result.richContentId) ??
+      nonEmptyString(getLoreContentId(result)) ??
+      nonEmptyString(result.contentId);
     matchScoped(textKey, richId, collectPairedImageTags(body));
   } else if (result.kind === "scene") {
     for (const row of result.rows) {

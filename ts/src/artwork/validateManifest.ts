@@ -1,14 +1,12 @@
 /** Strict parser for `artwork.manifest.json` (`efdp-artwork/v1` §4). */
-import {
-  ARTWORK_READING_SCHEMA,
-  ARTWORK_SUPPORTED_READING_RULES,
-} from "./constants.js";
+import { READING_SCHEMA, SUPPORTED_RULES } from "../reading/contract.js";
 import {
   ARTWORK_COVERAGE_MAX_BYTES,
   ARTWORK_GROUP_PATTERN,
   ARTWORK_INDEX_GROUP_ID_PATTERN,
   ARTWORK_INDEX_GZIP_MAX_BYTES,
   ARTWORK_INDEX_MAX_BYTES,
+  ARTWORK_MATCHED_INDEX_GROUPS,
   ARTWORK_PART_ASSET_PATTERN,
   ARTWORK_PART_MAX_BYTES,
   ARTWORK_PART_MAX_MEMBERS,
@@ -50,13 +48,13 @@ function parseReadingPairing(
 ): ArtworkReadingPairing {
   const rec = asRecord(raw, "manifest.readingPairing");
   const readingSchema = nonEmptyString(rec, "readingSchema", "manifest.readingPairing");
-  if (readingSchema !== ARTWORK_READING_SCHEMA) {
+  if (readingSchema !== READING_SCHEMA) {
     throw new ArtworkContractError(
-      `不支持的配对文本快照协议：${readingSchema}（预期 ${ARTWORK_READING_SCHEMA}）`,
+      `不支持的配对文本快照协议：${readingSchema}（预期 ${READING_SCHEMA}）`,
     );
   }
   const readingRules = intRange(rec, "readingRules", "manifest.readingPairing", 1);
-  if (!ARTWORK_SUPPORTED_READING_RULES.includes(readingRules)) {
+  if (!SUPPORTED_RULES.includes(readingRules)) {
     throw new ArtworkContractError(
       `不支持的配对文本快照规则版本：${readingRules}`,
     );
@@ -79,6 +77,13 @@ function parseReadingPairing(
     }
     seen.add(g);
     matchedIndexGroups.push(g);
+  }
+  for (const requiredGroup of ARTWORK_MATCHED_INDEX_GROUPS) {
+    if (!seen.has(requiredGroup)) {
+      throw new ArtworkContractError(
+        `manifest.readingPairing.matchedIndexGroups 缺少必需的比对分组 ${requiredGroup}`,
+      );
+    }
   }
   const indexDigests = parseHexMap(
     field(rec, "indexDigests", "manifest.readingPairing"),

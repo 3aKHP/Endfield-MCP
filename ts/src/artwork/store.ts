@@ -52,6 +52,7 @@ export {
   type SyncedObjectDescriptor,
 } from "./storeObjects.js";
 export {
+  assertSafeExportDestination,
   exportArtworkFromStore,
   measureArtworkDiskUsage,
   rollbackArtworkStore,

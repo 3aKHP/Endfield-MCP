@@ -26,7 +26,7 @@ import {
   type ArtworkVariantName,
 } from "./contract.js";
 import {
-  objectPathFor,
+  assertSafeCasObjectPath,
   objectRelativeKey,
   stageCasObject,
   type ArtworkStoreState,
@@ -234,8 +234,9 @@ async function isValidCasObject(
   mime: "image/webp" | "image/png",
   bytes: number,
 ): Promise<boolean> {
+  const objPath = await assertSafeCasObjectPath(home, sha256, mime);
   try {
-    const data = new Uint8Array(await readFile(objectPathFor(home, sha256, mime)));
+    const data = new Uint8Array(await readFile(objPath));
     return data.length === bytes && hasValidImageMagic(data, mime) && sha256Hex(data) === sha256;
   } catch {
     return false;

@@ -7,11 +7,8 @@
  * `efdp-reading/v1`.
  */
 import type { ReadingAccess } from "../reading/access.js";
-import {
-  ARTWORK_MATCHED_INDEX_GROUPS,
-  ARTWORK_READING_SCHEMA,
-  ARTWORK_SUPPORTED_READING_RULES,
-} from "./constants.js";
+import { READING_SCHEMA, SUPPORTED_RULES } from "../reading/contract.js";
+import { ARTWORK_MATCHED_INDEX_GROUPS } from "./constants.js";
 import type { InstalledArtworkGeneration } from "./store.js";
 
 export type PairingStatus = "verified" | "unverified" | "conflict";
@@ -50,9 +47,11 @@ export function readProvenanceFromReading(
  * Evaluate three-state cross-snapshot pairing (`verified | unverified | conflict`):
  * - requires supported `readingSchema` (`efdp-reading/v1`) and `readingRules` (`[2]`),
  *   plus all required `ARTWORK_MATCHED_INDEX_GROUPS` declared in the manifest;
- * - `verified`: exact `readingSnapshot` match (with all required comparison groups
- *   declared), or every `matchedIndexGroups` digest matches `provenance.indexes`;
- * - `conflict`: any compared group digest contradicts `provenance.indexes`;
+ * - `conflict`: ANY compared group digest contradicts `provenance.indexes`
+ *   (checked FIRST — a matching `readingSnapshot` can never override contradictory digests);
+ * - `verified`: every required & declared `matchedIndexGroups` digest matches
+ *   `provenance.indexes`, or exact `readingSnapshot` match with all required
+ *   comparison groups declared and no contradicting index digests;
  * - `unverified`: unsupported schema/rules, missing text snapshot, or missing
  *   required/compared group digest.
  */
@@ -62,8 +61,8 @@ export function evaluatePairingStatus(
 ): PairingStatus {
   const pairing = gen.manifest.readingPairing;
   if (
-    pairing.readingSchema !== ARTWORK_READING_SCHEMA ||
-    !ARTWORK_SUPPORTED_READING_RULES.includes(pairing.readingRules)
+    pairing.readingSchema !== READING_SCHEMA ||
+    !SUPPORTED_RULES.includes(pairing.readingRules)
   ) {
     return "unverified";
   }
@@ -71,24 +70,29 @@ export function evaluatePairingStatus(
   const hasAllRequiredGroups = ARTWORK_MATCHED_INDEX_GROUPS.every(
     (g) => declaredSet.has(g) && Boolean(pairing.indexDigests[g]),
   );
-  if (
+  const snapshotMatches =
     hasAllRequiredGroups &&
-    pairing.readingSnapshot &&
-    prov.snapshot &&
-    pairing.readingSnapshot === prov.snapshot
-  ) {
-    return "verified";
-  }
-  if (!prov.indexes) return "unverified";
-  let missingAny = !hasAllRequiredGroups;
-  for (const group of pairing.matchedIndexGroups) {
-    const expected = pairing.indexDigests[group];
-    const actual = prov.indexes[group];
-    if (!expected || !actual) {
-      missingAny = true;
-      continue;
+    Boolean(pairing.readingSnapshot) &&
+    Boolean(prov.snapshot) &&
+    pairing.readingSnapshot === prov.snapshot;
+
+  if (prov.indexes) {
+    const groupsToCheck = new Set<string>([
+      ...ARTWORK_MATCHED_INDEX_GROUPS,
+      ...pairing.matchedIndexGroups,
+    ]);
+    let missingAny = !hasAllRequiredGroups;
+    for (const group of groupsToCheck) {
+      const expected = pairing.indexDigests[group];
+      const actual = prov.indexes[group];
+      if (!expected || !actual) {
+        missingAny = true;
+        continue;
+      }
+      if (actual !== expected) return "conflict";
     }
-    if (actual !== expected) return "conflict";
+    if (!missingAny) return "verified";
+    return snapshotMatches ? "verified" : "unverified";
   }
-  return missingAny ? "unverified" : "verified";
+  return snapshotMatches ? "verified" : "unverified";
 }

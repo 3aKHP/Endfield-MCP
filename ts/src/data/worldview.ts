@@ -65,6 +65,8 @@ export {
   listWikiGroups,
 } from "./worldviewCategories.js";
 export {
+  getLoreContentId,
+  setLoreContentId,
   readLoreDocument,
   listItemsByGroup,
   readWikiEntry,

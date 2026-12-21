@@ -68,9 +68,9 @@ const API_VERSION = "2022-11-28";
 const PAGE_SIZE = 100;
 const DEFAULT_MAX_PAGES = 20;
 const METADATA_TIMEOUT_MS = 20_000;
-const DEFAULT_MAX_RETRIES = 2;
-const DEFAULT_RETRY_BASE_MS = 200;
-const DEFAULT_MAX_RETRY_DELAY_MS = 5_000;
+export const DEFAULT_MAX_RETRIES = 2;
+export const DEFAULT_RETRY_BASE_MS = 200;
+export const DEFAULT_MAX_RETRY_DELAY_MS = 5_000;
 /**
  * Hard cap for one metadata response body. A real page of 100 releases sits
  * far below it; anything bigger is a hostile or broken answer and is cut

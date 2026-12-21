@@ -35,16 +35,17 @@ const MIB = 1024 * 1024;
 const PRIVATE_KEYS = new Set(["query", "target", "name", "title", "speaker"]);
 const FS_ERRNO_RE =
   /^(?:EACCES|EBUSY|EEXIST|EIO|EISDIR|ELOOP|EMFILE|ENAMETOOLONG|ENFILE|ENOENT|ENOSPC|ENOTDIR|ENOTEMPTY|EPERM|EROFS|EXDEV)$/;
-const HTTP_URL_RE = /https?:\/\/[^\s'"`<>，。；：！？）》】]+/gi;
+const HTTP_URL_RE = /https?:\/\/[^\s'"`<>，。；：！？）》】」』]+/gi;
 const HOST_PATH_RES: readonly RegExp[] = [
   /[A-Za-z]:[\\/]/,
   /\\\\[^\s]+/,
-  /(?:^|[\s:'"`(=,;，。；：！？（【\[])\/[^\s'"`<>]+/,
+  /(?:^|[\s:'"`(=,;，。；：！？（【「『\\[])\/[^\s'"`<>」』】）\]]+/,
+  /[\u4e00-\u9fff]\/(?:[A-Za-z0-9._-]+|[^\s'"`<>」』】）\]]+\/[^\s'"`<>」』】）\]]+)/,
 ];
 const HTTP_SAFE_STORAGE_ERROR =
-  "服务端本地存储访问失败，请检查服务端日志或联系管理员。";
-const HTTP_SAFE_UNAVAILABLE_ERROR =
-  "本地游戏资料暂不可用，请检查服务端日志或联系管理员。";
+  "请求处理失败，请检查服务端日志或联系管理员。";
+export const HTTP_SAFE_UNAVAILABLE_ERROR =
+  "服务当前不可用，请检查服务端日志或联系管理员。";
 
 /** Whether `msg` contains any Unix, Windows, UNC, or file-URI host path token (ignoring http/https URLs). */
 export function containsHostPath(msg: string): boolean {
@@ -196,10 +197,21 @@ function describe(err: unknown, toolName: string): string {
   }
   if (err instanceof CursorError) {
     const msg = `${err.message}。请从首页重新开始，并把 next 原样作为 cursor 续读。`;
-    return isHttp ? sanitizeHttpErrorMessage(msg) : msg;
+    if (isHttp && containsHostPath(msg)) {
+      toolLog("WARN", `tool=${toolName} cursor error (path redacted): ${msg}`);
+      return HTTP_SAFE_STORAGE_ERROR;
+    }
+    return msg;
   }
   if (err instanceof Error) {
-    if (err.name === "ZodError") return `参数无效：${err.message}`;
+    if (err.name === "ZodError") {
+      const msg = `参数无效：${err.message}`;
+      if (isHttp && containsHostPath(msg)) {
+        toolLog("WARN", `tool=${toolName} validation error (path redacted): ${msg}`);
+        return HTTP_SAFE_STORAGE_ERROR;
+      }
+      return msg;
+    }
     if (isHttp && (isFsOrErrnoError(err) || containsHostPath(err.message))) {
       toolLog("ERROR", `tool=${toolName} storage error: ${err.message}`);
       return HTTP_SAFE_STORAGE_ERROR;

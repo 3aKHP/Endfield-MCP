@@ -133,10 +133,17 @@ export async function verifyArtworkStore(
   };
 }
 
-async function assertSafeExportDestination(
+const SQLITE_SIDECAR_SUFFIXES = ["", "-wal", "-shm", "-journal"] as const;
+
+/**
+ * Reject export targets resolving inside `protectedRoots`, pointing at an
+ * existing dir/symlink, or colliding with `storyDb` and its SQLite sidecars
+ * (`-wal`, `-shm`, `-journal`) across BOTH configured and canonical paths.
+ */
+export async function assertSafeExportDestination(
   outPath: string,
   protectedRoots: ReadonlyArray<{ path: string; label: string }>,
-  protectedFile?: string | null,
+  protectedDb?: string | null,
 ): Promise<string> {
   const resolvedOut = resolve(outPath);
   const existing = await lstat(resolvedOut).catch((err: NodeJS.ErrnoException) => {
@@ -156,13 +163,27 @@ async function assertSafeExportDestination(
     const realRoot = normalizePath(await resolveCanonicalPath(root.path));
     const rel = relative(realRoot, realOut);
     if (rel === "" || !isOutsidePath(rel)) {
-      throw new Error(`导出路径不能位于${root.label}目录内部：${outPath}`);
+      throw new Error(`导出路径不能位于${root.label}目录内部，已拒绝写入：${outPath}`);
     }
   }
-  if (protectedFile) {
-    const realFile = normalizePath(await resolveCanonicalPath(protectedFile));
-    if (realOut === realFile) {
-      throw new Error(`导出路径不能覆盖文本快照数据库文件：${outPath}`);
+  if (protectedDb) {
+    const dbBases = new Set<string>([
+      resolve(protectedDb),
+      await resolveCanonicalPath(protectedDb),
+    ]);
+    for (const base of dbBases) {
+      for (const suffix of SQLITE_SIDECAR_SUFFIXES) {
+        const realProtected = normalizePath(
+          await resolveCanonicalPath(`${base}${suffix}`),
+        );
+        if (realOut === realProtected) {
+          throw new Error(
+            suffix
+              ? `导出路径不能覆盖文本快照数据库附属文件（${suffix}），已拒绝写入：${outPath}`
+              : `导出路径不能覆盖文本快照数据库文件（EF_STORY_DB），已拒绝写入：${outPath}`,
+          );
+        }
+      }
     }
   }
   return resolvedOut;

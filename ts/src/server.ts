@@ -34,6 +34,11 @@ import {
 } from "./reading/runtime.js";
 import { assertDistinctStorePaths } from "./store/storeKind.js";
 import { TOOL_NAMES, registerTools } from "./tools/index.js";
+import {
+  HTTP_SAFE_UNAVAILABLE_ERROR,
+  containsHostPath,
+  sanitizeHttpErrorMessage,
+} from "./tools/toolRuntime.js";
 import type { HealthReport } from "./transports/http.js";
 import { runHttp } from "./transports/http.js";
 import { runStdio } from "./transports/stdio.js";
@@ -80,7 +85,7 @@ function openAccess(runtime: ReadingRuntime): ReadingAccess {
   );
 }
 
-const healthOf = (access: ReadingAccess): HealthReport => {
+export const healthOf = (access: ReadingAccess): HealthReport => {
   const { status } = access;
   if (status.state === "ready") {
     return {
@@ -92,9 +97,19 @@ const healthOf = (access: ReadingAccess): HealthReport => {
       },
     };
   }
+  let reason = status.reason;
+  if (containsHostPath(reason)) {
+    log("WARN", `health unavailable (path redacted): ${reason}`);
+    reason = sanitizeHttpErrorMessage(reason, HTTP_SAFE_UNAVAILABLE_ERROR);
+  }
+  let retry = status.retry;
+  if (retry && containsHostPath(retry)) {
+    log("WARN", `health retry hint (path redacted): ${retry}`);
+    retry = null;
+  }
   return {
     status: 503,
-    body: { status: "unavailable", reason: status.reason, retry: status.retry },
+    body: { status: "unavailable", reason, retry },
   };
 };
 

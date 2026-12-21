@@ -5,8 +5,6 @@
  * validation, safe export destinations, and rich JSON `status` reporting.
  */
 import { existsSync } from "node:fs";
-import { lstat, realpath } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { loadArtworkConfig, loadStoryConfig, type StoryConfig } from "../config.js";
 import { ReadingAccess } from "../reading/access.js";
 import { SnapshotReader } from "../reading/reader.js";
@@ -26,6 +24,7 @@ import {
 } from "./pairing.js";
 import { pruneArtworkStore } from "./prune.js";
 import {
+  assertSafeExportDestination,
   exportArtworkFromStore,
   loadInstalledGeneration,
   measureArtworkDiskUsage,
@@ -55,72 +54,6 @@ function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
   return `${(bytes / (1024 * 1024)).toFixed(2)} MiB`;
-}
-
-async function resolveCanonicalPath(target: string): Promise<string> {
-  let current = resolve(target);
-  const suffix: string[] = [];
-  for (;;) {
-    try {
-      const real = await realpath(current);
-      return suffix.length > 0 ? join(real, ...suffix.reverse()) : real;
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException)?.code;
-      if (code !== "ENOENT" && code !== "ENOTDIR") throw err;
-      const parent = dirname(current);
-      if (parent === current) {
-        return suffix.length > 0 ? join(current, ...suffix.reverse()) : current;
-      }
-      suffix.push(basename(current));
-      current = parent;
-    }
-  }
-}
-
-function isOutside(rel: string): boolean {
-  return rel === ".." || rel.startsWith(`..${sep}`) || rel.startsWith("../") || isAbsolute(rel);
-}
-
-/**
- * Reject `--out` targets resolving inside `artworkHome` / `storyHome`,
- * pointing at an existing dir/symlink, or colliding with `EF_STORY_DB` and
- * its SQLite sidecars (`-wal`, `-shm`, `-journal`).
- */
-async function assertSafeExportPath(
-  outPath: string,
-  protectedRoots: ReadonlyArray<{ path: string; label: string }>,
-  protectedFiles: ReadonlyArray<{ path: string; label: string }> = [],
-): Promise<void> {
-  const resolvedOut = resolve(outPath);
-  const existing = await lstat(resolvedOut).catch((err: NodeJS.ErrnoException) => {
-    if (err.code === "ENOENT") return null;
-    throw err;
-  });
-  if (existing?.isSymbolicLink()) {
-    throw new Error(`导出路径不能为符号链接：${outPath}`);
-  }
-  if (existing?.isDirectory()) {
-    throw new Error(`导出路径不能为已存在的目录：${outPath}`);
-  }
-
-  let realOut = await resolveCanonicalPath(resolvedOut);
-  if (process.platform === "win32") realOut = realOut.toLowerCase();
-
-  for (const root of protectedRoots) {
-    let realRoot = await resolveCanonicalPath(root.path);
-    if (process.platform === "win32") realRoot = realRoot.toLowerCase();
-    const rel = relative(realRoot, realOut);
-    if (rel === "" || !isOutside(rel)) {
-      throw new Error(`导出路径不能位于${root.label}目录内部，已拒绝写入：${outPath}`);
-    }
-  }
-  for (const file of protectedFiles) {
-    let realFile = await resolveCanonicalPath(file.path);
-    if (process.platform === "win32") realFile = realFile.toLowerCase();
-    if (realOut === realFile) {
-      throw new Error(`导出路径不能覆盖${file.label}，已拒绝写入：${outPath}`);
-    }
-  }
 }
 
 async function readStoryProvenance(storyCfg: StoryConfig): Promise<ReadingProvenanceInfo | null> {
@@ -325,21 +258,13 @@ async function cmdExport(
   const cfg = loadArtworkConfig(env);
   const storyCfg = loadStoryConfig(env);
   await assertDistinctStorePaths(storyCfg.home, cfg.home);
-  const protectedFiles = storyCfg.explicitDatabase
-    ? [
-        { path: storyCfg.explicitDatabase, label: "文本快照数据库（EF_STORY_DB）" },
-        { path: `${storyCfg.explicitDatabase}-wal`, label: "文本快照数据库 WAL 附属文件" },
-        { path: `${storyCfg.explicitDatabase}-shm`, label: "文本快照数据库 SHM 附属文件" },
-        { path: `${storyCfg.explicitDatabase}-journal`, label: "文本快照数据库日志附属文件" },
-      ]
-    : [];
-  await assertSafeExportPath(
+  await assertSafeExportDestination(
     opts.out!,
     [
       { path: cfg.home, label: "图片资产存储" },
       { path: storyCfg.home, label: "文本快照存储" },
     ],
-    protectedFiles,
+    storyCfg.explicitDatabase,
   );
 
   const variant = opts.variant ?? "original";

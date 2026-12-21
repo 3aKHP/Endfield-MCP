@@ -126,6 +126,13 @@ async function hasGenerationMarkerFile(home: string, markerFile: string): Promis
   }
   for (const name of names) {
     if (name.startsWith(".")) continue;
+    let entryInfo: Stats;
+    try {
+      entryInfo = await lstat(join(genRoot, name));
+    } catch {
+      continue;
+    }
+    if (entryInfo.isSymbolicLink() || !entryInfo.isDirectory()) continue;
     if (await isRegularFile(join(genRoot, name, markerFile))) {
       return true;
     }
@@ -140,8 +147,7 @@ async function hasLegacyStoryPointer(pointerPath: string): Promise<boolean> {
   } catch {
     return false;
   }
-  if (info.isSymbolicLink()) return true;
-  if (!info.isFile()) return false;
+  if (info.isSymbolicLink() || !info.isFile()) return false;
   try {
     const value = (await readFile(pointerPath, "utf8")).trim();
     return HEX64_RE.test(value);
@@ -156,18 +162,56 @@ async function isPositivelyLegacyStoryStore(home: string): Promise<boolean> {
   return hasGenerationMarkerFile(home, "endfield.sqlite.manifest.json");
 }
 
+async function isValidLegacyStoryLockDir(lockDir: string): Promise<boolean> {
+  let children: string[];
+  try {
+    children = await readdir(lockDir);
+  } catch {
+    return false;
+  }
+  const allowedLockFiles = new Set(["owner", "beat", ".lock", "owner.json"]);
+  for (const child of children) {
+    if (!allowedLockFiles.has(child)) return false;
+    const childPath = join(lockDir, child);
+    if (!(await isRegularFile(childPath))) return false;
+    if (child === "owner" || child === "owner.json") {
+      try {
+        const parsed: unknown = JSON.parse(await readFile(childPath, "utf8"));
+        if (
+          !parsed ||
+          typeof parsed !== "object" ||
+          Array.isArray(parsed) ||
+          typeof (parsed as Record<string, unknown>).pid !== "number"
+        ) {
+          return false;
+        }
+      } catch {
+        return false;
+      }
+    } else if (child === "beat") {
+      try {
+        const raw = (await readFile(childPath, "utf8")).trim();
+        if (!/^\d+$/.test(raw)) return false;
+      } catch {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 /**
  * Recognize a narrowly defined legacy empty story store (created before
- * `.store-kind` existed): top-level entries are strictly a non-empty subset
- * of `generations`, `staging`, `lock`, `leases`, every entry is a real
- * non-symlink directory, and `generations/` & `staging/` contain no artwork
- * markers or unexpected arbitrary files.
+ * `.store-kind` existed): BOTH `generations` and `staging` must be present as
+ * real non-symlink empty directories, all top-level entries must be a subset
+ * of `generations`, `staging`, `lock`, `leases`, `leases/` (if present) must
+ * be empty, and `lock/` (if present) must contain only valid story lock files.
  */
 async function isLegacyEmptyStoryStore(
   home: string,
   entries: readonly string[],
 ): Promise<boolean> {
-  if (entries.length === 0) return false;
+  if (!entries.includes("generations") || !entries.includes("staging")) return false;
   for (const name of entries) {
     if (!LEGACY_EMPTY_STORY_DIRS.has(name)) return false;
     let info: Stats;
@@ -178,7 +222,7 @@ async function isLegacyEmptyStoryStore(
     }
     if (info.isSymbolicLink() || !info.isDirectory()) return false;
   }
-  for (const sub of ["generations", "staging"] as const) {
+  for (const sub of ["generations", "staging", "leases"] as const) {
     if (!entries.includes(sub)) continue;
     let children: string[];
     try {
@@ -187,6 +231,9 @@ async function isLegacyEmptyStoryStore(
       return false;
     }
     if (children.length > 0) return false;
+  }
+  if (entries.includes("lock")) {
+    if (!(await isValidLegacyStoryLockDir(join(home, "lock")))) return false;
   }
   return true;
 }

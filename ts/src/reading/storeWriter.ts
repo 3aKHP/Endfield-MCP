@@ -223,8 +223,11 @@ async function replaceMetadataPair(
   sourceDir: string,
   targetDir: string,
 ): Promise<void> {
+  await assertNotSymlink(targetDir, "generation");
   const covTarget = join(targetDir, READING_FILES.coverage);
   const manTarget = join(targetDir, READING_FILES.manifest);
+  await assertNotSymlink(covTarget, READING_FILES.coverage);
+  await assertNotSymlink(manTarget, READING_FILES.manifest);
   const [prevCov, nextCov, nextMan] = await Promise.all([
     readFile(covTarget),
     readFile(join(sourceDir, READING_FILES.coverage)),
@@ -265,6 +268,7 @@ async function promote(
   }
 
   const dir = generationPath(paths, manifest.snapshot);
+  await assertNotSymlink(dir, `generations/${manifest.snapshot}`);
   let aside: string | null = null;
   let repairNeeded = false;
   let metadataUpdated = false;
@@ -440,6 +444,15 @@ async function promote(
 
 /** Caller holds the lock. Record when a generation stops being current or previous. */
 async function stampRetirement(paths: StorePaths): Promise<void> {
+  await assertNotSymlink(paths.generations, "generations");
+  const names = await readdir(paths.generations).catch((err: NodeJS.ErrnoException) => {
+    if (err.code === "ENOENT") return [] as string[];
+    throw err;
+  });
+  for (const name of names) {
+    if (name.startsWith(".")) continue;
+    await assertNotSymlink(generationPath(paths, name), `generations/${name}`);
+  }
   const used = new Set([
     await readPointer(paths, "current"),
     await readPointer(paths, "previous"),
@@ -447,6 +460,8 @@ async function stampRetirement(paths: StorePaths): Promise<void> {
   for (const info of await listGenerations(paths)) {
     // Write only when the recorded state disagrees with the pointers.
     if (used.has(info.snapshot) !== (info.retiredAt === null)) {
+      await assertNotSymlink(info.dir, `generations/${info.snapshot}`);
+      await assertNotSymlink(join(info.dir, "meta.json"), `generations/${info.snapshot}/meta.json`);
       await writeMeta(info.dir, {
         installedAt: info.installedAt,
         retiredAt: used.has(info.snapshot) ? null : Date.now(),
