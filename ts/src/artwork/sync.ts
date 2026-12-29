@@ -59,6 +59,8 @@ export interface ImportArtworkOptions {
   replaceGroups?: boolean;
   includeOriginal?: boolean;
   envPin?: string | null;
+  /** Additional local directories searched for reused historical part ZIPs during offline import. */
+  extraPartsDirs?: readonly string[];
   /** Optional free-bytes probe override for deterministic disk-guard tests. */
   freeBytes?: (path: string) => Promise<number>;
 }
@@ -431,19 +433,24 @@ export async function importArtwork(
       home, txDir, existingState, pkg,
       { source: "import", options, pinUpdate: { kind: "keep" }, envPin: options.envPin ?? null },
       async (part) => {
-        try {
-          return {
-            zipBytes: await readBoundedLocalFile(join(resolvedDir, part.asset), part.bytes, part.asset),
-            downloadedBytes: 0,
-          };
-        } catch (err) {
-          if (err instanceof Error && err.message.includes("缺少必需文件")) {
-            throw new Error(
-              `本地导入目录缺少依赖分片 ${part.asset}（来自发布 ${part.releaseTag}），且本地对象仓尚未包含所需对象`,
-            );
+        const searchDirs = [resolvedDir, ...(options.extraPartsDirs ?? []).map((d) => resolve(d))];
+        for (const dir of searchDirs) {
+          const candidatePath = join(dir, part.asset);
+          try {
+            return {
+              zipBytes: await readBoundedLocalFile(candidatePath, part.bytes, part.asset),
+              downloadedBytes: 0,
+            };
+          } catch (err) {
+            if (err instanceof Error && err.message.includes("缺少必需文件")) {
+              continue;
+            }
+            throw err;
           }
-          throw err;
         }
+        throw new Error(
+          `本地导入目录缺少依赖分片 ${part.asset}（来自发布 ${part.releaseTag}），且本地对象仓尚未包含所需对象`,
+        );
       },
     ),
   );
