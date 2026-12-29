@@ -3,31 +3,22 @@
  *
  * Imports a candidate artwork package (optionally after importing its baseline
  * to prove cross-generation CAS reuse and non-downgrade) into a temporary
- * store, runs `verifyArtworkStore`, starts the real Endfield-MCP server over
- * stdio, verifies the 9-tool surface, `ef_artwork` list/get WebP payloads
- * (magic + SHA-256 + no structuredContent), and optional verified pairing with
- * a reading SQLite snapshot.
+ * store, runs deep `verifyArtworkStore`, starts the real Endfield-MCP server
+ * over stdio with `EF_STRUCTURED=1`, verifies the 9-tool surface (including
+ * `ef_artwork` having no `outputSchema` and never returning `structuredContent`),
+ * verifies `ef_artwork` list/get WebP/PNG payloads (magic + SHA-256), and
+ * verifies `pairingStatus === "verified"` + `ef_character(section="basic")`
+ * JSON projection when `--reading-db` is supplied.
  *
  * Usage (from `ts/`):
  *   bun run accept:artwork -- <candidate-dir> [options]
- *
- * Options:
- *   --baseline-dir <dir>              previous published artwork release dir
- *   --baseline-tag <tag>              expected baseline tag (when no --baseline-dir)
- *   --baseline-manifest-sha256 <hex>  expected baseline manifest SHA-256
- *   --no-baseline                     initial cold-start release (r0 -> r1)
- *   --parts-dir <dir>                 additional dir(s) holding reused historical part ZIPs (repeatable)
- *   --reading-db <path>               optional paired reading SQLite DB (enforces pairingStatus=verified)
- *   --include-original                also import and verify original PNG variants
- *   --out <path>                      optional path to write the acceptance JSON
  *
  * Exit codes: 0 pass, 1 failed checks, 2 usage error.
  */
 
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import {
@@ -35,13 +26,21 @@ import {
   ARTWORK_FILES,
   ARTWORK_INDEX_GZIP_MAX_BYTES,
   ARTWORK_MANIFEST_MAX_BYTES,
+  hasValidImageMagic,
   parseArtworkCoverage,
   sha256Hex,
   type ArtworkEntry,
+  type ArtworkVariantName,
 } from "../src/artwork/contract.js";
 import { verifyArtworkStore } from "../src/artwork/store.js";
 import { importArtwork } from "../src/artwork/sync.js";
-import { readBoundedLocalFile, validateAndDecodePackage } from "../src/artwork/syncPlan.js";
+import {
+  compareArtworkTags,
+  readBoundedLocalFile,
+  validateAndDecodePackage,
+  type VerifiedPackage,
+} from "../src/artwork/syncPlan.js";
+import { DEFAULT_ARTWORK_MAX_ORIGINAL_BYTES } from "../src/config.js";
 import { removeScratch } from "../src/reading/fsRetry.js";
 import { assertNotSymlink } from "../src/store/storeKind.js";
 
@@ -58,6 +57,14 @@ const TOOL_NAMES = [
   "ef_wiki_search",
 ];
 const HEX64 = /^[0-9a-f]{64}$/;
+const MAX_STDERR_CHARS = 8_192;
+
+export class AcceptUsageError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "AcceptUsageError";
+  }
+}
 
 export interface AcceptArtworkOptions {
   candidateDir: string;
@@ -80,7 +87,7 @@ export interface AcceptArtworkReport {
   baselineTag: string | null;
   baselineManifestSha256: string | null;
   entry: string;
-  pairingStatus: "verified" | "unverified" | "conflict" | "no_story_snapshot" | "unknown";
+  pairingStatus: "verified" | "unverified" | "conflict" | "unknown";
   counts: {
     artworks: number;
     byGroup: Record<string, number>;
@@ -105,41 +112,24 @@ interface CallResult {
   isError?: boolean;
 }
 
+interface ResolvedBaseline {
+  tag: string | null;
+  manifestSha256: string | null;
+  dir: string | null;
+  pkg: VerifiedPackage | null;
+}
+
 function cleanEnv(): Record<string, string> {
   return Object.fromEntries(
     Object.entries(process.env).filter(
-      ([key, value]) => !key.startsWith("EF_") && value !== undefined,
+      ([key, value]) => !key.toUpperCase().startsWith("EF_") && value !== undefined,
     ),
   ) as Record<string, string>;
 }
 
-function isWebpMagic(buf: Buffer): boolean {
-  return (
-    buf.length >= 12 &&
-    buf.subarray(0, 4).toString("ascii") === "RIFF" &&
-    buf.subarray(8, 12).toString("ascii") === "WEBP"
-  );
-}
-
-function isPngMagic(buf: Buffer): boolean {
-  return (
-    buf.length >= 8 &&
-    buf[0] === 0x89 &&
-    buf[1] === 0x50 &&
-    buf[2] === 0x4e &&
-    buf[3] === 0x47 &&
-    buf[4] === 0x0d &&
-    buf[5] === 0x0a &&
-    buf[6] === 0x1a &&
-    buf[7] === 0x0a
-  );
-}
-
 function parsePairingStatusFromList(text: string): AcceptArtworkReport["pairingStatus"] {
-  const m = /配对状态：\*\*(verified|unverified|conflict|no_story_snapshot)\*\*/.exec(text);
-  if (m?.[1]) return m[1] as AcceptArtworkReport["pairingStatus"];
-  if (text.includes("未绑定文本快照")) return "no_story_snapshot";
-  return "unknown";
+  const m = /配对状态：\*\*(verified|unverified|conflict)\*\*/.exec(text);
+  return m?.[1] ? (m[1] as AcceptArtworkReport["pairingStatus"]) : "unknown";
 }
 
 function pickSamples(artworks: readonly ArtworkEntry[], groups: readonly string[]): ArtworkEntry[] {
@@ -161,74 +151,212 @@ function hasPartsAvailable(
   return needed.every((p) => searchDirs.some((d) => existsSync(join(d, p.asset))));
 }
 
+function validateBaselineOptionShape(options: AcceptArtworkOptions): void {
+  const hasAnyBase = Boolean(
+    options.baselineDir || options.baselineTag || options.baselineManifestSha256,
+  );
+  if (options.noBaseline && hasAnyBase) {
+    throw new AcceptUsageError(
+      "--no-baseline 不能与 --baseline-dir / --baseline-tag / --baseline-manifest-sha256 同时使用",
+    );
+  }
+  if (!options.noBaseline && !options.baselineDir) {
+    if (!options.baselineTag || !options.baselineManifestSha256) {
+      throw new AcceptUsageError(
+        "必须提供 --baseline-dir、(--baseline-tag 与 --baseline-manifest-sha256) 或 --no-baseline",
+      );
+    }
+  }
+  if (options.baselineManifestSha256 && !HEX64.test(options.baselineManifestSha256)) {
+    throw new AcceptUsageError("--baseline-manifest-sha256 必须是 64 位小写十六进制 SHA-256");
+  }
+}
+
+async function loadPackageFromDir(dir: string, label: string): Promise<{
+  pkg: VerifiedPackage;
+  manifestSha256: string;
+}> {
+  await assertNotSymlink(dir, label);
+  const [mBytes, cBytes, iGzBytes] = await Promise.all([
+    readBoundedLocalFile(join(dir, ARTWORK_FILES.manifest), ARTWORK_MANIFEST_MAX_BYTES, ARTWORK_FILES.manifest),
+    readBoundedLocalFile(join(dir, ARTWORK_FILES.coverage), ARTWORK_COVERAGE_MAX_BYTES, ARTWORK_FILES.coverage),
+    readBoundedLocalFile(join(dir, ARTWORK_FILES.indexGzip), ARTWORK_INDEX_GZIP_MAX_BYTES, ARTWORK_FILES.indexGzip),
+  ]);
+  return { pkg: validateAndDecodePackage(mBytes, cBytes, iGzBytes), manifestSha256: sha256Hex(mBytes) };
+}
+
+async function resolveBaseline(
+  options: AcceptArtworkOptions,
+  problems: string[],
+): Promise<ResolvedBaseline> {
+  validateBaselineOptionShape(options);
+  if (options.noBaseline) {
+    return { tag: null, manifestSha256: null, dir: null, pkg: null };
+  }
+  if (options.baselineDir) {
+    const dir = resolve(options.baselineDir);
+    const loaded = await loadPackageFromDir(dir, "基线图片包目录");
+    if (options.baselineTag && options.baselineTag !== loaded.pkg.tag) {
+      problems.push(`--baseline-tag (${options.baselineTag}) 与 --baseline-dir 标签 (${loaded.pkg.tag}) 不一致`);
+    }
+    if (options.baselineManifestSha256 && options.baselineManifestSha256 !== loaded.manifestSha256) {
+      problems.push("--baseline-manifest-sha256 与 --baseline-dir 清单摘要不一致");
+    }
+    return { tag: loaded.pkg.tag, manifestSha256: loaded.manifestSha256, dir, pkg: loaded.pkg };
+  }
+  return {
+    tag: options.baselineTag!,
+    manifestSha256: options.baselineManifestSha256!,
+    dir: null,
+    pkg: null,
+  };
+}
+
+async function verifyGetSample(
+  client: Client,
+  art: ArtworkEntry,
+  variant: ArtworkVariantName,
+  generationPrefix: string,
+  problems: string[],
+): Promise<void> {
+  const res = (await client.callTool({
+    name: "ef_artwork",
+    arguments: {
+      action: "get",
+      artwork_id: art.id,
+      variant,
+      expected_generation: generationPrefix,
+    },
+  })) as CallResult;
+
+  if (res.isError) {
+    problems.push(`ef_artwork(get ${art.id}/${variant}) 返回错误: ${(res.content[0]?.text ?? "").slice(0, 160)}`);
+    return;
+  }
+  if (res.structuredContent !== undefined) {
+    problems.push(`ef_artwork(get ${art.id}/${variant}) 在 EF_STRUCTURED=1 下不应返回 structuredContent`);
+  }
+  const expectedVariant = art.variants[variant];
+  const images = res.content.filter((c) => c.type === "image");
+  if (variant === "original" && expectedVariant.bytes > DEFAULT_ARTWORK_MAX_ORIGINAL_BYTES) {
+    if (images.length !== 0) {
+      problems.push(`ef_artwork(get ${art.id}/original) 超限原图不应内联返回 ImageContent`);
+    }
+    return;
+  }
+  if (images.length !== 1) {
+    problems.push(`ef_artwork(get ${art.id}/${variant}) 应返回恰好 1 个 ImageContent，实得 ${images.length}`);
+    return;
+  }
+  const img = images[0]!;
+  if (!img.data || !img.mimeType) {
+    problems.push(`ef_artwork(get ${art.id}/${variant}) ImageContent 缺少 data 或 mimeType`);
+    return;
+  }
+  if (img.mimeType !== expectedVariant.mime) {
+    problems.push(`ef_artwork(get ${art.id}/${variant}) mimeType ${img.mimeType} != ${expectedVariant.mime}`);
+  }
+  const bytes = Buffer.from(img.data, "base64");
+  if (bytes.length !== expectedVariant.bytes) {
+    problems.push(`ef_artwork(get ${art.id}/${variant}) 字节数 ${bytes.length} != ${expectedVariant.bytes}`);
+  }
+  if (sha256Hex(bytes) !== expectedVariant.sha256) {
+    problems.push(`ef_artwork(get ${art.id}/${variant}) SHA-256 不匹配`);
+  }
+  if (!hasValidImageMagic(bytes, expectedVariant.mime)) {
+    problems.push(`ef_artwork(get ${art.id}/${variant}) 魔数校验失败`);
+  }
+}
+
+async function verifyCharacterProjection(
+  client: Client,
+  artworks: readonly ArtworkEntry[],
+  problems: string[],
+): Promise<boolean> {
+  const charArt = artworks.find(
+    (a) => a.group === "character" && a.kind === "portrait" && a.subject?.charId,
+  );
+  if (!charArt?.subject?.charId) return false;
+
+  const charId = charArt.subject.charId;
+  const charRes = (await client.callTool({
+    name: "ef_character",
+    arguments: { name: charId, section: "basic" },
+  })) as CallResult;
+  const charText = charRes.content[0]?.text ?? "";
+  if (charRes.isError) {
+    problems.push(`ef_character(${charId}, basic) 联动探针失败: ${charText.slice(0, 160)}`);
+    return false;
+  }
+  let parsed: Record<string, unknown>;
+  try {
+    parsed = JSON.parse(charText) as Record<string, unknown>;
+  } catch {
+    problems.push(`ef_character(${charId}, basic) 返回非 JSON 文本`);
+    return false;
+  }
+  const artworkProj = parsed.artwork as
+    | { pairingStatus?: unknown; ids?: unknown }
+    | undefined;
+  if (artworkProj?.pairingStatus !== "verified") {
+    problems.push(
+      `ef_character(${charId}, basic) artwork.pairingStatus=${String(artworkProj?.pairingStatus)} != verified`,
+    );
+    return false;
+  }
+  if (!Array.isArray(artworkProj.ids) || !artworkProj.ids.includes(charArt.id)) {
+    problems.push(`ef_character(${charId}, basic) artwork.ids 未包含 ${charArt.id}`);
+    return false;
+  }
+  return true;
+}
+
 export async function acceptArtworkPackage(
   options: AcceptArtworkOptions,
 ): Promise<AcceptArtworkReport> {
   const t0 = performance.now();
   const problems: string[] = [];
   const candidateDir = resolve(options.candidateDir);
-  const partsDirs = (options.partsDirs ?? []).map((d) => resolve(d));
+  const partsDirs: string[] = [];
+  for (const raw of options.partsDirs ?? []) {
+    const resolved = resolve(raw);
+    await assertNotSymlink(resolved, "历史分片目录");
+    partsDirs.push(resolved);
+  }
+  let readingDbResolved: string | undefined;
+  if (options.readingDb) {
+    readingDbResolved = resolve(options.readingDb);
+    await assertNotSymlink(readingDbResolved, "配对阅读数据库");
+  }
+
   const includeOriginal = Boolean(options.includeOriginal);
+  const { pkg, manifestSha256 } = await loadPackageFromDir(candidateDir, "候选图片包目录");
+  const coverage = parseArtworkCoverage(
+    JSON.parse(Buffer.from(pkg.coverageBytes).toString("utf8")),
+  );
+  const baseline = await resolveBaseline(options, problems);
 
-  await assertNotSymlink(candidateDir, "候选图片包目录");
-  const [mBytes, cBytes, iGzBytes] = await Promise.all([
-    readBoundedLocalFile(join(candidateDir, ARTWORK_FILES.manifest), ARTWORK_MANIFEST_MAX_BYTES, ARTWORK_FILES.manifest),
-    readBoundedLocalFile(join(candidateDir, ARTWORK_FILES.coverage), ARTWORK_COVERAGE_MAX_BYTES, ARTWORK_FILES.coverage),
-    readBoundedLocalFile(join(candidateDir, ARTWORK_FILES.indexGzip), ARTWORK_INDEX_GZIP_MAX_BYTES, ARTWORK_FILES.indexGzip),
-  ]);
-  const pkg = validateAndDecodePackage(mBytes, cBytes, iGzBytes);
-  const coverage = parseArtworkCoverage(JSON.parse(Buffer.from(pkg.coverageBytes).toString("utf8")));
-  const manifestSha256 = sha256Hex(mBytes);
-
-  // Resolve and check baseline binding
-  let expectedBaselineTag: string | null = null;
-  let expectedBaselineSha: string | null = null;
-  let baselineDirResolved: string | null = null;
-  let baselineManifestParts: ReadonlyArray<{ asset: string; variant: string }> = [];
-
-  if (options.noBaseline) {
-    if (options.baselineDir || options.baselineTag || options.baselineManifestSha256) {
-      throw new Error("--no-baseline 不能与 --baseline-dir / --baseline-tag / --baseline-manifest-sha256 同时使用");
-    }
-    expectedBaselineTag = null;
-    expectedBaselineSha = null;
-  } else if (options.baselineDir) {
-    baselineDirResolved = resolve(options.baselineDir);
-    await assertNotSymlink(baselineDirResolved, "基线图片包目录");
-    const [bmBytes, bcBytes, biGzBytes] = await Promise.all([
-      readBoundedLocalFile(join(baselineDirResolved, ARTWORK_FILES.manifest), ARTWORK_MANIFEST_MAX_BYTES, ARTWORK_FILES.manifest),
-      readBoundedLocalFile(join(baselineDirResolved, ARTWORK_FILES.coverage), ARTWORK_COVERAGE_MAX_BYTES, ARTWORK_FILES.coverage),
-      readBoundedLocalFile(join(baselineDirResolved, ARTWORK_FILES.indexGzip), ARTWORK_INDEX_GZIP_MAX_BYTES, ARTWORK_FILES.indexGzip),
-    ]);
-    const basePkg = validateAndDecodePackage(bmBytes, bcBytes, biGzBytes);
-    expectedBaselineTag = basePkg.tag;
-    expectedBaselineSha = sha256Hex(bmBytes);
-    baselineManifestParts = basePkg.manifest.parts;
-    if (options.baselineTag && options.baselineTag !== expectedBaselineTag) {
-      problems.push(`--baseline-tag (${options.baselineTag}) 与 --baseline-dir 标签 (${expectedBaselineTag}) 不一致`);
-    }
-    if (options.baselineManifestSha256 && options.baselineManifestSha256 !== expectedBaselineSha) {
-      problems.push(`--baseline-manifest-sha256 与 --baseline-dir 清单摘要不一致`);
-    }
-  } else if (options.baselineTag && options.baselineManifestSha256) {
-    if (!HEX64.test(options.baselineManifestSha256)) {
-      throw new Error("--baseline-manifest-sha256 必须是 64 位小写十六进制 SHA-256");
-    }
-    expectedBaselineTag = options.baselineTag;
-    expectedBaselineSha = options.baselineManifestSha256;
-  } else {
-    throw new Error("必须提供 --baseline-dir、(--baseline-tag 与 --baseline-manifest-sha256) 或 --no-baseline");
-  }
-
-  if (coverage.diff.baselineTag !== expectedBaselineTag) {
+  if (coverage.diff.baselineTag !== baseline.tag) {
     problems.push(
-      `coverage.diff.baselineTag (${String(coverage.diff.baselineTag)}) != expected (${String(expectedBaselineTag)})`,
+      `coverage.diff.baselineTag (${String(coverage.diff.baselineTag)}) != expected (${String(baseline.tag)})`,
     );
   }
-  if (coverage.diff.baselineManifestSha256 !== expectedBaselineSha) {
+  if (coverage.diff.baselineManifestSha256 !== baseline.manifestSha256) {
     problems.push(
-      `coverage.diff.baselineManifestSha256 (${String(coverage.diff.baselineManifestSha256)}) != expected (${String(expectedBaselineSha)})`,
+      `coverage.diff.baselineManifestSha256 (${String(coverage.diff.baselineManifestSha256)}) != expected (${String(baseline.manifestSha256)})`,
     );
+  }
+  if (baseline.tag !== null) {
+    const tagCmp = compareArtworkTags(pkg.tag, baseline.tag);
+    if (tagCmp === null || tagCmp <= 0) {
+      problems.push(`候选标签 ${pkg.tag} 必须严格高于基线标签 ${baseline.tag}（禁止降级或重复标签）`);
+    }
+  }
+
+  const byGroup: Record<string, number> = {};
+  for (const g of pkg.manifest.groups) {
+    byGroup[g] = pkg.index.artworks.filter((a) => a.group === g).length;
+    if (byGroup[g] === 0) problems.push(`启用分组 ${g} 作品数为 0`);
   }
 
   const scratchRoot = mkdtempSync(join(tmpdir(), "ef-accept-artwork-"));
@@ -243,33 +371,25 @@ export async function acceptArtworkPackage(
   let pairingStatus: AcceptArtworkReport["pairingStatus"] = "unknown";
   let sampledGet = 0;
   let projectionChecked = false;
-
-  const byGroup: Record<string, number> = {};
-  for (const g of pkg.manifest.groups) {
-    byGroup[g] = pkg.index.artworks.filter((a) => a.group === g).length;
-    if (byGroup[g] === 0) {
-      problems.push(`启用分组 ${g} 作品数为 0`);
-    }
-  }
-
+  let stderrLog = "";
   let client: Client | null = null;
-  try {
-    const allExtraPartsDirs = [
-      ...(baselineDirResolved ? [baselineDirResolved] : []),
-      ...partsDirs,
-    ];
 
-    if (
-      baselineDirResolved &&
-      hasPartsAvailable(baselineManifestParts, allExtraPartsDirs, includeOriginal)
-    ) {
-      await importArtwork(artworkHome, baselineDirResolved, {
-        storyHome,
-        groups: [...pkg.manifest.groups],
-        includeOriginal,
-        extraPartsDirs: partsDirs,
-      });
-      baselineImported = true;
+  try {
+    const allExtraPartsDirs = [...(baseline.dir ? [baseline.dir] : []), ...partsDirs];
+    if (baseline.dir && baseline.pkg) {
+      if (hasPartsAvailable(baseline.pkg.manifest.parts, allExtraPartsDirs, includeOriginal)) {
+        await importArtwork(artworkHome, baseline.dir, {
+          storyHome,
+          groups: [...baseline.pkg.manifest.groups],
+          includeOriginal,
+          extraPartsDirs: partsDirs,
+        });
+        baselineImported = true;
+      } else {
+        problems.push(
+          `--baseline-dir (${baseline.dir}) 缺少导入基线所需的分片文件，无法验证跨代 CAS 复用`,
+        );
+      }
     }
 
     const outcome = await importArtwork(artworkHome, candidateDir, {
@@ -280,31 +400,26 @@ export async function acceptArtworkPackage(
     });
     objectsWritten = outcome.objectsWritten;
     objectsReusedFromCas = outcome.objectsReusedFromCas;
-
     if (outcome.tag !== pkg.tag || outcome.generation !== pkg.manifest.generation) {
-      problems.push(
-        `importArtwork 结果 (${outcome.tag}/${outcome.generation}) 与候选包 (${pkg.tag}/${pkg.manifest.generation}) 不一致`,
-      );
+      problems.push(`importArtwork 结果 (${outcome.tag}/${outcome.generation}) 与候选包不一致`);
     }
 
     const verifyRes = await verifyArtworkStore(artworkHome, { deep: true });
     if (verifyRes.tag !== pkg.tag || verifyRes.generation !== pkg.manifest.generation) {
-      problems.push(
-        `verifyArtworkStore 结果 (${verifyRes.tag}/${verifyRes.generation}) 与候选包不一致`,
-      );
+      problems.push(`verifyArtworkStore 结果 (${verifyRes.tag}/${verifyRes.generation}) 与候选包不一致`);
     }
 
-    // Start real MCP server over stdio
     const serverEnv: Record<string, string> = {
       ...cleanEnv(),
       EF_STORY_HOME: storyHome,
       EF_STORY_AUTO_INSTALL: "0",
       EF_STORY_UPDATE_HOURS: "0",
+      EF_STRUCTURED: "1",
       EF_ARTWORK_MODE: "sync",
       EF_ARTWORK_HOME: artworkHome,
       EF_ARTWORK_GROUPS: pkg.manifest.groups.join(","),
       ...(includeOriginal ? { EF_ARTWORK_ORIGINAL: "1" } : {}),
-      ...(options.readingDb ? { EF_STORY_DB: resolve(options.readingDb) } : {}),
+      ...(readingDbResolved ? { EF_STORY_DB: readingDbResolved } : {}),
     };
 
     const transport = new StdioClientTransport({
@@ -314,14 +429,25 @@ export async function acceptArtworkPackage(
       env: serverEnv,
       stderr: "pipe",
     });
+    transport.stderr?.on("data", (chunk: Buffer) => {
+      if (stderrLog.length < MAX_STDERR_CHARS) {
+        stderrLog += chunk.toString("utf8").slice(0, MAX_STDERR_CHARS - stderrLog.length);
+      }
+    });
+
     client = new Client({ name: "endfield-mcp-artwork-accept", version: "1" });
     await client.connect(transport);
 
     const listedTools = await client.listTools();
     const gotTools = listedTools.tools.map((t) => t.name).sort();
-    const expectedTools = [...TOOL_NAMES].sort();
-    if (gotTools.join(",") !== expectedTools.join(",")) {
-      problems.push(`tools/list 不匹配: got [${gotTools.join(",")}], expected [${expectedTools.join(",")}]`);
+    if (gotTools.join(",") !== [...TOOL_NAMES].sort().join(",")) {
+      problems.push(`tools/list 不匹配: got [${gotTools.join(",")}]`);
+    }
+    const artworkTool = listedTools.tools.find((t) => t.name === "ef_artwork") as
+      | { outputSchema?: unknown }
+      | undefined;
+    if (artworkTool?.outputSchema !== undefined) {
+      problems.push("ef_artwork 禁止声明工具级 outputSchema");
     }
 
     const listRes = (await client.callTool({
@@ -329,90 +455,43 @@ export async function acceptArtworkPackage(
       arguments: { action: "list", limit: 20 },
     })) as CallResult;
     const listText = listRes.content[0]?.text ?? "";
-    if (listRes.isError) {
-      problems.push(`ef_artwork(list) 返回错误: ${listText.slice(0, 200)}`);
-    }
+    if (listRes.isError) problems.push(`ef_artwork(list) 返回错误: ${listText.slice(0, 200)}`);
     if (listRes.structuredContent !== undefined) {
-      problems.push("ef_artwork(list) 不应返回 structuredContent");
+      problems.push("ef_artwork(list) 在 EF_STRUCTURED=1 下不应返回 structuredContent");
+    }
+    if (listRes.content.some((c) => c.type === "image")) {
+      problems.push("ef_artwork(list) 不应返回 ImageContent");
     }
     if (!listText.includes(pkg.tag) || !listText.includes(pkg.manifest.generation.slice(0, 12))) {
       problems.push(`ef_artwork(list) 未包含预期标签 ${pkg.tag} 或代际前缀`);
     }
     pairingStatus = parsePairingStatusFromList(listText);
-    if (options.readingDb && pairingStatus !== "verified") {
+    if (pairingStatus === "unknown") {
+      problems.push("ef_artwork(list) 未输出可解析的配对状态");
+    } else if (readingDbResolved && pairingStatus !== "verified") {
       problems.push(`带 --reading-db 验收要求 pairingStatus=verified，实得 ${pairingStatus}`);
     }
 
-    const samples = pickSamples(pkg.index.artworks, pkg.manifest.groups);
-    for (const art of samples) {
-      for (const variant of ["large", "preview"] as const) {
-        const res = (await client.callTool({
-          name: "ef_artwork",
-          arguments: {
-            action: "get",
-            artwork_id: art.id,
-            variant,
-            expected_generation: pkg.manifest.generation.slice(0, 12),
-          },
-        })) as CallResult;
+    const variantsToSample: ArtworkVariantName[] = includeOriginal
+      ? ["large", "preview", "original"]
+      : ["large", "preview"];
+    const genPrefix = pkg.manifest.generation.slice(0, 12);
+    for (const art of pickSamples(pkg.index.artworks, pkg.manifest.groups)) {
+      for (const variant of variantsToSample) {
+        await verifyGetSample(client, art, variant, genPrefix, problems);
         sampledGet++;
-        if (res.isError) {
-          problems.push(`ef_artwork(get ${art.id}/${variant}) 返回错误: ${(res.content[0]?.text ?? "").slice(0, 160)}`);
-          continue;
-        }
-        if (res.structuredContent !== undefined) {
-          problems.push(`ef_artwork(get ${art.id}/${variant}) 不应返回 structuredContent`);
-        }
-        const img = res.content.find((c) => c.type === "image");
-        if (!img || !img.data || !img.mimeType) {
-          problems.push(`ef_artwork(get ${art.id}/${variant}) 缺少 ImageContent`);
-          continue;
-        }
-        const expectedVariant = art.variants[variant];
-        if (img.mimeType !== expectedVariant.mime) {
-          problems.push(`ef_artwork(get ${art.id}/${variant}) mimeType ${img.mimeType} != ${expectedVariant.mime}`);
-        }
-        const bytes = Buffer.from(img.data, "base64");
-        if (bytes.length !== expectedVariant.bytes) {
-          problems.push(`ef_artwork(get ${art.id}/${variant}) 字节数 ${bytes.length} != ${expectedVariant.bytes}`);
-        }
-        const gotSha = createHash("sha256").update(bytes).digest("hex");
-        if (gotSha !== expectedVariant.sha256) {
-          problems.push(`ef_artwork(get ${art.id}/${variant}) SHA-256 不匹配`);
-        }
-        const magicOk = expectedVariant.mime === "image/webp" ? isWebpMagic(bytes) : isPngMagic(bytes);
-        if (!magicOk) {
-          problems.push(`ef_artwork(get ${art.id}/${variant}) 魔数校验失败`);
-        }
       }
     }
 
-    // Verify live read-only text->artwork projection when paired with a reading DB
-    if (options.readingDb) {
-      const charArt = pkg.index.artworks.find(
-        (a) => a.group === "character" && a.kind === "portrait" && a.subject?.charId,
-      );
-      if (charArt?.subject?.charId) {
-        const charQuery = charArt.subject.names?.CN ?? charArt.subject.names?.EN ?? charArt.subject.charId;
-        const charRes = (await client.callTool({
-          name: "ef_character",
-          arguments: { name: charQuery, include: ["profile"] },
-        })) as CallResult;
-        const charText = charRes.content[0]?.text ?? "";
-        if (charRes.isError) {
-          problems.push(`ef_character(${charQuery}) 联动探针失败: ${charText.slice(0, 160)}`);
-        } else if (!charText.includes(charArt.id)) {
-          problems.push(`ef_character(${charQuery}) 未投影预期图片标识 ${charArt.id}`);
-        } else {
-          projectionChecked = true;
-        }
-      }
+    if (readingDbResolved) {
+      projectionChecked = await verifyCharacterProjection(client, pkg.index.artworks, problems);
     }
   } finally {
-    if (client) {
-      await client.close().catch(() => undefined);
-    }
+    if (client) await client.close().catch(() => undefined);
     await removeScratch(scratchRoot);
+    if (problems.length > 0 && stderrLog.trim()) {
+      process.stderr.write(`[accept:artwork server stderr]\n${stderrLog.trim()}\n`);
+    }
   }
 
   return {
@@ -421,8 +500,8 @@ export async function acceptArtworkPackage(
     tag: pkg.tag,
     generation: pkg.manifest.generation,
     manifestSha256,
-    baselineTag: expectedBaselineTag,
-    baselineManifestSha256: expectedBaselineSha,
+    baselineTag: baseline.tag,
+    baselineManifestSha256: baseline.manifestSha256,
     entry: entryLabel,
     pairingStatus,
     counts: {
@@ -432,11 +511,7 @@ export async function acceptArtworkPackage(
       reusedParts: coverage.totals.reusedParts,
       newParts: coverage.totals.newParts,
     },
-    importOutcome: {
-      baselineImported,
-      objectsWritten,
-      objectsReusedFromCas,
-    },
+    importOutcome: { baselineImported, objectsWritten, objectsReusedFromCas },
     sampledGet,
     projectionChecked,
     elapsedMs: Math.round(performance.now() - t0),
@@ -444,7 +519,15 @@ export async function acceptArtworkPackage(
   };
 }
 
-function parseCliArgs(argv: readonly string[]): AcceptArtworkOptions & { out?: string } {
+function readFlagValue(argv: readonly string[], idx: number, flag: string): string {
+  const next = argv[idx + 1];
+  if (next === undefined || next.length === 0 || next.startsWith("--")) {
+    throw new AcceptUsageError(`参数 ${flag} 缺少有效值`);
+  }
+  return next;
+}
+
+export function parseCliArgs(argv: readonly string[]): AcceptArtworkOptions & { out?: string } {
   const positionals: string[] = [];
   const opts: Partial<AcceptArtworkOptions> & { out?: string; partsDirs: string[] } = {
     partsDirs: [],
@@ -455,28 +538,30 @@ function parseCliArgs(argv: readonly string[]): AcceptArtworkOptions & { out?: s
       opts.noBaseline = true;
     } else if (arg === "--include-original") {
       opts.includeOriginal = true;
-    } else if (arg === "--baseline-dir" && argv[i + 1]) {
-      opts.baselineDir = argv[++i];
-    } else if (arg === "--baseline-tag" && argv[i + 1]) {
-      opts.baselineTag = argv[++i];
-    } else if (arg === "--baseline-manifest-sha256" && argv[i + 1]) {
-      opts.baselineManifestSha256 = argv[++i];
-    } else if (arg === "--parts-dir" && argv[i + 1]) {
-      opts.partsDirs.push(argv[++i]!);
-    } else if (arg === "--reading-db" && argv[i + 1]) {
-      opts.readingDb = argv[++i];
-    } else if (arg === "--out" && argv[i + 1]) {
-      opts.out = argv[++i];
+    } else if (arg === "--baseline-dir") {
+      opts.baselineDir = readFlagValue(argv, i++, arg);
+    } else if (arg === "--baseline-tag") {
+      opts.baselineTag = readFlagValue(argv, i++, arg);
+    } else if (arg === "--baseline-manifest-sha256") {
+      opts.baselineManifestSha256 = readFlagValue(argv, i++, arg);
+    } else if (arg === "--parts-dir") {
+      opts.partsDirs.push(readFlagValue(argv, i++, arg));
+    } else if (arg === "--reading-db") {
+      opts.readingDb = readFlagValue(argv, i++, arg);
+    } else if (arg === "--out") {
+      opts.out = readFlagValue(argv, i++, arg);
     } else if (arg.startsWith("--")) {
-      throw new Error(`未知参数或缺少值：${arg}`);
+      throw new AcceptUsageError(`未知参数：${arg}`);
     } else {
       positionals.push(arg);
     }
   }
   if (positionals.length !== 1) {
-    throw new Error("用法：bun run accept:artwork -- <candidate-dir> [--baseline-dir <dir> | --no-baseline] [--parts-dir <dir>] [--reading-db <db>] [--out <file>]");
+    throw new AcceptUsageError(
+      "用法：bun run accept:artwork -- <candidate-dir> [--baseline-dir <dir> | --no-baseline] [--parts-dir <dir>] [--reading-db <db>] [--include-original] [--out <file>]",
+    );
   }
-  return {
+  const result: AcceptArtworkOptions & { out?: string } = {
     candidateDir: positionals[0]!,
     baselineDir: opts.baselineDir,
     baselineTag: opts.baselineTag,
@@ -487,6 +572,8 @@ function parseCliArgs(argv: readonly string[]): AcceptArtworkOptions & { out?: s
     includeOriginal: opts.includeOriginal,
     out: opts.out,
   };
+  validateBaselineOptionShape(result);
+  return result;
 }
 
 if (import.meta.main) {
@@ -513,7 +600,8 @@ if (import.meta.main) {
     }
     process.exit(0);
   } catch (err) {
+    const code = err instanceof AcceptUsageError ? 2 : 1;
     process.stderr.write(`accept:artwork error: ${err instanceof Error ? err.message : String(err)}\n`);
-    process.exit(1);
+    process.exit(code);
   }
 }
