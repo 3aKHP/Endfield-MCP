@@ -2,7 +2,7 @@
  * Pure planning, metadata verification, subscription resolution, and verified
  * part staging helpers for `syncArtwork` and `importArtwork`.
  */
-import { readFile, stat } from "node:fs/promises";
+import { lstat, open, readFile } from "node:fs/promises";
 import { gunzipSync } from "node:zlib";
 import { partBucketKey } from "./constants.js";
 import {
@@ -136,24 +136,57 @@ export function validateSyncPinFlags(options: {
   }
 }
 
-/** Read a local file with existence, regular-file, and upper byte-size checks. */
+export class MissingLocalFileError extends Error {
+  readonly code = "ENOENT";
+  constructor(label: string) {
+    super(`本地导入目录缺少必需文件：${label}`);
+    this.name = "MissingLocalFileError";
+  }
+}
+
+/**
+ * Read a local file with non-symlink `lstat`, open-handle `fstat`, and hard
+ * `maxBytes + 1` bounded read (matching `readBoundedCasFile`).
+ */
 export async function readBoundedLocalFile(
   path: string,
   maxBytes: number,
   label: string,
 ): Promise<Uint8Array> {
-  let info: Awaited<ReturnType<typeof stat>>;
+  let info: Awaited<ReturnType<typeof lstat>>;
   try {
-    info = await stat(path);
+    info = await lstat(path);
   } catch (err) {
     if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
-      throw new Error(`本地导入目录缺少必需文件：${label}`);
+      throw new MissingLocalFileError(label);
     }
     throw err;
   }
+  if (info.isSymbolicLink()) {
+    throw new Error(`本地导入路径不允许为符号链接：${label}`);
+  }
   if (!info.isFile()) throw new Error(`本地导入路径不是普通文件：${label}`);
   if (info.size > maxBytes) throw new Error(`本地文件 ${label} 超过大小上限（${maxBytes} 字节）`);
-  return new Uint8Array(await readFile(path));
+
+  const fh = await open(path, "r");
+  try {
+    const st = await fh.stat();
+    if (!st.isFile()) throw new Error(`本地导入路径不是普通文件：${label}`);
+    if (st.size > maxBytes) throw new Error(`本地文件 ${label} 超过大小上限（${maxBytes} 字节）`);
+    const buf = Buffer.allocUnsafe(st.size + 1);
+    let offset = 0;
+    while (offset < buf.length) {
+      const { bytesRead } = await fh.read(buf, offset, buf.length - offset, offset);
+      if (bytesRead === 0) break;
+      offset += bytesRead;
+      if (offset > maxBytes) {
+        throw new Error(`本地文件 ${label} 超过大小上限（${maxBytes} 字节）`);
+      }
+    }
+    return new Uint8Array(buf.buffer, buf.byteOffset, offset);
+  } finally {
+    await fh.close();
+  }
 }
 
 /** Validate manifest, coverage, and gzipped index bytes against contract §3–5. */

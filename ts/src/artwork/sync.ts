@@ -44,7 +44,7 @@ import {
 } from "./store.js";
 import {
   assertNotDowngrade, collectRequiredScopeObjects, extractTagFromDirName,
-  extractVerifiedPartMembers, planCasAcquisition, readBoundedLocalFile,
+  extractVerifiedPartMembers, MissingLocalFileError, planCasAcquisition, readBoundedLocalFile,
   resolveSubscriptions, validateAndDecodePackage, validateSyncPinFlags,
   type MissingMember, type ScopeRef, type ScopeStats,
   type SubscriptionPlan, type VerifiedPackage,
@@ -59,6 +59,8 @@ export interface ImportArtworkOptions {
   replaceGroups?: boolean;
   includeOriginal?: boolean;
   envPin?: string | null;
+  /** Additional local directories searched for reused historical part ZIPs during offline import. */
+  extraPartsDirs?: readonly string[];
   /** Optional free-bytes probe override for deterministic disk-guard tests. */
   freeBytes?: (path: string) => Promise<number>;
 }
@@ -413,7 +415,21 @@ export async function importArtwork(
     throw new Error(`EF_ARTWORK_PIN 标签格式无效：${options.envPin}`);
   }
   await ensureArtworkStoreLayout(home, options.storyHome);
+  if (!localDir || !localDir.trim()) {
+    throw new Error("本地导入目录路径不能为空");
+  }
   const resolvedDir = resolve(localDir);
+  await assertNotSymlink(resolvedDir, "本地导入目录");
+  const extraSearchDirs: string[] = [];
+  for (const rawDir of options.extraPartsDirs ?? []) {
+    if (!rawDir || !rawDir.trim()) {
+      throw new Error("extraPartsDirs 包含空目录路径");
+    }
+    const resolvedExtra = resolve(rawDir);
+    await assertNotSymlink(resolvedExtra, "历史分片目录");
+    extraSearchDirs.push(resolvedExtra);
+  }
+  const searchDirs = [resolvedDir, ...extraSearchDirs];
   const existingState = await readArtworkState(home);
   const [mBytes, cBytes, iGzBytes] = await Promise.all([
     readBoundedLocalFile(join(resolvedDir, ARTWORK_FILES.manifest), ARTWORK_MANIFEST_MAX_BYTES, ARTWORK_FILES.manifest),
@@ -431,19 +447,21 @@ export async function importArtwork(
       home, txDir, existingState, pkg,
       { source: "import", options, pinUpdate: { kind: "keep" }, envPin: options.envPin ?? null },
       async (part) => {
-        try {
-          return {
-            zipBytes: await readBoundedLocalFile(join(resolvedDir, part.asset), part.bytes, part.asset),
-            downloadedBytes: 0,
-          };
-        } catch (err) {
-          if (err instanceof Error && err.message.includes("缺少必需文件")) {
-            throw new Error(
-              `本地导入目录缺少依赖分片 ${part.asset}（来自发布 ${part.releaseTag}），且本地对象仓尚未包含所需对象`,
-            );
+        for (const dir of searchDirs) {
+          const candidatePath = join(dir, part.asset);
+          try {
+            return {
+              zipBytes: await readBoundedLocalFile(candidatePath, part.bytes, part.asset),
+              downloadedBytes: 0,
+            };
+          } catch (err) {
+            if (err instanceof MissingLocalFileError) continue;
+            throw err;
           }
-          throw err;
         }
+        throw new Error(
+          `本地导入目录缺少依赖分片 ${part.asset}（来自发布 ${part.releaseTag}），且本地对象仓尚未包含所需对象`,
+        );
       },
     ),
   );
